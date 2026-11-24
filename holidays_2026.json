@@ -1,0 +1,25 @@
+{
+  "_comment": "Official NSE India Trading Holidays 2026 — single source of truth for SuTrAna.",
+  "_source": "NSE India official holiday circular 2026",
+  "_last_updated": "2026-11-19",
+  "holidays": {
+    "2026-01-26": "Republic Day",
+    "2026-02-17": "Mahashivratri",
+    "2026-03-03": "Holi",
+    "2026-03-27": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-27": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-08-15": "Independence Day",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-10": "Diwali Balipratipada",
+    "2026-11-24": "Gurunanak Jayanti",
+    "2026-12-25": "Christmas"
+  },
+  "special_sessions": {
+    "2026-11-08": {"name": "Diwali Muhurat Trading", "window": "18:15 - 19:15"}
+  }
+}

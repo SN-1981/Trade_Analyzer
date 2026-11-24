@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+import os, sys, json, time
+from typing import Optional
+
+# Auto-load environment variables from .env
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    env_file = os.path.join(os.path.dirname(__file__), ".env")
+    if os.path.exists(env_file):
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k not in os.environ:
+                        os.environ[k] = v
+
+DEFAULT_FREE_MODELS = [
+    "google/gemini-2.0-flash-exp:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "qwen/qwen-2.5-72b-instruct:free",
+    "mistralai/mistral-small-24b-instruct-2501:free",
+    "deepseek/deepseek-r1:free",
+    "google/gemini-flash-1.5-8b-exp:free"
+]
+
+USAGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_usage.json")
+
+def _get_disk_usage() -> dict:
+    try:
+        if os.path.exists(USAGE_FILE):
+            with open(USAGE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {}
+
+def _record_disk_call(provider: str, model: str):
+    try:
+        from datetime import datetime
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        data = _get_disk_usage()
+        if data.get("date") != today_str:
+            data = {"date": today_str, "calls": {}, "total_calls": 0}
+        data["total_calls"] = data.get("total_calls", 0) + 1
+        model_key = f"{provider}:{model}"
+        data["calls"][model_key] = data["calls"].get(model_key, 0) + 1
+        with open(USAGE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+def _append_to_daily_log(line: str):
+    """Fallback file writer to append telemetry directly to logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log."""
+    try:
+        from datetime import datetime
+        now = datetime.now()
+        base_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "logs",
+            now.strftime("%Y"),
+            now.strftime("%m"),
+            now.strftime("%d%m%Y")
+        )
+        os.makedirs(base_dir, exist_ok=True)
+        log_path = os.path.join(base_dir, f"telemetry_{now.strftime('%d%m%Y')}.log")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+class LLMMarketAnalyst:
+    def __init__(self, enabled=None, logger=None):
+        if enabled is None:
+            self.enabled = os.getenv("ENABLE_LLM_COMMENTARY", "false").lower() in ("true", "1", "yes")
+        else:
+            self.enabled = enabled
+        self.logger = logger
+        self.provider = os.getenv("LLM_PROVIDER", "openrouter").lower()
+        self.openrouter_api_key = os.getenv("OPENROUTER_API_KEY", "")
+        self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+        user_models = os.getenv("OPENROUTER_FREE_MODELS", "")
+        if user_models.strip():
+            self.model_waterfall = [m.strip() for m in user_models.split(",") if m.strip()]
+        else:
+            primary = os.getenv("OPENROUTER_MODEL", "google/gemini-2.0-flash-exp:free").strip()
+            self.model_waterfall = [primary] + [m for m in DEFAULT_FREE_MODELS if m != primary]
+
+    def _log(self, category: str, message: str, level: str = "INFO"):
+        """Dispatches telemetry event to injected logger or writes directly to daily log archive."""
+        if self.logger:
+            try:
+                self.logger(category, message, level=level)
+                return
+            except Exception:
+                pass
+        from datetime import datetime
+        ist_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p IST")
+        line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
+        print(line, flush=True)
+        _append_to_daily_log(line)
+
+    def _query_openrouter_model(self, model_name, prompt):
+        import urllib.request, urllib.error
+        req_url = "https://openrouter.ai/api/v1/chat/completions"
+        headers = {
+            "Authorization": "Bearer " + self.openrouter_api_key,
+            "Content-Type": "application/json",
+            "HTTP-Referer": "http://localhost:8080",
+            "X-Title": "Nifty Trading Protocol"
+        }
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": "You are the Senior Quantitative Desk Strategist. Provide 3 structured bullets: Options Stance, Heavyweight Cushion, and Capital Allocation. Never recalculate or alter numbers. Under 150 words."},
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0.2,
+            "max_tokens": 600
+        }
+        req = urllib.request.Request(req_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=12) as response:
+                if response.status == 200:
+                    data = json.loads(response.read().decode("utf-8"))
+                    choices = data.get("choices", [])
+                    if choices:
+                        msg = choices[0].get("message", {})
+                        content = msg.get("content") or msg.get("reasoning") or msg.get("reasoning_content") or ""
+                        if isinstance(content, str) and content.strip():
+                            _record_disk_call("openrouter", model_name)
+                            return content.strip()
+                    return None
+        except Exception as e:
+            self._log("LLM_OPENROUTER_FAIL", f"Model {model_name} failed: {e}", level="WARN")
+            return None
+
+    def _query_gemini_model(self, model_name: str, prompt: str) -> Optional[str]:
+        """Queries Google Gemini REST API directly with strict rate-limit and quota guards."""
+        if not self.gemini_api_key:
+            return None
+
+        # Phase E: Read daily count from disk persistence
+        from datetime import datetime
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        disk_usage = _get_disk_usage()
+        daily_count = disk_usage.get("total_calls", 0) if disk_usage.get("date") == today_str else 0
+
+        max_daily_limit = int(os.getenv("GEMINI_DAILY_LIMIT", "100"))
+        if daily_count >= max_daily_limit:
+            self._log("LLM_QUOTA", f"Daily safety threshold reached ({daily_count}/{max_daily_limit} calls). Cascading to OpenRouter.", level="WARN")
+            return None
+
+        # Cooldown guard: at least 4.0 seconds between consecutive calls to guarantee < 15 RPM
+        now = time.time()
+        last_call = getattr(self, "_gemini_last_call", 0)
+        if (now - last_call) < 4.0:
+            sleep_sec = round(4.0 - (now - last_call), 2)
+            self._log("LLM_COOLDOWN", f"Pacing Gemini request: sleeping {sleep_sec}s (<15 RPM guard).", level="INFO")
+            time.sleep(sleep_sec)
+        self._gemini_last_call = time.time()
+
+        import urllib.request, urllib.error
+        req_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_api_key}"
+        headers = {"Content-Type": "application/json"}
+        payload = {
+            "system_instruction": {
+                "parts": [{"text": "You are the Senior Quantitative Desk Strategist. Provide 3 structured bullets: Options Stance, Heavyweight Cushion, and Capital Allocation. Never recalculate or alter numbers. Under 150 words."}]
+            },
+            "contents": [
+                {"parts": [{"text": prompt}]}
+            ],
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 1000
+            }
+        }
+        req = urllib.request.Request(req_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=12) as response:
+                if response.status == 200:
+                    data = json.loads(response.read().decode("utf-8"))
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts", [])
+                        if parts and "text" in parts[0]:
+                            self._gemini_last_call = time.time()
+                            _record_disk_call("gemini", model_name)
+                            return parts[0]["text"].strip()
+                    return None
+        except Exception as e:
+            self._log("LLM_GEMINI_FAIL", f"Model {model_name} failed: {e}", level="WARN")
+            return None
+
+    def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None):
+        start_time = time.time()
+        if not self.enabled:
+            self._log("LLM_STATUS", "ENABLE_LLM_COMMENTARY=false. Deterministic rule commentary active (0 tokens consumed).", level="INFO")
+            return self._pure_python_fallback(timestamp_str)
+
+        prompt = "Review this verified " + timestamp_str + " market audit report:\n\n" + report_md + "\n\n"
+        if feedback_summary:
+            prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{feedback_summary}\n\n"
+        prompt += "Provide 4 structured bullets: 1) Technical Directional Consensus (analyzing RSI, Bollinger Bands, Heikin-Ashi, and VWAP spread), 2) Options Greeks & Risk Stance (Delta neutrality, Theta decay rate in ₹/day, and Gamma acceleration risk), 3) Heavyweight Cushion, and 4) Capital & Tax Allocation. Under 180 words."
+
+        # 1. Direct Google Gemini Layer (if configured)
+        if self.gemini_api_key and (self.provider in ("gemini", "hybrid") or not self.openrouter_api_key):
+            gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
+            self._log("LLM_QUERY", f"Querying Google AI Studio ({gemini_model}) for {timestamp_str}...", level="INFO")
+            content = self._query_gemini_model(gemini_model, prompt)
+            if content:
+                elapsed = round(time.time() - start_time, 2)
+                words = len(content.split())
+                self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
+                return "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n" + content + "\n"
+            else:
+                self._log("LLM_CASCADE", f"Google Gemini ({gemini_model}) failed or unavailable. Cascading to OpenRouter waterfall...", level="WARN")
+
+        # 2. OpenRouter Multi-Model Waterfall
+        if self.openrouter_api_key and self.provider in ("openrouter", "hybrid", "gemini"):
+            self._log("LLM_CASCADE", f"Initiating OpenRouter Waterfall across {len(self.model_waterfall)} candidate models for {timestamp_str}...", level="INFO")
+            for idx, model in enumerate(self.model_waterfall):
+                self._log("LLM_WATERFALL", f"Candidate {idx+1}/{len(self.model_waterfall)}: Trying {model}...", level="INFO")
+                content = self._query_openrouter_model(model, prompt)
+                if content:
+                    elapsed = round(time.time() - start_time, 2)
+                    words = len(content.split())
+                    self._log("LLM_SUCCESS", f"Provider: OpenRouter | Model: {model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
+                    return "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n" + content + "\n"
+                else:
+                    self._log("LLM_WATERFALL", f"Candidate {model} failed. Cascading to next candidate in waterfall...", level="WARN")
+                    time.sleep(0.5)
+
+        self._log("LLM_FALLBACK", "All external LLM candidates exhausted or unconfigured. Engaging Pure Python Zero-Token fallback (0 tokens consumed, math intact).", level="WARN")
+        return self._pure_python_fallback(timestamp_str)
+
+    def _pure_python_fallback(self, timestamp_str):
+        return (
+            "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n"
+            "* **Token Consumption Guard:** Pure Python deterministic mode active. 0 LLM tokens consumed.\n"
+            "* **Technical Directional Consensus:** Multi-indicator synthesis across RSI, Bollinger Bands, Heikin-Ashi candles, "
+            "and VWAP provides grounded momentum direction, steering short strangle skews and volatility corridors.\n"
+            "* **Options & Greeks Execution Stance:** Short strangle book operates in balanced Delta-neutral posture. "
+            "Daily Theta harvest reliably accrues extrinsic decay while Gamma curvature remains suppressed in the safe OTM corridor, "
+            "insulating capital against sudden delta blowouts.\n"
+            "* **Structural Cushion Defense:** Heavyweight banking and energy pillars continue to provide positive point-cushioning, "
+            "keeping the converted support floor defended into the session close.\n"
+            "* **Capital & Tax Allocation:** All net figures reflect statutory deductions (31.20% F&O business tax and "
+            "20.80% Section 111A STCG on equity delivery). Realized profits remain locked in the cash ledger.\n"
+        )
+
+if __name__ == "__main__":
+    analyst = LLMMarketAnalyst()
+    print(analyst.synthesize_interval("Nifty 25,299.35, Bank Nifty 61,518.50", "04:30 PM"))

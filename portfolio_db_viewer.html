@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Portfolio Database Explorer (portfolio.db) — Trading Desk Cockpit</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #111827;
+      --card-border: #1f2937;
+      --text: #f9fafb;
+      --text-muted: #9ca3af;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --font-main: 'Inter', -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-main);
+      padding: 24px;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    h1 { font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-weight: 600;
+      background: #1e3a8a;
+      color: #93c5fd;
+    }
+    .badge-green { background: #064e3b; color: #6ee7b7; }
+    .badge-amber { background: #78350f; color: #fde68a; }
+    .badge-red { background: #7f1d1d; color: #fca5a5; }
+
+    .nav-links a {
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 500;
+      margin-left: 16px;
+      padding: 6px 12px;
+      background: #1e293b;
+      border-radius: 6px;
+      border: 1px solid #334155;
+    }
+    .nav-links a:hover { background: #334155; }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--card-border);
+      padding-bottom: 8px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      padding: 8px 16px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 6px;
+      transition: all 0.2s;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.05); }
+    .tab-btn.active { color: #fff; background: var(--accent); }
+
+    /* Card & Table */
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 24px;
+      overflow-x: auto;
+    }
+    .card h2 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      margin-bottom: 16px;
+      color: #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+      font-family: var(--font-mono);
+    }
+    th {
+      text-align: left;
+      padding: 10px 14px;
+      background: #1e293b;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    td {
+      padding: 12px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+      color: #e5e7eb;
+    }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .pos { color: var(--green); font-weight: 600; }
+    .neg { color: var(--red); font-weight: 600; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div>
+      <h1>SuTrAna Portfolio Explorer <span class="badge">portfolio.db</span></h1>
+      <p style="color: var(--text-muted); font-size: 0.85rem; margin-top: 4px;">SuTrAna: Sunil's Trade Analyzer &bull; Active stocks, safe floors, trigger dates, and audit history.</p>
+    </div>
+    <div class="nav-links">
+      <a href="/webapp_dashboard.html">Back to Live Cockpit</a>
+      <a href="javascript:location.reload()">Refresh Data</a>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="showTab('swings')">Active Swing Trades</button>
+    <button class="tab-btn" onclick="showTab('heavyweights')">Index Heavyweights</button>
+    <button class="tab-btn" onclick="showTab('options')">Option Wings</button>
+    <button class="tab-btn" onclick="showTab('history')">Trade Audit History</button>
+  </div>
+
+  <!-- 1. SWING TRADES -->
+  <div id="tab-swings" class="card tab-content">
+    <h2>Active Swing Positions <span class="badge badge-green" id="swings-count">Loading...</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Trigger Date</th>
+          <th>Days Active</th>
+          <th>Capital (₹)</th>
+          <th>Entry Price</th>
+          <th>Current Spot</th>
+          <th>Safe Floor</th>
+          <th>Target (+18%)</th>
+          <th>Status</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="swings-body">
+        <tr><td colspan="10" style="text-align: center; color: var(--text-muted);">Loading portfolio.db...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 2. HEAVYWEIGHTS -->
+  <div id="tab-heavyweights" class="card tab-content" style="display: none;">
+    <h2>Index Heavyweight Anchors & Floor Defense <span class="badge" id="heavy-count">Loading...</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Weight (%)</th>
+          <th>Callout Date</th>
+          <th>Days Active</th>
+          <th>Entry Price</th>
+          <th>Current Spot</th>
+          <th>Safe Floor</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="heavy-body">
+        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Loading portfolio.db...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 3. OPTIONS LEGS -->
+  <div id="tab-options" class="card tab-content" style="display: none;">
+    <h2>Option Strangle Wings <span class="badge badge-amber" id="opt-count">Loading...</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Contract</th>
+          <th>Qty</th>
+          <th>Entry Prem (₹)</th>
+          <th>Prev Prem (₹)</th>
+          <th>Current Prem (₹)</th>
+          <th>Margin (₹)</th>
+          <th>Action</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="options-body">
+        <tr><td colspan="8" style="text-align: center; color: var(--text-muted);">Loading portfolio.db...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 4. TRADE AUDIT HISTORY -->
+  <div id="tab-history" class="card tab-content" style="display: none;">
+    <h2>Trade Audit Trail & Trigger Log</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Ticker</th>
+          <th>Event</th>
+          <th>Price</th>
+          <th>Timestamp</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody id="history-body">
+        <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">Loading portfolio.db...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    function showTab(tabName) {
+      document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+      document.getElementById('tab-' + tabName).style.display = 'block';
+      event.target.classList.add('active');
+    }
+
+    async function loadPortfolioData() {
+      try {
+        const resp = await fetch('portfolio_state.json?t=' + Date.now());
+        if (!resp.ok) throw new Error("Could not fetch portfolio_state.json");
+        const data = await resp.json();
+
+        // 1. Swings
+        const swingsBody = document.getElementById('swings-body');
+        swingsBody.innerHTML = '';
+        const swings = data.swing_assets || [];
+        document.getElementById('swings-count').innerText = swings.length + ' Active';
+        swings.forEach(s => {
+          const statusBadge = s.status === 'PRE_REMOVAL_WARNING' 
+            ? `<span class="badge badge-red">PRE_REMOVAL_WARNING</span>` 
+            : `<span class="badge badge-green">${s.status}</span>`;
+          swingsBody.innerHTML += `
+            <tr>
+              <td><strong>${s.ticker}</strong></td>
+              <td>${s.callout_date}</td>
+              <td>${s.days_active}d</td>
+              <td>₹${Number(s.capital_inr).toLocaleString('en-IN')}</td>
+              <td>₹${Number(s.entry_price).toFixed(2)}</td>
+              <td><strong>₹${Number(s.current_spot).toFixed(2)}</strong></td>
+              <td>₹${Number(s.safe_floor).toFixed(2)}</td>
+              <td>₹${Number(s.target_price).toFixed(2)}</td>
+              <td>${statusBadge}</td>
+              <td><code>${s.action}</code></td>
+            </tr>
+          `;
+        });
+
+        // 2. Heavyweights
+        const heavyBody = document.getElementById('heavy-body');
+        heavyBody.innerHTML = '';
+        const heavy = data.heavyweights || [];
+        document.getElementById('heavy-count').innerText = heavy.length + ' Anchors';
+        heavy.forEach(h => {
+          heavyBody.innerHTML += `
+            <tr>
+              <td><strong>${h.ticker}</strong></td>
+              <td>${h.weight_pct}%</td>
+              <td>${h.callout_date}</td>
+              <td>${h.days_active}d</td>
+              <td>₹${Number(h.callout_price || h.entry_price).toFixed(2)}</td>
+              <td><strong>₹${Number(h.current_spot).toFixed(2)}</strong></td>
+              <td>₹${Number(h.safe_floor).toFixed(2)}</td>
+              <td><span class="badge badge-green">${h.status}</span></td>
+            </tr>
+          `;
+        });
+
+        // 3. Options
+        const optBody = document.getElementById('options-body');
+        optBody.innerHTML = '';
+        const opts = data.options_legs || [];
+        document.getElementById('opt-count').innerText = opts.length + ' Legs';
+        opts.forEach(o => {
+          optBody.innerHTML += `
+            <tr>
+              <td><strong>${o.name}</strong></td>
+              <td>${o.lot_qty}</td>
+              <td>₹${Number(o.entry_prem).toFixed(2)}</td>
+              <td>₹${Number(o.prev_prem).toFixed(2)}</td>
+              <td><strong>₹${Number(o.curr_prem).toFixed(2)}</strong></td>
+              <td>₹${Number(o.min_margin_inr).toLocaleString('en-IN')}</td>
+              <td><code>${o.action}</code></td>
+              <td><span class="badge">${o.status}</span></td>
+            </tr>
+          `;
+        });
+
+        // 4. History
+        const histBody = document.getElementById('history-body');
+        histBody.innerHTML = '';
+        const hist = data.trade_history || [];
+        if (hist.length === 0) {
+          histBody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted);">No history logged yet. Triggers and exits will appear here.</td></tr>`;
+        } else {
+          hist.forEach(row => {
+            histBody.innerHTML += `
+              <tr>
+                <td>#${row.id}</td>
+                <td><strong>${row.ticker}</strong></td>
+                <td><span class="badge">${row.event_type}</span></td>
+                <td>₹${Number(row.price).toFixed(2)}</td>
+                <td>${row.timestamp}</td>
+                <td style="color: var(--text-muted);">${row.notes}</td>
+              </tr>
+            `;
+          });
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    loadPortfolioData();
+  </script>
+
+  <footer style="margin-top:36px; padding:20px 0; border-top:1px solid var(--card-border); text-align:center; font-size:0.8rem; color:var(--text-muted); font-family:var(--font-mono); line-height:1.7;">
+    Deterministic Portfolio Tracking by SuTrAna Engine &bull; Grounded SQLite Architecture<br>
+    <span style="color:#ffffff; font-weight:600;">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
+  </footer>
+</body>
+</html>

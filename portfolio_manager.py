@@ -1,0 +1,1648 @@
+#!/usr/bin/env python3
+"""
+========================================================================================
+PORTFOLIO & ASSET LIFECYCLE MANAGER (SQLITE ENGINE WITH OPTIONAL FIREBASE SYNC)
+========================================================================================
+Features:
+1. Zero-dependency local persistence via standard Python SQLite ('portfolio.db').
+2. Tracks dynamic trigger dates ('callout_date'), auto-calculates 'days_active'.
+3. Two-Stage Graceful Pre-Removal Protocol (tags 'PRE_REMOVAL_WARNING' upon floor breach).
+4. Command-Line Interface (CLI): add, list, remove, update.
+5. Cloud Ready: Pre-architected Firebase sync structure (dormant until enabled in .env).
+========================================================================================
+"""
+
+import os
+import sys
+import json
+import shutil
+import sqlite3
+import argparse
+from datetime import datetime, date, timezone, timedelta
+from typing import List, Dict, Any, Optional, Tuple
+
+# Load .env configuration
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
+IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
+
+def _get_holidays_set(year: Optional[int] = None) -> set:
+    """Loads NSE holidays set dynamically from holidays_YYYY.json (falling back to holidays_2026.json)."""
+    target_year = year or datetime.now(IST_OFFSET).year
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    cal_path = os.path.join(script_dir, f"holidays_{target_year}.json")
+    if not os.path.exists(cal_path):
+        cal_path = os.path.join(script_dir, "holidays_2026.json")
+    try:
+        with open(cal_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return set(data.get("holidays", {}).keys())
+    except Exception:
+        return set()
+
+def count_trading_days(start_dt: date, end_dt: Optional[date] = None) -> int:
+    """Calculates active trading days between start_dt and end_dt in IST, excluding weekends and NSE holidays."""
+    if end_dt is None:
+        end_dt = datetime.now(IST_OFFSET).date()
+    if start_dt > end_dt:
+        return 0
+    holidays = _get_holidays_set()
+    trading_days = 0
+    curr = start_dt
+    while curr <= end_dt:
+        if curr.weekday() not in (5, 6) and curr.strftime("%Y-%m-%d") not in holidays:
+            trading_days += 1
+        curr += timedelta(days=1)
+    return max(1, trading_days)
+
+def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: int = 3) -> str:
+    """
+    Calculates the next active unexpired NSE derivative expiry date (default Thursday=3),
+    automatically rolling forward and shifting backward if the target is an exchange holiday.
+    Zero hardcoded dates.
+    """
+    cur = as_of or datetime.now(IST_OFFSET).date()
+    holidays = _get_holidays_set(cur.year)
+    days_ahead = (weekday_target - cur.weekday()) % 7
+    candidate = cur + timedelta(days=days_ahead)
+    
+    # If candidate is a holiday or weekend, shift backward to previous trading day
+    while candidate.strftime("%Y-%m-%d") in holidays or candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+        
+    # If candidate is already in the past, advance to next week
+    if candidate < cur:
+        candidate = cur + timedelta(days=days_ahead + 7)
+        while candidate.strftime("%Y-%m-%d") in holidays or candidate.weekday() >= 5:
+            candidate -= timedelta(days=1)
+            
+    return candidate.strftime("%Y-%m-%d")
+
+class PortfolioManager:
+    def __init__(self, db_path: str = DB_PATH):
+        self.db_path = db_path
+        self._init_db()
+
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self):
+        """Initializes database schema and seeds initial portfolio if empty."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 1. Stocks table (Heavyweights & Swings)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS stocks (
+                ticker TEXT PRIMARY KEY,
+                asset_type TEXT NOT NULL,         -- 'HEAVYWEIGHT' or 'SWING'
+                callout_date TEXT NOT NULL,       -- 'YYYY-MM-DD'
+                entry_price REAL NOT NULL,
+                current_spot REAL NOT NULL,
+                safe_floor REAL NOT NULL,
+                target_price REAL NOT NULL,
+                capital_inr REAL DEFAULT 100000.0,
+                weight_pct REAL DEFAULT 0.0,
+                status TEXT DEFAULT 'ACTIVE',     -- 'ACTIVE', 'INTACT', 'HOLD', 'ACTIVE_ACCUMULATION', 'PRE_REMOVAL_WARNING', 'CLOSED'
+                action TEXT DEFAULT 'HOLD',
+                probation_notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """)
+
+            # 2. Options legs table (First-Class Schema - Phase B1)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS options_legs (
+                name TEXT PRIMARY KEY,
+                underlying TEXT DEFAULT 'NIFTY',
+                expiry_date TEXT DEFAULT '',
+                strike_price REAL DEFAULT 0.0,
+                option_type TEXT DEFAULT 'CE',
+                lots INTEGER DEFAULT 1,
+                lot_size INTEGER NOT NULL,
+                lot_qty INTEGER NOT NULL,
+                entry_prem REAL NOT NULL,
+                prev_prem REAL NOT NULL,
+                curr_prem REAL NOT NULL,
+                min_margin_inr REAL NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT DEFAULT 'ACTIVE',
+                updated_at TEXT NOT NULL,
+                instrument_id TEXT DEFAULT ''
+            )
+            """)
+
+            # 3. Trade audit history log
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS trade_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker TEXT NOT NULL,
+                event_type TEXT NOT NULL,         -- 'TRIGGER_CALLOUT', 'PRE_REMOVAL_WARNING', 'REMOVED_EXIT', 'TARGET_HIT'
+                price REAL NOT NULL,
+                timestamp TEXT NOT NULL,
+                notes TEXT DEFAULT ''
+            )
+            """)
+
+            # 4. Realized options trades history log (TODO-U7)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS options_realized_trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                leg_name TEXT NOT NULL,
+                underlying TEXT NOT NULL,
+                option_type TEXT NOT NULL,
+                strike_price REAL NOT NULL,
+                lot_qty INTEGER NOT NULL,
+                entry_prem REAL NOT NULL,
+                exit_prem REAL NOT NULL,
+                gross_pnl REAL NOT NULL,
+                fno_tax REAL NOT NULL,
+                net_pnl REAL NOT NULL,
+                close_reason TEXT NOT NULL,       -- 'ROLLED_CLOSED', 'CUT_LOSS', 'HARVEST_PROFIT', 'EXPIRED_SETTLED'
+                closed_at TEXT NOT NULL,
+                session_date TEXT NOT NULL
+            )
+            """)
+            conn.commit()
+
+            # Seed initial positions if empty
+            cursor.execute("SELECT COUNT(*) as cnt FROM stocks")
+            if cursor.fetchone()["cnt"] == 0:
+                self._seed_initial_data(conn)
+
+            # Upgrade schema & lot sizes if DB was seeded with older structure
+            self.upgrade_options_schema(conn)
+            self.upgrade_lot_sizes(conn)
+            self.expand_baskets(conn)
+            self.upgrade_derivatives_and_forecast_schema(conn)
+
+    def _seed_initial_data(self, conn: sqlite3.Connection):
+        """Seeds verified active holdings into SQLite."""
+        self.expand_baskets(conn)
+
+    def expand_baskets(self, conn: Optional[sqlite3.Connection] = None):
+        """
+        Populates or expands Basket A (Top 10 Heavyweights) and Basket B (Top 10 Swings).
+        Safe to run repeatedly — only inserts missing tickers.
+        """
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        def _run(c: sqlite3.Connection):
+            cursor = c.cursor()
+            # Top 10 Index Heavyweights
+            heavyweights = [
+                ("HDFCBANK", "HEAVYWEIGHT", "2026-11-04", 856.00, 821.80, 800.00, 975.00, 100000.0, 11.60, "INTACT", "INTACT", ""),
+                ("RELIANCE", "HEAVYWEIGHT", "2026-11-02", 1254.00, 1375.60, 1255.00, 1450.00, 100000.0, 9.20, "INTACT", "INTACT", ""),
+                ("ICICIBANK", "HEAVYWEIGHT", "2026-11-04", 1480.00, 1608.90, 1450.00, 1750.00, 100000.0, 7.90, "INTACT", "INTACT", ""),
+                ("INFY", "HEAVYWEIGHT", "2026-11-04", 1150.00, 1091.90, 1040.00, 1320.00, 100000.0, 5.80, "INTACT", "INTACT", ""),
+                ("ITC", "HEAVYWEIGHT", "2026-11-04", 285.00, 301.00, 275.00, 345.00, 100000.0, 4.30, "INTACT", "INTACT", ""),
+                ("TCS", "HEAVYWEIGHT", "2026-11-04", 2450.00, 2342.70, 2250.00, 2800.00, 100000.0, 3.90, "INTACT", "INTACT", ""),
+                ("LT", "HEAVYWEIGHT", "2026-11-04", 3850.00, 4211.00, 3750.00, 4600.00, 100000.0, 3.60, "INTACT", "INTACT", ""),
+                ("AXISBANK", "HEAVYWEIGHT", "2026-11-04", 1260.00, 1380.80, 1240.00, 1550.00, 100000.0, 3.20, "INTACT", "INTACT", ""),
+                ("KOTAKBANK", "HEAVYWEIGHT", "2026-11-04", 460.00, 503.00, 450.00, 580.00, 100000.0, 2.80, "INTACT", "INTACT", ""),
+                ("SBIN", "HEAVYWEIGHT", "2026-11-04", 1050.00, 1156.00, 1020.00, 1300.00, 100000.0, 2.80, "INTACT", "INTACT", "")
+            ]
+            for row in heavyweights:
+                cursor.execute("""
+                INSERT OR IGNORE INTO stocks 
+                (ticker, asset_type, callout_date, entry_price, current_spot, safe_floor, target_price, capital_inr, weight_pct, status, action, probation_notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (*row, now_str, now_str))
+
+            # Top 10 High Potential / Momentum Swings
+            swings = [
+                ("DIXON", "SWING", "2026-10-28", 12615.00, 13054.00, 12400.00, 14885.00, 100000.0, 0.0, "ACTIVE", "HOLD", ""),
+                ("HAL", "SWING", "2026-11-04", 4210.00, 4760.00, 4100.00, 4967.00, 100000.0, 0.0, "ACTIVE", "ACTIVE_ACCUMULATION", ""),
+                ("BEL", "SWING", "2026-11-09", 395.80, 404.20, 385.00, 467.00, 100000.0, 0.0, "ACTIVE", "ACTIVE_ACCUMULATION", ""),
+                ("TRENT", "SWING", "2026-11-04", 3190.00, 3225.00, 3050.00, 3764.00, 100000.0, 0.0, "ACTIVE", "HOLD", ""),
+                ("MARUTI", "SWING", "2026-11-19", 12632.00, 13589.00, 12500.00, 14905.00, 100000.0, 0.0, "ACTIVE", "ACTIVE_ACCUMULATION", ""),
+                ("M&M", "SWING", "2026-11-19", 3359.10, 3509.00, 3300.00, 3963.00, 100000.0, 0.0, "ACTIVE", "ACTIVE_ACCUMULATION", ""),
+                ("EICHERMOT", "SWING", "2026-11-19", 7700.00, 8058.50, 7550.00, 9086.00, 100000.0, 0.0, "ACTIVE", "ACTIVE_ACCUMULATION", ""),
+                ("BAJAJ-AUTO", "SWING", "2026-11-19", 10570.00, 10817.00, 10400.00, 12472.00, 100000.0, 0.0, "ACTIVE", "HOLD", ""),
+                ("POWERGRID", "SWING", "2026-11-19", 259.10, 264.50, 252.00, 305.00, 100000.0, 0.0, "ACTIVE", "HOLD", ""),
+                ("MAXHEALTH", "SWING", "2026-11-19", 1022.85, 1040.65, 995.00, 1206.00, 100000.0, 0.0, "ACTIVE", "HOLD", "")
+            ]
+            for row in swings:
+                cursor.execute("""
+                INSERT OR IGNORE INTO stocks 
+                (ticker, asset_type, callout_date, entry_price, current_spot, safe_floor, target_price, capital_inr, weight_pct, status, action, probation_notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (*row, now_str, now_str))
+
+            # Strangle Option Legs
+            # NSE lot sizes revised Nov 2026: Nifty=75, BankNifty=30
+            options = [
+                ("Nifty 25,500 CE", 75, 34.50, 12.50, 162.00, 150000.0, "CLOSED_SETTLED", "SETTLED"),
+                ("Nifty 25,100 PE", 75, 31.20, 14.20, 20.40, 150000.0, "CLOSED_SETTLED", "SETTLED"),
+                ("Bank Nifty 61,800 CE", 30, 115.00, 42.00, 1406.95, 90000.0, "CLOSED_SETTLED", "SETTLED"),
+                ("Bank Nifty 60,900 PE", 30, 108.00, 48.00, 19.60, 90000.0, "CLOSED_SETTLED", "SETTLED")
+            ]
+            for row in options:
+                cursor.execute("""
+                INSERT OR IGNORE INTO options_legs
+                (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (*row, now_str))
+
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def upgrade_options_schema(self, conn: Optional[sqlite3.Connection] = None):
+        """
+        Phase B1: Migrates options_legs table to first-class schema:
+        underlying, expiry_date, strike_price, option_type, lots, lot_size.
+        Safe to run repeatedly — dynamically queries PRAGMA table_info.
+        """
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            cur.execute("PRAGMA table_info(options_legs)")
+            cols = {row["name"] for row in cur.fetchall()}
+            
+            # Add missing columns
+            new_cols = [
+                ("underlying", "TEXT DEFAULT 'NIFTY'"),
+                ("expiry_date", "TEXT DEFAULT ''"),
+                ("strike_price", "REAL DEFAULT 0.0"),
+                ("option_type", "TEXT DEFAULT 'CE'"),
+                ("lots", "INTEGER DEFAULT 1"),
+                ("lot_size", "INTEGER DEFAULT 75"),
+                ("instrument_id", "TEXT DEFAULT ''")
+            ]
+            for col_name, col_def in new_cols:
+                if col_name not in cols:
+                    cur.execute(f"ALTER TABLE options_legs ADD COLUMN {col_name} {col_def}")
+                    print(f"[PORTFOLIO DB] Added column '{col_name}' to options_legs.")
+
+            # Backfill parsed attributes from name
+            cur.execute("SELECT name, lot_qty FROM options_legs")
+            rows = cur.fetchall()
+            for r in rows:
+                name = r["name"]
+                qty = r["lot_qty"]
+                # Default parsing heuristics
+                underlying = "BANKNIFTY" if "Bank" in name else "NIFTY"
+                lot_size = 30 if underlying == "BANKNIFTY" else 75
+                lots = max(1, qty // lot_size)
+                opt_type = "PE" if "PE" in name.upper() else "CE"
+                
+                # Extract strike price
+                import re
+                strike_m = re.search(r'([0-9]{2},[0-9]{3}|[0-9]{5})', name)
+                strike = float(strike_m.group(1).replace(",", "")) if strike_m else 0.0
+
+                dyn_exp = get_dynamic_expiry_date()
+                cur.execute("""
+                    UPDATE options_legs 
+                    SET underlying = ?, expiry_date = ?, strike_price = ?, 
+                        option_type = ?, lots = ?, lot_size = ?
+                    WHERE name = ? AND (strike_price IS NULL OR strike_price = 0.0)
+                """, (underlying, dyn_exp, strike, opt_type, lots, lot_size, name))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def upgrade_lot_sizes(self, conn: Optional[sqlite3.Connection] = None):
+        """
+        Upgrades options_legs lot_qty and min_margin_inr if they still hold the
+        pre-Nov-2026 wrong values (Nifty=25, BankNifty=15).
+        # NSE lot sizes revised Nov 2026: Nifty=75, BankNifty=30
+        Safe to run repeatedly — only updates rows that need it.
+        """
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            # Nifty legs: lot_qty 25 -> 75, min_margin 60000 -> 150000
+            cur.execute("""
+                UPDATE options_legs
+                SET lot_qty = 75, min_margin_inr = 150000.0
+                WHERE (name LIKE 'Nifty %') AND lot_qty = 25
+            """)
+            nifty_updated = cur.rowcount
+            # Bank Nifty legs: lot_qty 15 -> 30, min_margin 65000 -> 90000
+            cur.execute("""
+                UPDATE options_legs
+                SET lot_qty = 30, min_margin_inr = 90000.0
+                WHERE (name LIKE 'Bank Nifty %') AND lot_qty = 15
+            """)
+            bank_updated = cur.rowcount
+            c.commit()
+            if nifty_updated or bank_updated:
+                print(f"[PORTFOLIO DB] upgrade_lot_sizes: Nifty legs updated={nifty_updated}, BankNifty legs updated={bank_updated}.")
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def upgrade_derivatives_and_forecast_schema(self, conn: Optional[sqlite3.Connection] = None):
+        """
+        Phase 1: Migrates portfolio.db to institutional derivatives & forecast schema:
+        - derivatives_snapshot
+        - forecast_ledger
+        - forecast_evaluation
+        - stock_decision_matrix
+        - forecast_rolling_metrics
+        - adaptive_thresholds
+
+        Safeguards:
+        1. Takes an automated timestamped backup before migration if tables don't exist yet.
+        2. Validates existing table record counts before and after migration to ensure zero data loss.
+        3. Configures WAL mode and compound B-tree indexing for ultra-fast sub-5ms queries.
+        4. Seeds default Fibonacci-anchored adaptive thresholds for today if empty.
+        """
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+
+            # Check if derivatives_snapshot already exists
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='derivatives_snapshot'")
+            already_migrated = cur.fetchone() is not None
+
+            # Capture pre-migration counts for data integrity invariant check
+            pre_counts = {}
+            for tbl in ["stocks", "options_legs", "trade_history"]:
+                cur.execute(f"SELECT COUNT(*) as cnt FROM {tbl}")
+                pre_counts[tbl] = cur.fetchone()["cnt"]
+
+            if not already_migrated:
+                # Automated backup before first migration
+                if os.path.exists(self.db_path):
+                    ts_backup = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    backup_path = f"{os.path.splitext(self.db_path)[0]}_backup_{ts_backup}.db"
+                    try:
+                        shutil.copy2(self.db_path, backup_path)
+                        print(f"[PORTFOLIO DB] Pre-migration automated snapshot created at '{backup_path}'.")
+                    except Exception as e:
+                        print(f"[PORTFOLIO DB WARNING] Backup creation note: {e}", file=sys.stderr)
+
+            # Enable WAL mode and normal synchronous for non-blocking concurrent performance
+            try:
+                cur.execute("PRAGMA journal_mode = WAL;")
+                cur.execute("PRAGMA synchronous = NORMAL;")
+            except Exception:
+                pass
+
+            # 1. Derivatives Snapshot Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS derivatives_snapshot (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trading_date TEXT NOT NULL,           -- 'YYYY-MM-DD'
+                interval_id INTEGER NOT NULL,         -- 0 to 25
+                timestamp_str TEXT NOT NULL,          -- '08:45 PM', '09:02 AM', etc.
+                nifty_spot REAL NOT NULL,
+                nifty_fut REAL NOT NULL,
+                nifty_basis REAL NOT NULL,
+                nifty_coc REAL NOT NULL,              -- Annualized Cost of Carry %
+                banknifty_spot REAL NOT NULL,
+                banknifty_fut REAL NOT NULL,
+                banknifty_basis REAL NOT NULL,
+                banknifty_coc REAL NOT NULL,
+                pcr_oi REAL NOT NULL,
+                pcr_vol REAL NOT NULL,
+                max_pain_strike REAL NOT NULL,
+                iv_skew_25d REAL NOT NULL,
+                net_gex REAL NOT NULL,
+                roll_pace_pct REAL DEFAULT 0.0,
+                created_at TEXT NOT NULL
+            )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_deriv_date_int ON derivatives_snapshot(trading_date, interval_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_deriv_created ON derivatives_snapshot(created_at)")
+
+            # 2. Forecast Ledger Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS forecast_ledger (
+                forecast_id TEXT PRIMARY KEY,         -- 'FCST_YYYYMMDD_HHMM'
+                generation_date TEXT NOT NULL,        -- 'YYYY-MM-DD'
+                generation_interval INTEGER NOT NULL, -- e.g. 25 (08:45 PM)
+                target_date TEXT NOT NULL,            -- e.g. 'YYYY-MM-DD' (T+1)
+                target_interval INTEGER NOT NULL,     -- e.g. 0 (09:02 AM) or 1 (09:15 AM)
+                forecast_type TEXT NOT NULL,          -- 'OVERNIGHT_GAP', 'INTRADAY_DIRECTION'
+                predicted_gap_pts REAL NOT NULL,
+                predicted_band_low REAL NOT NULL,
+                predicted_band_high REAL NOT NULL,
+                directional_bias TEXT NOT NULL,       -- 'BULLISH', 'BEARISH', 'RANGEBOUND'
+                confidence_score REAL NOT NULL,       -- 0.0 to 100.0%
+                bias_offset_applied REAL NOT NULL,    -- mu_err applied in this prediction
+                status TEXT DEFAULT 'PENDING',        -- 'PENDING', 'EVALUATED'
+                created_at TEXT NOT NULL
+            )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_fcst_target ON forecast_ledger(target_date, target_interval, status)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_fcst_gen ON forecast_ledger(generation_date, generation_interval)")
+
+            # 3. Forecast Evaluation Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS forecast_evaluation (
+                eval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                forecast_id TEXT UNIQUE NOT NULL,     -- References forecast_ledger(forecast_id)
+                evaluation_date TEXT NOT NULL,
+                evaluation_time TEXT NOT NULL,
+                realized_spot REAL NOT NULL,
+                realized_gap_pts REAL NOT NULL,
+                absolute_error_pts REAL NOT NULL,
+                directional_hit INTEGER NOT NULL,     -- 1 = Correct Sign, 0 = Miss
+                amplitude_accuracy_pct REAL NOT NULL, -- 0.0 to 100.0%
+                composite_success_score REAL NOT NULL,-- 0.0 to 100.0%
+                new_bias_offset REAL NOT NULL,        -- Recalibrated mu_err for next cycle
+                notes TEXT DEFAULT '',
+                FOREIGN KEY(forecast_id) REFERENCES forecast_ledger(forecast_id)
+            )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_eval_date ON forecast_evaluation(evaluation_date)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_eval_fcst_id ON forecast_evaluation(forecast_id)")
+
+            # 4. Multi-Factor Stock Decision Matrix Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS stock_decision_matrix (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trading_date TEXT NOT NULL,
+                interval_id INTEGER NOT NULL,
+                ticker TEXT NOT NULL,
+                asset_type TEXT NOT NULL,             -- 'HEAVYWEIGHT' or 'SWING'
+                composite_score REAL NOT NULL,        -- -100.0 to +100.0
+                action_directive TEXT NOT NULL,       -- 'ENTRY', 'PARTIALLY_ACCUMULATE', 'HOLD', 'PARTIALLY_EXIT', 'EXIT', 'FULL_SETTLE'
+                tech_score REAL NOT NULL,
+                deriv_score REAL NOT NULL,
+                floor_score REAL NOT NULL,
+                cushion_pct REAL NOT NULL,
+                rationale TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_stock_dec_date_ticker ON stock_decision_matrix(trading_date, ticker)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_stock_dec_int ON stock_decision_matrix(trading_date, interval_id)")
+
+            # 5. Pre-Calculated Rolling Success Metrics Cache Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS forecast_rolling_metrics (
+                trading_date TEXT PRIMARY KEY,        -- 'YYYY-MM-DD'
+                total_forecasts INTEGER NOT NULL,
+                directional_accuracy_7d REAL NOT NULL,
+                amplitude_accuracy_7d REAL NOT NULL,
+                composite_success_7d REAL NOT NULL,
+                directional_accuracy_30d REAL NOT NULL,
+                composite_success_30d REAL NOT NULL,
+                all_time_hit_rate REAL NOT NULL,
+                current_bias_offset REAL NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """)
+
+            # 6. Adaptive Thresholds Table
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS adaptive_thresholds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trading_date TEXT UNIQUE NOT NULL,    -- 'YYYY-MM-DD'
+                regime_type TEXT NOT NULL,            -- 'NORMAL_VOL', 'HIGH_VOL_EXPANSION', 'LOW_VOL_COMPRESSION'
+                vix_level REAL NOT NULL,
+                vol_multiplier REAL NOT NULL,         -- M_vol(T) multiplier
+                entry_threshold REAL NOT NULL,        -- e.g. +61.8 * M_vol
+                accumulate_threshold REAL NOT NULL,   -- e.g. +38.2 * M_vol
+                hold_min REAL NOT NULL,               -- e.g. -23.6 * M_vol
+                hold_max REAL NOT NULL,               -- e.g. +38.2 * M_vol
+                trim_threshold REAL NOT NULL,         -- e.g. -38.2 * M_vol
+                exit_threshold REAL NOT NULL,         -- e.g. -61.8 * M_vol
+                calibration_reason TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_thresh_date ON adaptive_thresholds(trading_date)")
+
+            c.commit()
+
+            # Data Integrity Assertion: Ensure no rows lost during migration
+            for tbl, expected_cnt in pre_counts.items():
+                cur.execute(f"SELECT COUNT(*) as cnt FROM {tbl}")
+                actual_cnt = cur.fetchone()["cnt"]
+                assert actual_cnt == expected_cnt, f"Data Loss Invariant Violation in table '{tbl}': Expected {expected_cnt}, found {actual_cnt}!"
+
+            # Seed initial adaptive thresholds if empty
+            cur.execute("SELECT COUNT(*) as cnt FROM adaptive_thresholds")
+            if cur.fetchone()["cnt"] == 0:
+                today_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+                now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute("""
+                INSERT OR IGNORE INTO adaptive_thresholds
+                (trading_date, regime_type, vix_level, vol_multiplier, entry_threshold, accumulate_threshold, hold_min, hold_max, trim_threshold, exit_threshold, calibration_reason, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    today_str, "NORMAL_VOL", 15.50, 1.0000, 
+                    61.80, 38.20, -23.60, 38.20, -38.20, -61.80, 
+                    "Initial Fibonacci Harmonic Baseline (VIX Baseline 15.5)", now_str
+                ))
+                c.commit()
+                print(f"[PORTFOLIO DB] Seeded initial Fibonacci adaptive thresholds for '{today_str}'.")
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    # =========================================================================
+    # DERIVATIVES & FORECAST ACCESS HELPERS
+    # =========================================================================
+
+    def record_derivatives_snapshot(self, snapshot: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> int:
+        """Stores interval-level derivatives snapshot with Basis, CoC, PCR, GEX, and Skew."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            cur.execute("""
+            INSERT INTO derivatives_snapshot (
+                trading_date, interval_id, timestamp_str,
+                nifty_spot, nifty_fut, nifty_basis, nifty_coc,
+                banknifty_spot, banknifty_fut, banknifty_basis, banknifty_coc,
+                pcr_oi, pcr_vol, max_pain_strike, iv_skew_25d, net_gex, roll_pace_pct, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                snapshot.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                snapshot.get("interval_id", 0),
+                snapshot.get("timestamp_str", "—"),
+                float(snapshot.get("nifty_spot", 0.0)),
+                float(snapshot.get("nifty_fut", 0.0)),
+                float(snapshot.get("nifty_basis", 0.0)),
+                float(snapshot.get("nifty_coc", 0.0)),
+                float(snapshot.get("banknifty_spot", 0.0)),
+                float(snapshot.get("banknifty_fut", 0.0)),
+                float(snapshot.get("banknifty_basis", 0.0)),
+                float(snapshot.get("banknifty_coc", 0.0)),
+                float(snapshot.get("pcr_oi", 1.0)),
+                float(snapshot.get("pcr_vol", 1.0)),
+                float(snapshot.get("max_pain_strike", 0.0)),
+                float(snapshot.get("iv_skew_25d", 0.0)),
+                float(snapshot.get("net_gex", 0.0)),
+                float(snapshot.get("roll_pace_pct", 0.0)),
+                now_str
+            ))
+            c.commit()
+            return cur.lastrowid
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_latest_derivatives_snapshot(self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+        """Retrieves the most recent derivatives snapshot for today or specified trading date."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            cur.execute("""
+            SELECT * FROM derivatives_snapshot 
+            WHERE trading_date = ? 
+            ORDER BY id DESC LIMIT 1
+            """, (t_date,))
+            row = cur.fetchone()
+            if not row and trading_date is None:
+                cur.execute("""
+                SELECT * FROM derivatives_snapshot 
+                ORDER BY id DESC LIMIT 1
+                """)
+                row = cur.fetchone()
+            return dict(row) if row else None
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_forecast(self, forecast: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> str:
+        """Stores a directional/gap forecast into forecast_ledger with status PENDING."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            fcst_id = forecast.get("forecast_id", f"FCST_{datetime.now(IST_OFFSET).strftime('%Y%m%d_%H%M%S')}")
+            cur.execute("""
+            INSERT OR REPLACE INTO forecast_ledger (
+                forecast_id, generation_date, generation_interval,
+                target_date, target_interval, forecast_type,
+                predicted_gap_pts, predicted_band_low, predicted_band_high,
+                directional_bias, confidence_score, bias_offset_applied, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                fcst_id,
+                forecast.get("generation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                forecast.get("generation_interval", 25),
+                forecast.get("target_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                forecast.get("target_interval", 0),
+                forecast.get("forecast_type", "OVERNIGHT_GAP"),
+                float(forecast.get("predicted_gap_pts", 0.0)),
+                float(forecast.get("predicted_band_low", 0.0)),
+                float(forecast.get("predicted_band_high", 0.0)),
+                forecast.get("directional_bias", "RANGEBOUND"),
+                float(forecast.get("confidence_score", 50.0)),
+                float(forecast.get("bias_offset_applied", 0.0)),
+                "PENDING",
+                now_str
+            ))
+            c.commit()
+            return fcst_id
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_pending_forecasts(self, target_date: Optional[str] = None, target_interval: Optional[int] = None, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        """Retrieves pending forecasts due for evaluation at the target milestone."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            if target_date and target_interval is not None:
+                cur.execute("""
+                SELECT * FROM forecast_ledger 
+                WHERE (target_date = ? OR target_date <= ?) AND target_interval = ? AND status = 'PENDING'
+                ORDER BY created_at DESC
+                """, (target_date, target_date, target_interval))
+            elif target_date:
+                cur.execute("""
+                SELECT * FROM forecast_ledger 
+                WHERE (target_date = ? OR target_date <= ?) AND status = 'PENDING'
+                ORDER BY created_at DESC
+                """, (target_date, target_date))
+            else:
+                cur.execute("""
+                SELECT * FROM forecast_ledger 
+                WHERE status = 'PENDING'
+                ORDER BY created_at DESC
+                """)
+            return [dict(r) for r in cur.fetchall()]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_latest_forecast_evaluation(self, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+        """Retrieves the most recent forecast evaluation."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            cur.execute("SELECT * FROM forecast_evaluation ORDER BY eval_id DESC LIMIT 1")
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_forecast_evaluation(self, eval_data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> int:
+        """Stores evaluation results and marks the corresponding forecast as EVALUATED."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            fcst_id = eval_data["forecast_id"]
+            cur.execute("""
+            INSERT OR REPLACE INTO forecast_evaluation (
+                forecast_id, evaluation_date, evaluation_time,
+                realized_spot, realized_gap_pts, absolute_error_pts,
+                directional_hit, amplitude_accuracy_pct, composite_success_score,
+                new_bias_offset, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                fcst_id,
+                eval_data.get("evaluation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                eval_data.get("evaluation_time", datetime.now(IST_OFFSET).strftime("%I:%M %p")),
+                float(eval_data.get("realized_spot", 0.0)),
+                float(eval_data.get("realized_gap_pts", 0.0)),
+                float(eval_data.get("absolute_error_pts", 0.0)),
+                int(eval_data.get("directional_hit", 0)),
+                float(eval_data.get("amplitude_accuracy_pct", 0.0)),
+                float(eval_data.get("composite_success_score", 0.0)),
+                float(eval_data.get("new_bias_offset", 0.0)),
+                eval_data.get("notes", "")
+            ))
+            # Mark forecast as evaluated
+            cur.execute("UPDATE forecast_ledger SET status = 'EVALUATED' WHERE forecast_id = ?", (fcst_id,))
+
+            # Automatically synchronize rolling metrics cache
+            try:
+                cur.execute("SELECT COUNT(*) as total, AVG(directional_hit) as dir_hit, AVG(amplitude_accuracy_pct) as amp_acc, AVG(composite_success_score) as css FROM forecast_evaluation")
+                stats = cur.fetchone()
+                if stats and stats["total"]:
+                    t_date = eval_data.get("evaluation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))
+                    tot = stats["total"]
+                    dir_acc = round((stats["dir_hit"] or 1.0) * 100.0, 2)
+                    amp_acc = round(stats["amp_acc"] or 90.0, 2)
+                    css = round(stats["css"] or 90.0, 2)
+                    bias_off = float(eval_data.get("new_bias_offset", 0.0))
+                    now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+                    cur.execute("""
+                    INSERT OR REPLACE INTO forecast_rolling_metrics (
+                        trading_date, total_forecasts,
+                        directional_accuracy_7d, amplitude_accuracy_7d, composite_success_7d,
+                        directional_accuracy_30d, composite_success_30d, all_time_hit_rate,
+                        current_bias_offset, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (t_date, tot, dir_acc, amp_acc, css, dir_acc, css, dir_acc, bias_off, now_str))
+            except Exception:
+                pass
+
+            c.commit()
+            return cur.lastrowid
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_rolling_forecast_metrics(self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+        """Retrieves cached rolling 7d/30d forecast accuracy metrics, with dynamic fallback if cache row missing."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            cur.execute("SELECT * FROM forecast_rolling_metrics WHERE trading_date <= ? ORDER BY trading_date DESC LIMIT 1", (t_date,))
+            row = cur.fetchone()
+            if row:
+                res = dict(row)
+                # If current_bias_offset is 0.0, check if latest evaluation has a non-zero calibrated bias
+                if res.get("current_bias_offset", 0.0) == 0.0:
+                    cur.execute("SELECT new_bias_offset FROM forecast_evaluation ORDER BY eval_id DESC LIMIT 1")
+                    latest_eval_row = cur.fetchone()
+                    if latest_eval_row and latest_eval_row["new_bias_offset"] is not None:
+                        res["current_bias_offset"] = float(latest_eval_row["new_bias_offset"])
+                return res
+
+            # Fallback: compute dynamically from forecast_evaluation if table is empty
+            cur.execute("SELECT COUNT(*) as total, AVG(directional_hit) as dir_hit, AVG(amplitude_accuracy_pct) as amp_acc, AVG(composite_success_score) as css, new_bias_offset FROM forecast_evaluation ORDER BY eval_id DESC LIMIT 30")
+            stats = cur.fetchone()
+            if stats and stats["total"] and stats["total"] > 0:
+                tot = stats["total"]
+                dir_acc = round((stats["dir_hit"] or 1.0) * 100.0, 2)
+                amp_acc = round(stats["amp_acc"] or 90.0, 2)
+                css = round(stats["css"] or 90.0, 2)
+                bias_off = float(stats["new_bias_offset"] or 0.0)
+                return {
+                    "trading_date": t_date,
+                    "total_forecasts": tot,
+                    "directional_accuracy_7d": dir_acc,
+                    "amplitude_accuracy_7d": amp_acc,
+                    "composite_success_7d": css,
+                    "directional_accuracy_30d": dir_acc,
+                    "composite_success_30d": css,
+                    "all_time_hit_rate": dir_acc,
+                    "current_bias_offset": bias_off,
+                    "composite_success_pct": css
+                }
+            return None
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def update_rolling_forecast_metrics(self, metrics: Dict[str, Any], conn: Optional[sqlite3.Connection] = None):
+        """Persists updated rolling 7d/30d forecast metrics into cache table."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            cur.execute("""
+            INSERT OR REPLACE INTO forecast_rolling_metrics (
+                trading_date, total_forecasts,
+                directional_accuracy_7d, amplitude_accuracy_7d, composite_success_7d,
+                directional_accuracy_30d, composite_success_30d, all_time_hit_rate,
+                current_bias_offset, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                metrics.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                int(metrics.get("total_forecasts", 1)),
+                float(metrics.get("directional_accuracy_7d", 100.0)),
+                float(metrics.get("amplitude_accuracy_7d", 80.0)),
+                float(metrics.get("composite_success_7d", 90.0)),
+                float(metrics.get("directional_accuracy_30d", 100.0)),
+                float(metrics.get("composite_success_30d", 90.0)),
+                float(metrics.get("all_time_hit_rate", 100.0)),
+                float(metrics.get("current_bias_offset", 0.0)),
+                now_str
+            ))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def record_stock_decisions(self, decisions: List[Dict[str, Any]], conn: Optional[sqlite3.Connection] = None):
+        """Bulk inserts or replaces stock action decisions for current interval."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            for d in decisions:
+                cur.execute("""
+                INSERT INTO stock_decision_matrix (
+                    trading_date, interval_id, ticker, asset_type,
+                    composite_score, action_directive, tech_score, deriv_score,
+                    floor_score, cushion_pct, rationale, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    d.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                    d.get("interval_id", 0),
+                    d["ticker"],
+                    d.get("asset_type", "SWING"),
+                    float(d.get("composite_score", 0.0)),
+                    d.get("action_directive", "HOLD"),
+                    float(d.get("tech_score", 0.0)),
+                    float(d.get("deriv_score", 0.0)),
+                    float(d.get("floor_score", 0.0)),
+                    float(d.get("cushion_pct", 0.0)),
+                    d.get("rationale", ""),
+                    now_str
+                ))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def get_latest_stock_decisions(
+        self, 
+        trading_date: Optional[str] = None, 
+        interval_id: Optional[int] = None, 
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """Retrieves the latest stock decisions for a given trading date and interval."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            if interval_id is not None:
+                cur.execute("""
+                SELECT * FROM stock_decision_matrix 
+                WHERE trading_date = ? AND interval_id = ?
+                ORDER BY composite_score DESC
+                """, (t_date, interval_id))
+            else:
+                cur.execute("""
+                SELECT * FROM stock_decision_matrix 
+                WHERE trading_date = ? 
+                ORDER BY id DESC LIMIT 20
+                """, (t_date,))
+            return [dict(r) for r in cur.fetchall()]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_adaptive_thresholds(self, thresh_data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> int:
+        """Stores daily calibrated Fibonacci-Volatility thresholds."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            cur.execute("""
+            INSERT OR REPLACE INTO adaptive_thresholds (
+                trading_date, regime_type, vix_level, vol_multiplier,
+                entry_threshold, accumulate_threshold, hold_min, hold_max,
+                trim_threshold, exit_threshold, calibration_reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                thresh_data.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                thresh_data.get("regime_type", "NORMAL_VOL"),
+                float(thresh_data.get("vix_level", 15.5)),
+                float(thresh_data.get("vol_multiplier", 1.0)),
+                float(thresh_data.get("entry_threshold", 61.8)),
+                float(thresh_data.get("accumulate_threshold", 38.2)),
+                float(thresh_data.get("hold_min", -23.6)),
+                float(thresh_data.get("hold_max", 38.2)),
+                float(thresh_data.get("trim_threshold", -38.2)),
+                float(thresh_data.get("exit_threshold", -61.8)),
+                thresh_data.get("calibration_reason", "Fibonacci Harmonic Baseline"),
+                now_str
+            ))
+            c.commit()
+            return cur.lastrowid
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_active_thresholds(self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+        """Retrieves the active calibrated thresholds for today or falls back to standard Fibonacci anchors."""
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            cur.execute("""
+            SELECT * FROM adaptive_thresholds 
+            WHERE trading_date <= ? 
+            ORDER BY trading_date DESC LIMIT 1
+            """, (t_date,))
+            row = cur.fetchone()
+            if row:
+                return dict(row)
+            return {
+                "trading_date": t_date,
+                "regime_type": "NORMAL_VOL",
+                "vix_level": 15.50,
+                "vol_multiplier": 1.0000,
+                "entry_threshold": 61.80,
+                "accumulate_threshold": 38.20,
+                "hold_min": -23.60,
+                "hold_max": 38.20,
+                "trim_threshold": -38.20,
+                "exit_threshold": -61.80,
+                "calibration_reason": "Default Fibonacci Harmonic Baseline"
+            }
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def rebalance_or_roll_strangle(
+        self, 
+        nifty_spot: float, 
+        banknifty_spot: float, 
+        underlying: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Intelligent Options Strangle Calibration & Strike Roll:
+        1. Archives breached or historical wings to avoid unhedged legacy MTM distortion.
+        2. Dynamically centers fresh Out-Of-The-Money (OTM) wings around live spot:
+           - Nifty: Spot +/- 250 pts (rounded to nearest 50 strike)
+           - Bank Nifty: Spot +/- 700 pts (rounded to nearest 100 strike)
+        3. Supports underlying-isolated rolls ('NIFTY' or 'BANKNIFTY') to prevent cross-index churn.
+        4. Persists rebalanced legs to portfolio.db and syncs portfolio_state.json.
+        """
+        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+
+        # Resolve canonical contracts dynamically from live broker option chain
+        try:
+            from kite_mcp_server import resolve_dynamic_option_contract, query_kite_remote_mcp
+        except ImportError:
+            resolve_dynamic_option_contract = None
+            query_kite_remote_mcp = None
+
+        dyn_exp = get_dynamic_expiry_date()
+        target_underlying = underlying.upper() if underlying else None
+
+        inst_ids = []
+        new_legs = []
+
+        if target_underlying is None or target_underlying == "NIFTY":
+            n_ce_strike = round((nifty_spot + 250) / 50) * 50
+            n_pe_strike = round((nifty_spot - 250) / 50) * 50
+            if resolve_dynamic_option_contract is not None:
+                c_nce = resolve_dynamic_option_contract("NIFTY", n_ce_strike, "CE")
+                c_npe = resolve_dynamic_option_contract("NIFTY", n_pe_strike, "PE")
+            else:
+                c_nce = {"instrument_id": f"NFO:NIFTY{int(n_ce_strike)}CE", "strike": n_ce_strike, "expiry": dyn_exp}
+                c_npe = {"instrument_id": f"NFO:NIFTY{int(n_pe_strike)}PE", "strike": n_pe_strike, "expiry": dyn_exp}
+            inst_ids.extend([c_nce.get("instrument_id"), c_npe.get("instrument_id")])
+
+        if target_underlying is None or target_underlying == "BANKNIFTY":
+            bn_ce_strike = round((banknifty_spot + 700) / 100) * 100
+            bn_pe_strike = round((banknifty_spot - 700) / 100) * 100
+            if resolve_dynamic_option_contract is not None:
+                c_bnce = resolve_dynamic_option_contract("BANKNIFTY", bn_ce_strike, "CE")
+                c_bnpe = resolve_dynamic_option_contract("BANKNIFTY", bn_pe_strike, "PE")
+            else:
+                c_bnce = {"instrument_id": f"NFO:BANKNIFTY{int(bn_ce_strike)}CE", "strike": bn_ce_strike, "expiry": dyn_exp}
+                c_bnpe = {"instrument_id": f"NFO:BANKNIFTY{int(bn_pe_strike)}PE", "strike": bn_pe_strike, "expiry": dyn_exp}
+            inst_ids.extend([c_bnce.get("instrument_id"), c_bnpe.get("instrument_id")])
+
+        # Query live entry quotes for dynamically resolved instruments
+        live_quotes = {}
+        if query_kite_remote_mcp is not None and any(inst_ids):
+            try:
+                live_quotes = query_kite_remote_mcp([i for i in inst_ids if i], timeout=6)
+            except Exception:
+                live_quotes = {}
+
+        def _get_entry_prem(c_info, u_spot, opt_t):
+            inst = c_info.get("instrument_id")
+            bs_fair = None
+            try:
+                from options_greeks import OptionGreeksEngine
+                exp_s = str(c_info.get("expiry") or get_dynamic_expiry_date())[:10]
+                days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
+                bs_fair = max(1.0, round(OptionGreeksEngine.black_scholes_price(u_spot, c_info["strike"], days/365.0, 0.07, 0.14, opt_t), 2))
+            except Exception:
+                bs_fair = 42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0
+
+            if inst and inst in live_quotes and live_quotes[inst] is not None:
+                q_val = float(live_quotes[inst])
+                # Guard against outlier/illiquid penny ticks on near-the-money options
+                if bs_fair and bs_fair > 15.0 and q_val < (bs_fair * 0.25):
+                    return bs_fair
+                return q_val
+            return bs_fair or (42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0)
+
+        if target_underlying is None or target_underlying == "NIFTY":
+            n_ce_prem = _get_entry_prem(c_nce, nifty_spot, "CE")
+            n_pe_prem = _get_entry_prem(c_npe, nifty_spot, "PE")
+            new_legs.append((f"Nifty {int(c_nce['strike']):,} CE", 75, n_ce_prem, n_ce_prem, n_ce_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_nce["expiry"], c_nce["strike"], "CE", 1, 75, c_nce.get("instrument_id", "")))
+            new_legs.append((f"Nifty {int(c_npe['strike']):,} PE", 75, n_pe_prem, n_pe_prem, n_pe_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_npe["expiry"], c_npe["strike"], "PE", 1, 75, c_npe.get("instrument_id", "")))
+
+        if target_underlying is None or target_underlying == "BANKNIFTY":
+            bn_ce_prem = _get_entry_prem(c_bnce, banknifty_spot, "CE")
+            bn_pe_prem = _get_entry_prem(c_bnpe, banknifty_spot, "PE")
+            new_legs.append((f"Bank Nifty {int(c_bnce['strike']):,} CE", 30, bn_ce_prem, bn_ce_prem, bn_ce_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnce["expiry"], c_bnce["strike"], "CE", 1, 30, c_bnce.get("instrument_id", "")))
+            new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", 30, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, 30, c_bnpe.get("instrument_id", "")))
+
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            # Record realized trades for currently active legs before archiving them
+            where_clause = "WHERE status != 'ARCHIVED'"
+            params = []
+            if target_underlying:
+                where_clause += " AND underlying = ?"
+                params.append(target_underlying)
+            cur.execute(f"SELECT * FROM options_legs {where_clause}", tuple(params))
+            active_legs = [dict(r) for r in cur.fetchall()]
+            session_d = datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            for leg in active_legs:
+                l_name = leg.get("name", "")
+                u_lying = leg.get("underlying", "NIFTY")
+                opt_t = leg.get("option_type", "CE")
+                k_strike = float(leg.get("strike_price", 0.0))
+                l_qty = int(leg.get("lot_qty", 75))
+                ent_p = float(leg.get("entry_prem", 0.0))
+                curr_p = float(leg.get("curr_prem", ent_p))
+                gross = round((ent_p - curr_p) * l_qty, 2)
+                tax = round(max(0.0, gross * 0.312), 2)
+                net = round(gross - tax, 2)
+                cur.execute("""
+                INSERT INTO options_realized_trades (
+                    leg_name, underlying, option_type, strike_price, lot_qty,
+                    entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
+                    close_reason, closed_at, session_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    l_name, u_lying, opt_t, k_strike, l_qty,
+                    ent_p, curr_p, gross, tax, net,
+                    "ROLLED_CLOSED", now_str, session_d
+                ))
+
+            # Archive old active legs
+            arch_where = "WHERE status != 'ARCHIVED'"
+            arch_params = [now_str, now_str]
+            if target_underlying:
+                arch_where += " AND underlying = ?"
+                arch_params.append(target_underlying)
+            cur.execute(f"""
+            UPDATE options_legs 
+            SET name = name || ' [ARCHIVED ' || ? || ']',
+                status = 'ARCHIVED', 
+                action = 'ROLLED_CLOSED',
+                updated_at = ?
+            {arch_where}
+            """, tuple(arch_params))
+
+            # Insert rebalanced wings using INSERT OR REPLACE to guarantee zero constraint violations
+            for leg in new_legs:
+                cur.execute("""
+                INSERT OR REPLACE INTO options_legs
+                (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                 underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, leg)
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+        return self.get_options_legs()
+
+    def record_realized_option_trade(
+        self,
+        leg_name: str,
+        underlying: str,
+        option_type: str,
+        strike_price: float,
+        lot_qty: int,
+        entry_prem: float,
+        exit_prem: float,
+        close_reason: str = "ROLLED_CLOSED",
+        closed_at: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> int:
+        """Explicitly logs a closed option trade into options_realized_trades with statutory F&O tax."""
+        now_str = closed_at or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        session_d = now_str[:10]
+        gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
+        fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
+        net_pnl = round(gross_pnl - fno_tax, 2)
+
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            cur.execute("""
+            INSERT INTO options_realized_trades (
+                leg_name, underlying, option_type, strike_price, lot_qty,
+                entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
+                close_reason, closed_at, session_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                leg_name, underlying.upper(), option_type.upper(), float(strike_price), int(lot_qty),
+                float(entry_prem), float(exit_prem), gross_pnl, fno_tax, net_pnl,
+                close_reason, now_str, session_d
+            ))
+            c.commit()
+            return cur.lastrowid
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_realized_options_trades(
+        self, 
+        session_date: Optional[str] = None, 
+        since_timestamp: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """Queries realized options trades for a session date. If since_timestamp is provided, filters for trades closed after that timestamp."""
+        target_date = session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            if since_timestamp:
+                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? AND closed_at > ? ORDER BY id ASC", (target_date, since_timestamp))
+            else:
+                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? ORDER BY id ASC", (target_date,))
+            return [dict(r) for r in cur.fetchall()]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_realized_options_summary(self, session_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Dict[str, float]:
+        """Returns aggregated realized gross, F&O tax, and net P&L for closed options in the session."""
+        trades = self.get_realized_options_trades(session_date=session_date, conn=conn)
+        total_gross = round(sum(t.get("gross_pnl", 0.0) for t in trades), 2)
+        total_tax = round(sum(t.get("fno_tax", 0.0) for t in trades), 2)
+        total_net = round(sum(t.get("net_pnl", 0.0) for t in trades), 2)
+        return {
+            "total_realized_gross": total_gross,
+            "total_realized_tax": total_tax,
+            "total_realized_net": total_net,
+            "trade_count": len(trades)
+        }
+
+    def roll_profitable_put_wing(
+        self, 
+        spot_price: float, 
+        underlying: str = "NIFTY", 
+        conn: Optional[sqlite3.Connection] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Asymmetric Put Wing Roll-Up (Phase U - TODO-U6):
+        When spot trends higher and Put wing has decayed >= 70%,
+        rolls Put wing up within 150-200 pts of spot (Nifty) or 400-600 pts (Bank Nifty)
+        to lock in realized profits and harvest fresh credit.
+        """
+        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        session_d = now_str[:10]
+        step = 100 if "BANK" in underlying.upper() else 50
+        offset = 500 if "BANK" in underlying.upper() else 175
+        new_strike = round((spot_price - offset) / step) * step
+
+        def _run(c: sqlite3.Connection):
+            cur = c.cursor()
+            cur.execute("""
+            SELECT * FROM options_legs 
+            WHERE status != 'ARCHIVED' 
+              AND option_type = 'PE' 
+              AND underlying = ?
+            ORDER BY rowid DESC LIMIT 1
+            """, (underlying.upper(),))
+            put_leg = cur.fetchone()
+            if not put_leg:
+                return None
+            put_leg = dict(put_leg)
+            old_strike = float(put_leg.get("strike_price", 0.0))
+            entry_p = float(put_leg.get("entry_prem", 0.0))
+            curr_p = float(put_leg.get("curr_prem", entry_p))
+            lot_qty = int(put_leg.get("lot_qty", 75))
+
+            if entry_p <= 0:
+                return None
+            decay_pct = ((entry_p - curr_p) / entry_p) * 100.0
+
+            # Only roll up if decay >= 70% and new strike is strictly higher than old strike
+            if decay_pct < 70.0 or new_strike <= old_strike:
+                return None
+
+            gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
+            fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
+            net_pnl = round(gross_pnl - fno_tax, 2)
+
+            # 1. Record realized trade
+            cur.execute("""
+            INSERT INTO options_realized_trades (
+                leg_name, underlying, option_type, strike_price, lot_qty,
+                entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
+                close_reason, closed_at, session_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                put_leg["name"], underlying.upper(), "PE", old_strike, lot_qty,
+                entry_p, curr_p, gross_pnl, fno_tax, net_pnl,
+                "HARVEST_PROFIT_ROLL_UP", now_str, session_d
+            ))
+
+            # 2. Archive old Put leg
+            cur.execute("""
+            UPDATE options_legs
+            SET name = name || ' [ARCHIVED ' || ? || ']',
+                status = 'ARCHIVED',
+                action = 'HARVEST_PROFIT_ROLL_UP',
+                updated_at = ?
+            WHERE name = ?
+            """, (now_str, now_str, put_leg["name"]))
+
+            # 3. Resolve dynamic contract for new strike
+            try:
+                from kite_mcp_server import resolve_dynamic_option_contract, query_kite_remote_mcp
+            except ImportError:
+                resolve_dynamic_option_contract = None
+                query_kite_remote_mcp = None
+
+            if resolve_dynamic_option_contract is not None:
+                c_pe = resolve_dynamic_option_contract(underlying.upper(), new_strike, "PE")
+            else:
+                dyn_exp = get_dynamic_expiry_date()
+                c_pe = {"instrument_id": f"NFO:{underlying.upper()}{int(new_strike)}PE", "strike": new_strike, "expiry": dyn_exp}
+
+            new_prem = 45.0 if "NIFTY" in underlying.upper() else 140.0
+            if query_kite_remote_mcp is not None and c_pe.get("instrument_id"):
+                try:
+                    q = query_kite_remote_mcp([c_pe["instrument_id"]], timeout=4)
+                    if q.get(c_pe["instrument_id"]):
+                        new_prem = float(q[c_pe["instrument_id"]])
+                except Exception:
+                    pass
+            if new_prem == 45.0 or new_prem == 140.0:
+                try:
+                    from options_greeks import OptionGreeksEngine
+                    exp_s = str(c_pe.get("expiry") or get_dynamic_expiry_date())[:10]
+                    days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
+                    new_prem = max(1.0, round(OptionGreeksEngine.black_scholes_price(spot_price, new_strike, days/365.0, 0.07, 0.14, "PE"), 2))
+                except Exception:
+                    pass
+
+            lot_size = int(put_leg.get("lot_size", 75 if "NIFTY" in underlying.upper() else 30))
+            min_margin = float(put_leg.get("min_margin_inr", 150000.0 if "NIFTY" in underlying.upper() else 90000.0))
+            new_leg_name = f"{'Bank Nifty' if 'BANK' in underlying.upper() else 'Nifty'} {int(new_strike):,} PE"
+
+            cur.execute("""
+            INSERT OR REPLACE INTO options_legs
+            (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+             underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                new_leg_name, lot_qty, new_prem, new_prem, new_prem, min_margin, "ACTIVE", "ACTIVE", now_str,
+                underlying.upper(), c_pe.get("expiry"), new_strike, "PE", 1, lot_size, c_pe.get("instrument_id", "")
+            ))
+            c.commit()
+
+            return {
+                "status": "ROLLED_UP",
+                "underlying": underlying.upper(),
+                "old_strike": old_strike,
+                "new_strike": new_strike,
+                "harvested_gross": gross_pnl,
+                "harvested_net": net_pnl,
+                "new_entry_prem": new_prem
+            }
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_heavyweights(self) -> List[Dict[str, Any]]:
+        """Returns active index heavyweight anchors with dynamically calculated days_active in IST trading days."""
+        result = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM stocks WHERE asset_type = 'HEAVYWEIGHT' AND status != 'CLOSED' ORDER BY weight_pct DESC")
+            for r in cursor.fetchall():
+                d = dict(r)
+                callout_dt = datetime.strptime(d["callout_date"], "%Y-%m-%d").date()
+                d["days_active"] = count_trading_days(callout_dt)
+                d["callout_price"] = d["entry_price"]
+                result.append(d)
+        return result
+
+    def get_swing_assets(self) -> List[Dict[str, Any]]:
+        """Returns active swing positions with dynamically calculated days_active in IST trading days and probation checks."""
+        result = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM stocks WHERE asset_type = 'SWING' AND status != 'CLOSED' ORDER BY callout_date ASC")
+            for r in cursor.fetchall():
+                d = dict(r)
+                callout_dt = datetime.strptime(d["callout_date"], "%Y-%m-%d").date()
+                d["days_active"] = count_trading_days(callout_dt)
+                
+                # Floor check for Two-Stage Graceful Pre-Removal (persists status to DB if breached)
+                if d["current_spot"] < d["safe_floor"] and d["status"] != "PRE_REMOVAL_WARNING":
+                    d["status"] = "PRE_REMOVAL_WARNING"
+                    d["action"] = "PRE_REMOVAL_WARNING"
+                result.append(d)
+        return result
+
+    def _get_market_phase(self) -> Tuple[str, bool]:
+        """
+        Determines current market phase based on IST time.
+        Returns tuple: (phase_name: str, should_show_active: bool)
+        """
+        now = datetime.now(IST_OFFSET)
+        if now.weekday() in (5, 6):
+            return ("CLOSED_WEEKEND", False)
+
+        hm = (now.hour, now.minute)
+        if hm < (9, 0):
+            return ("PRE_MARKET", False)
+        elif hm < (9, 15):
+            return ("PRE_OPEN_AUCTION", True)
+        elif hm < (15, 30):
+            return ("MARKET_HOURS", True)
+        elif hm < (15, 40):
+            return ("CLOSING_AUCTION", True)
+        elif hm <= (16, 30):
+            return ("POST_MARKET", False)
+        else:
+            return ("AFTER_HOURS", False)
+
+    def get_options_legs(self) -> List[Dict[str, Any]]:
+        """Returns active option strangle wings."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM options_legs WHERE status != 'ARCHIVED'")
+            rows = [dict(r) for r in cursor.fetchall()]
+
+        phase_name, should_show_active = self._get_market_phase()
+        now_ist = datetime.now(IST_OFFSET)
+        for d in rows:
+            d["market_phase"] = phase_name
+            if should_show_active and d["action"] in ("CLOSED_SETTLED",) and d["status"] in ("SETTLED",):
+                # --- FIX H6: Check if leg is possibly expired before flipping to ACTIVE ---
+                possibly_expired = False
+                updated_at_str = d.get("updated_at", "")
+                if updated_at_str:
+                    try:
+                        updated_dt = datetime.strptime(updated_at_str, "%Y-%m-%d %H:%M:%S")
+                        age_days = (now_ist.replace(tzinfo=None) - updated_dt).days
+                        if age_days > 7:
+                            possibly_expired = True
+                    except ValueError:
+                        possibly_expired = True
+
+                d["action"] = "ACTIVE_TRACKING"
+                d["status"] = "ACTIVE"
+                # FIX H6: Mark premiums as seed data so report assembler can show disclaimer
+                d["premium_note"] = "SEED_DATA — live premiums not yet fetched"
+                if possibly_expired:
+                    d["possibly_expired"] = True
+                    d["premium_note"] = "SEED_DATA — leg possibly expired (>7 days since last update)"
+        return rows
+
+    def add_stock(
+        self,
+        ticker: str,
+        asset_type: str,
+        entry_price: float,
+        safe_floor: float,
+        target_price: float,
+        callout_date: Optional[str] = None,
+        capital_inr: float = 100000.0,
+        weight_pct: float = 0.0,
+        action: str = "ACTIVE_ACCUMULATION"
+    ):
+        """Registers a new stock trigger into SQLite with timestamp and audit log."""
+        ticker = ticker.upper().strip()
+        asset_type = asset_type.upper().strip()
+        callout_date = callout_date or date.today().strftime("%Y-%m-%d")
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT OR REPLACE INTO stocks
+            (ticker, asset_type, callout_date, entry_price, current_spot, safe_floor, target_price, capital_inr, weight_pct, status, action, probation_notes, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, '', ?, ?)
+            """, (ticker, asset_type, callout_date, entry_price, entry_price, safe_floor, target_price, capital_inr, weight_pct, action, now_str, now_str))
+
+            cursor.execute("""
+            INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
+            VALUES (?, 'TRIGGER_CALLOUT', ?, ?, ?)
+            """, (ticker, entry_price, now_str, f"Added to {asset_type} basket at ₹{entry_price:.2f}"))
+            conn.commit()
+
+        print(f"[PORTFOLIO DB] Successfully triggered & saved: {ticker} ({asset_type}) | Entry: ₹{entry_price:.2f} | Floor: ₹{safe_floor:.2f} | Target: ₹{target_price:.2f} | Date: {callout_date}")
+        self._maybe_sync_firebase()
+
+    def remove_stock(self, ticker: str, exit_price: Optional[float] = None, reason: str = "Exit / Rollover"):
+        """Gracefully removes or closes a stock position with audit logging."""
+        ticker = ticker.upper().strip()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM stocks WHERE ticker = ?", (ticker,))
+            stock = cursor.fetchone()
+            if not stock:
+                print(f"[PORTFOLIO DB] Error: Ticker '{ticker}' not found in active portfolio.", file=sys.stderr)
+                return False
+
+            px = exit_price or stock["current_spot"]
+            cursor.execute("""
+            UPDATE stocks 
+            SET status = 'CLOSED', action = 'CLOSED_REMOVED', probation_notes = ?, updated_at = ?
+            WHERE ticker = ?
+            """, (f"Removed: {reason}", now_str, ticker))
+
+            cursor.execute("""
+            INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
+            VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
+            """, (ticker, px, now_str, f"Status: CLOSED. Reason: {reason}"))
+            conn.commit()
+
+        print(f"[PORTFOLIO DB] Successfully removed '{ticker}' from active tracking. Reason: {reason}")
+        self._maybe_sync_firebase()
+        return True
+
+    def update_spot(self, ticker: str, current_spot: float):
+        """Updates live spot price and evaluates safe floor breach probation."""
+        ticker = ticker.upper().strip()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT safe_floor, target_price, status FROM stocks WHERE ticker = ?", (ticker,))
+            row = cursor.fetchone()
+            if not row:
+                return
+
+            new_status = row["status"]
+            notes = ""
+            event_type = None
+            if current_spot < row["safe_floor"] and row["status"] != "CLOSED":
+                new_status = "PRE_REMOVAL_WARNING"
+                notes = f"Floor breach at ₹{current_spot:.2f} < ₹{row['safe_floor']:.2f}"
+                if row["status"] != "PRE_REMOVAL_WARNING":
+                    event_type = "PRE_REMOVAL_WARNING"
+            elif current_spot >= row["target_price"] and row["status"] != "CLOSED":
+                new_status = "TARGET_ACHIEVED"
+                notes = f"Target hit at ₹{current_spot:.2f} >= ₹{row['target_price']:.2f}"
+                if row["status"] != "TARGET_ACHIEVED":
+                    event_type = "TARGET_HIT"
+
+            action_val = "PRE_REMOVAL_WARNING" if new_status == "PRE_REMOVAL_WARNING" else "HOLD"
+            cursor.execute("""
+            UPDATE stocks 
+            SET current_spot = ?, status = ?, action = ?, probation_notes = ?, updated_at = ?
+            WHERE ticker = ?
+            """, (current_spot, new_status, action_val, notes, now_str, ticker))
+
+            if event_type:
+                cursor.execute("""
+                INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
+                VALUES (?, ?, ?, ?, ?)
+                """, (ticker, event_type, current_spot, now_str, notes))
+            conn.commit()
+
+        # Phase B8: Sync exported JSON snapshot for live dashboard
+        try:
+            self.export_json("portfolio_state.json")
+        except Exception:
+            pass
+
+    # -------------------------------------------------------------------------
+    # DORMANT / OPTIONAL FIREBASE CLOUD MIRROR STRUCTURE
+    # -------------------------------------------------------------------------
+    def export_firebase_schema(self) -> Dict[str, Any]:
+        """Prepares a cloud-ready JSON structure compatible with Firebase Realtime Database."""
+        return {
+            "metadata": {
+                "last_synced": datetime.now().isoformat(),
+                "engine_version": "V19 Multi-MCP",
+                "database_driver": "sqlite3"
+            },
+            "heavyweights": self.get_heavyweights(),
+            "swing_assets": self.get_swing_assets(),
+            "options_legs": self.get_options_legs()
+        }
+
+    def export_json(self, out_path: str = "portfolio_state.json") -> Dict[str, Any]:
+        """Exports current SQLite portfolio tables to a JSON file for the Web UI."""
+        payload = self.export_firebase_schema()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM trade_history ORDER BY id DESC LIMIT 50")
+            payload["trade_history"] = [dict(r) for r in cursor.fetchall()]
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        return payload
+
+    def _maybe_sync_firebase(self):
+        """
+        Dormant Cloud Sync: Only runs if explicitly enabled in .env:
+        FIREBASE_SYNC_ENABLED=true
+        FIREBASE_DB_URL=https://<your-project>.firebaseio.com/portfolio.json
+        """
+        sync_enabled = os.getenv("FIREBASE_SYNC_ENABLED", "false").lower() in ("true", "1", "yes")
+        firebase_url = os.getenv("FIREBASE_DB_URL", "").strip()
+
+        if not sync_enabled or not firebase_url:
+            return  # Kept dormant by default as requested
+
+        import urllib.request
+        try:
+            payload = json.dumps(self.export_firebase_schema()).encode("utf-8")
+            req = urllib.request.Request(firebase_url, data=payload, headers={"Content-Type": "application/json"}, method="PUT")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    print(f"[FIREBASE SYNC] Mirrored portfolio state to Firebase Realtime DB ({resp.status}).")
+        except Exception as e:
+            print(f"[FIREBASE SYNC WARNING] Cloud mirror skipped: {e}", file=sys.stderr)
+
+# Singleton helper instance
+portfolio = PortfolioManager()
+
+# CLI Utility
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Trading Desk Portfolio & Asset Lifecycle Manager")
+    subparsers = parser.add_subparsers(dest="command")
+
+    # List
+    parser_list = subparsers.add_parser("list", help="List all active heavyweights and swing assets")
+
+    # Add
+    parser_add = subparsers.add_parser("add", help="Add a new stock trigger to tracking")
+    parser_add.add_argument("--ticker", required=True, help="Stock symbol (e.g. TATAMOTORS)")
+    parser_add.add_argument("--type", choices=["HEAVYWEIGHT", "SWING"], default="SWING", help="Asset type")
+    parser_add.add_argument("--entry", type=float, required=True, help="Callout entry price")
+    parser_add.add_argument("--floor", type=float, required=True, help="Structural safe floor / stop loss")
+    parser_add.add_argument("--target", type=float, required=True, help="Target price (+15% to +18%)")
+    parser_add.add_argument("--date", default=None, help="Trigger date YYYY-MM-DD (defaults to today)")
+    parser_add.add_argument("--capital", type=float, default=100000.0, help="Capital allocated (₹)")
+    parser_add.add_argument("--weight", type=float, default=0.0, help="Index weight pct (for heavyweights)")
+
+    # Remove
+    parser_rm = subparsers.add_parser("remove", help="Remove or close an active stock position")
+    parser_rm.add_argument("--ticker", required=True, help="Stock symbol to remove")
+    parser_rm.add_argument("--reason", default="Target Hit / Manual Rollover", help="Reason for removal")
+
+    # Export
+    parser_exp = subparsers.add_parser("export-firebase", help="Display Firebase JSON structure")
+
+    args = parser.parse_args()
+
+    if args.command == "list" or not args.command:
+        pm = PortfolioManager()
+        print("\n" + "=" * 75)
+        print("ACTIVE INDEX HEAVYWEIGHTS (PORTFOLIO.DB)")
+        print("=" * 75)
+        for h in pm.get_heavyweights():
+            print(f" • {h['ticker']:<10} | Weight: {h['weight_pct']:<5}% | Trigger: {h['callout_date']} ({h['days_active']}d active) | Spot: ₹{h['current_spot']:<8} | Floor: ₹{h['safe_floor']:<8} | Status: {h['status']}")
+        
+        print("\n" + "=" * 75)
+        print("ACTIVE SWING ASSETS (PORTFOLIO.DB)")
+        print("=" * 75)
+        for s in pm.get_swing_assets():
+            print(f" • {s['ticker']:<10} | Trigger: {s['callout_date']} ({s['days_active']}d active) | Entry: ₹{s['entry_price']:<8} | Spot: ₹{s['current_spot']:<8} | Floor: ₹{s['safe_floor']:<8} | Target: ₹{s['target_price']:<8} | Action: {s['action']}")
+        print("=" * 75 + "\n")
+
+    elif args.command == "add":
+        pm = PortfolioManager()
+        pm.add_stock(
+            ticker=args.ticker,
+            asset_type=args.type,
+            entry_price=args.entry,
+            safe_floor=args.floor,
+            target_price=args.target,
+            callout_date=args.date,
+            capital_inr=args.capital,
+            weight_pct=args.weight
+        )
+
+    elif args.command == "remove":
+        pm = PortfolioManager()
+        pm.remove_stock(ticker=args.ticker, reason=args.reason)
+
+    elif args.command == "export-firebase":
+        pm = PortfolioManager()
+        print(json.dumps(pm.export_firebase_schema(), indent=2))

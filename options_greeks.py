@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""
+========================================================================================
+QUANTITATIVE OPTION GREEKS & VOLATILITY REGIME ENGINE (VERSION 19)
+========================================================================================
+Implements institutional Black-Scholes-Merton (BSM) Greek calculations for European
+index options (Nifty 50 and Bank Nifty):
+1. Delta (Δ):
+   - First-order directional price sensitivity (points per 1 pt underlying move).
+   - Position Delta (₹/point) tracks exact index share equivalent exposure.
+2. Gamma (Γ):
+   - Second-order directional acceleration risk (dDelta / dSpot).
+   - Detects the explosive gamma zone near At-The-Money (ATM) where short option losses
+     accelerate faster than theta can harvest.
+3. Theta (Θ):
+   - Deterministic time-decay velocity.
+   - Computes expected daily decay (₹/day) and 15-minute operational interval decay (₹/slice).
+   - Acts as the baseline income benchmark for the short strangle desk.
+4. Vega (ν):
+   - Volatility sensitivity (₹ P&L impact per 1.0% shift in Implied Volatility).
+   - Audits unhedged short volatility risk against India VIX expansion.
+5. Implied Volatility (IV) Inversion:
+   - Numerical Newton-Raphson solver to extract market-implied volatility from live premiums.
+========================================================================================
+"""
+
+import math
+from datetime import datetime, date
+from typing import Dict, Any, List, Optional, Tuple
+
+
+class OptionGreeksEngine:
+    """
+    Computes Black-Scholes Greeks, Implied Volatility, and Portfolio Sensitivity Aggregations
+    for index option strangles.
+    """
+
+    @staticmethod
+    def norm_cdf(x: float) -> float:
+        """Standard Normal Cumulative Distribution Function N(x)."""
+        return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+    @staticmethod
+    def norm_pdf(x: float) -> float:
+        """Standard Normal Probability Density Function N'(x)."""
+        return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
+
+    @classmethod
+    def black_scholes_price(
+        cls,
+        spot: float,
+        strike: float,
+        t_years: float,
+        r: float,
+        sigma: float,
+        opt_type: str
+    ) -> float:
+        """Calculates theoretical Black-Scholes European option price."""
+        if t_years <= 0.0 or sigma <= 0.0 or spot <= 0.0 or strike <= 0.0:
+            if opt_type.upper() == "CE":
+                return max(0.0, spot - strike)
+            else:
+                return max(0.0, strike - spot)
+
+        d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+        d2 = d1 - sigma * math.sqrt(t_years)
+
+        df = math.exp(-r * t_years)
+        if opt_type.upper() == "CE":
+            return (spot * cls.norm_cdf(d1)) - (strike * df * cls.norm_cdf(d2))
+        else:
+            return (strike * df * cls.norm_cdf(-d2)) - (spot * cls.norm_cdf(-d1))
+
+    @classmethod
+    def calculate_implied_volatility(
+        cls,
+        spot: float,
+        strike: float,
+        t_years: float,
+        r: float,
+        market_price: float,
+        opt_type: str,
+        default_vix: float = 15.5
+    ) -> float:
+        """
+        Inverts Black-Scholes using Newton-Raphson iteration to derive Implied Volatility (IV).
+        Falls back to default VIX reference if premium is near intrinsic or out of bounds.
+        """
+        default_sigma = max(0.08, min(0.60, float(default_vix) / 100.0))
+        if market_price <= 0.5 or t_years <= 0.001 or spot <= 0.0 or strike <= 0.0:
+            return default_sigma
+
+        # Intrinsic lower bound check
+        intrinsic = max(0.0, spot - strike) if opt_type.upper() == "CE" else max(0.0, strike - spot)
+        if market_price <= intrinsic + 0.1:
+            return default_sigma
+
+        # Newton-Raphson solver
+        sigma = default_sigma
+        for _ in range(15):
+            price = cls.black_scholes_price(spot, strike, t_years, r, sigma, opt_type)
+            diff = price - market_price
+            if abs(diff) < 0.05:
+                return round(sigma, 4)
+
+            # Vega for denominator
+            d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+            vega = spot * math.sqrt(t_years) * cls.norm_pdf(d1)
+            if vega < 1e-4:
+                break
+
+            sigma -= diff / vega
+            if sigma <= 0.03 or sigma > 2.0:
+                break
+
+        return round(default_sigma, 4)
+
+    @classmethod
+    def calculate_leg_greeks(
+        cls,
+        spot: float,
+        strike: float,
+        dte_days: float,
+        opt_type: str,
+        current_prem: float,
+        lot_qty: int,
+        r: float = 0.065,
+        default_vix: float = 15.5,
+        is_short: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Calculates individual contract Greeks and position sensitivity for an option leg.
+        For short options (our desk stance), theta is positive income and gamma is negative risk.
+        """
+        # Ensure time to expiry is strictly positive (at least 0.25 trading day)
+        t_years = max(float(dte_days) / 365.0, 0.25 / 365.0)
+        opt_type = opt_type.upper()
+
+        # 1. Compute Implied Volatility
+        iv = cls.calculate_implied_volatility(spot, strike, t_years, r, current_prem, opt_type, default_vix=default_vix)
+
+        # 2. Compute d1, d2
+        d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * t_years) / (iv * math.sqrt(t_years))
+        d2 = d1 - iv * math.sqrt(t_years)
+        pdf_d1 = cls.norm_pdf(d1)
+        cdf_d1 = cls.norm_cdf(d1)
+        cdf_d2 = cls.norm_cdf(d2)
+        df = math.exp(-r * t_years)
+
+        # 3. Contract Greeks (Per Single Unit)
+        if opt_type == "CE":
+            contract_delta = cdf_d1
+            annual_theta = (-(spot * iv * pdf_d1) / (2.0 * math.sqrt(t_years))) - (r * strike * df * cdf_d2)
+        else:
+            contract_delta = cdf_d1 - 1.0
+            annual_theta = (-(spot * iv * pdf_d1) / (2.0 * math.sqrt(t_years))) + (r * strike * df * cls.norm_cdf(-d2))
+
+        contract_gamma = pdf_d1 / (spot * iv * math.sqrt(t_years))
+        contract_theta_daily = annual_theta / 365.0
+        contract_theta_15m = contract_theta_daily / 25.0
+        contract_vega_1pct = (spot * math.sqrt(t_years) * pdf_d1) / 100.0
+
+        # 4. Position Greeks (Scaled by Lot Quantity & Short / Long Stance)
+        # Note: A short seller receives theta as positive cash inflow (+), but holds short delta and negative gamma!
+        direction_sign = -1.0 if is_short else 1.0
+
+        pos_delta = round(direction_sign * contract_delta * lot_qty, 2)
+        pos_gamma = round(direction_sign * contract_gamma * lot_qty, 5)
+        # Time decay is positive income for short options sellers:
+        pos_theta_daily = round((-contract_theta_daily) * lot_qty * (1.0 if is_short else -1.0), 2)
+        pos_theta_15m = round((-contract_theta_15m) * lot_qty * (1.0 if is_short else -1.0), 2)
+        pos_vega = round(direction_sign * contract_vega_1pct * lot_qty, 2)
+
+        # 5. Gamma Acceleration Risk Classification
+        abs_delta = abs(contract_delta)
+        if abs_delta >= 0.45 or contract_gamma >= 0.0025:
+            gamma_risk = "EXTREME_GAMMA"
+            risk_badge = "🔴 EXTREME (ATM Breach Zone)"
+            desc = "Option near ATM; gamma will rapidly inflate delta on spot moves, accelerating losses."
+        elif abs_delta >= 0.35 or contract_gamma >= 0.0015:
+            gamma_risk = "ELEVATED_GAMMA"
+            risk_badge = "⚠️ ELEVATED (Cushion Narrowing)"
+            desc = "Moderate gamma acceleration; monitor strike proximity closely."
+        elif abs_delta <= 0.20:
+            gamma_risk = "SAFE_THETA_ZONE"
+            risk_badge = "🟢 SAFE (Deep Extrinsic OTM)"
+            desc = "Low gamma curvature; steady theta decay harvest with minimal delta drift."
+        else:
+            gamma_risk = "MODERATE_GAMMA"
+            risk_badge = "🟡 MODERATE (Normal OTM Corridor)"
+            desc = "Standard OTM wing; gamma curvature within manageable hedging tolerance."
+
+        return {
+            "spot_ref": spot,
+            "strike": strike,
+            "dte_days": round(dte_days, 1),
+            "opt_type": opt_type,
+            "iv_pct": round(iv * 100.0, 2),
+            "contract_delta": round(contract_delta, 3),
+            "contract_gamma": round(contract_gamma, 6),
+            "contract_theta_daily": round(contract_theta_daily, 2),
+            "contract_vega_1pct": round(contract_vega_1pct, 2),
+            "pos_delta": pos_delta,
+            "pos_gamma": pos_gamma,
+            "pos_theta_daily": pos_theta_daily,
+            "pos_theta_15m": pos_theta_15m,
+            "pos_vega": pos_vega,
+            "gamma_risk": gamma_risk,
+            "risk_badge": risk_badge,
+            "desc": desc
+        }
+
+    @classmethod
+    def evaluate_portfolio_greeks(
+        cls,
+        options_legs: List[Dict[str, Any]],
+        nifty_spot: float,
+        banknifty_spot: float,
+        default_vix: float = 15.5
+    ) -> Dict[str, Any]:
+        """
+        Aggregates individual leg Greeks across the entire active options book.
+        Calculates Net Delta Exposure, Total Gamma Acceleration, Total Daily & 15-Min Theta,
+        and Total Vega Sensitivity.
+        """
+        now = datetime.now()
+        evaluated_legs = []
+
+        total_pos_delta = 0.0
+        total_pos_gamma = 0.0
+        total_theta_daily = 0.0
+        total_theta_15m = 0.0
+        total_pos_vega = 0.0
+
+        for leg in options_legs:
+            name = leg.get("name", "Option Leg")
+            underlying = str(leg.get("underlying", "NIFTY")).upper()
+            is_bn = "BANK" in underlying or "Bank" in name
+            spot = banknifty_spot if is_bn else nifty_spot
+
+            strike = float(leg.get("strike_price", 0.0))
+            if strike <= 0.0:
+                # Heuristic parse from name if strike is 0
+                parts = name.replace(",", "").split()
+                for p in parts:
+                    if p.isdigit() and len(p) >= 4:
+                        strike = float(p)
+                        break
+            if strike <= 0.0:
+                strike = spot
+
+            opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+            lot_qty = int(leg.get("lot_qty", leg.get("lot_size", 75 if not is_bn else 30)))
+            curr_p = float(leg.get("curr_prem", leg.get("current_premium", 50.0)))
+
+            # Calculate DTE from expiry_date
+            exp_str = leg.get("expiry_date", "")
+            dte_days = 7.0
+            if exp_str:
+                try:
+                    exp_date = datetime.strptime(exp_str, "%Y-%m-%d").date()
+                    diff = (exp_date - now.date()).days
+                    dte_days = max(0.5, float(diff))
+                except Exception:
+                    dte_days = 7.0
+
+            leg_greeks = cls.calculate_leg_greeks(
+                spot=spot,
+                strike=strike,
+                dte_days=dte_days,
+                opt_type=opt_type,
+                current_prem=curr_p,
+                lot_qty=lot_qty,
+                default_vix=default_vix,
+                is_short=True
+            )
+            leg_greeks["name"] = name
+            leg_greeks["underlying"] = underlying
+            leg_greeks["lot_qty"] = lot_qty
+            evaluated_legs.append(leg_greeks)
+
+            total_pos_delta += leg_greeks["pos_delta"]
+            total_pos_gamma += leg_greeks["pos_gamma"]
+            total_theta_daily += leg_greeks["pos_theta_daily"]
+            total_theta_15m += leg_greeks["pos_theta_15m"]
+            total_pos_vega += leg_greeks["pos_vega"]
+
+        # Delta Neutrality Classification
+        if abs(total_pos_delta) <= 15.0:
+            delta_status = "DELTA_NEUTRAL"
+            delta_badge = "⚖️ DELTA NEUTRAL (Balanced)"
+        elif total_pos_delta > 15.0:
+            delta_status = "LONG_DELTA_SKEW"
+            delta_badge = f"📈 LONG DELTA (+{total_pos_delta:,.1f} shares equiv)"
+        else:
+            delta_status = "SHORT_DELTA_SKEW"
+            delta_badge = f"📉 SHORT DELTA ({total_pos_delta:,.1f} shares equiv)"
+
+        # Gamma Risk Assessment
+        critical_gamma_legs = [l for l in evaluated_legs if l["gamma_risk"] == "EXTREME_GAMMA"]
+        elevated_gamma_legs = [l for l in evaluated_legs if l["gamma_risk"] == "ELEVATED_GAMMA"]
+        if critical_gamma_legs:
+            gamma_verdict = "CRITICAL_GAMMA_WARNING"
+            gamma_badge = "🔴 HIGH GAMMA ACCELERATION RISK"
+            gamma_note = f"{len(critical_gamma_legs)} leg(s) in extreme gamma zone. Spot gap will accelerate losses exponentially."
+        elif elevated_gamma_legs:
+            gamma_verdict = "ELEVATED_GAMMA_MONITOR"
+            gamma_badge = "⚠️ ELEVATED GAMMA RISK"
+            gamma_note = f"{len(elevated_gamma_legs)} leg(s) approaching ATM. Cushion narrowing."
+        else:
+            gamma_verdict = "STABLE_THETA_HARVEST"
+            gamma_badge = "🟢 SAFE / LOW GAMMA ZONE"
+            gamma_note = "All legs deep in OTM extrinsic harvest territory. Theta decay velocity dominant."
+
+        return {
+            "legs": evaluated_legs,
+            "net_delta": round(total_pos_delta, 2),
+            "delta_status": delta_status,
+            "delta_badge": delta_badge,
+            "total_gamma": round(total_pos_gamma, 5),
+            "gamma_verdict": gamma_verdict,
+            "gamma_badge": gamma_badge,
+            "gamma_note": gamma_note,
+            "total_theta_daily_inr": round(total_theta_daily, 2),
+            "total_theta_15m_inr": round(total_theta_15m, 2),
+            "total_vega_inr": round(total_pos_vega, 2)
+        }
+
+    @classmethod
+    def render_markdown_greeks_table(cls, portfolio_greeks: Dict[str, Any]) -> str:
+        """
+        Renders the Option Greeks & Sensitivity Matrix table for Section 2 of reports.
+        """
+        headers = [
+            "Contract", "Strike", "Spot Ref", "IV (%)", "Delta (Δ)", 
+            "Gamma (Γ)", "Daily Theta (₹)", "15-Min Theta (₹)", "Vega (₹/1% IV)", "Gamma Risk Level"
+        ]
+        rows = []
+        for l in portfolio_greeks.get("legs", []):
+            name = l["name"]
+            strike = f"₹{l['strike']:,.0f}"
+            spot = f"₹{l['spot_ref']:,.2f}"
+            iv = f"{l['iv_pct']:.1f}%"
+            # Contract delta and position delta
+            delta_str = f"{l['contract_delta']:+.3f} (`{l['pos_delta']:+.1f}`)"
+            gamma_str = f"{l['contract_gamma']:.6f}"
+            theta_day_str = f"+₹{l['pos_theta_daily']:,.2f}" if l['pos_theta_daily'] >= 0 else f"-₹{abs(l['pos_theta_daily']):,.2f}"
+            theta_15m_str = f"+₹{l['pos_theta_15m']:,.2f}" if l['pos_theta_15m'] >= 0 else f"-₹{abs(l['pos_theta_15m']):,.2f}"
+            vega_str = f"-₹{abs(l['pos_vega']):,.2f}" if l['pos_vega'] < 0 else f"+₹{l['pos_vega']:,.2f}"
+            badge = l["risk_badge"]
+
+            rows.append(
+                f"| **{name}** | {strike} | {spot} | **{iv}** | {delta_str} | "
+                f"`{gamma_str}` | **{theta_day_str}** | **{theta_15m_str}** | {vega_str} | {badge} |"
+            )
+
+        # In-Table Portfolio Total Row
+        p_delta = portfolio_greeks.get("net_delta", 0.0)
+        p_delta_str = f"+{p_delta:,.1f}" if p_delta >= 0 else f"{p_delta:,.1f}"
+        p_theta_d = portfolio_greeks.get("total_theta_daily_inr", 0.0)
+        p_theta_15m = portfolio_greeks.get("total_theta_15m_inr", 0.0)
+        p_vega = portfolio_greeks.get("total_vega_inr", 0.0)
+        tot_theta_d_str = f"+₹{p_theta_d:,.2f}" if p_theta_d >= 0 else f"-₹{abs(p_theta_d):,.2f}"
+        tot_theta_15m_str = f"+₹{p_theta_15m:,.2f}" if p_theta_15m >= 0 else f"-₹{abs(p_theta_15m):,.2f}"
+        tot_vega_str = f"-₹{abs(p_vega):,.2f}" if p_vega < 0 else f"+₹{p_vega:,.2f}"
+        gamma_badge = portfolio_greeks.get("gamma_badge", "🟢 SAFE")
+
+        rows.append(
+            f"| **TOTAL / PORTFOLIO GREEKS** | — | — | — | **`{p_delta_str}`** | "
+            f"**`{portfolio_greeks.get('total_gamma', 0.0):.6f}`** | **{tot_theta_d_str}** | **{tot_theta_15m_str}** | **{tot_vega_str}** | {gamma_badge} |"
+        )
+
+        table_md = "| " + " | ".join(headers) + " |\n"
+        table_md += "| " + " | ".join([":---" if i == 0 else ":---:" for i in range(len(headers))]) + " |\n"
+        table_md += "\n".join(rows) + "\n"
+
+        p_delta = portfolio_greeks.get("net_delta", 0.0)
+        p_delta_str = f"+{p_delta:,.1f}" if p_delta >= 0 else f"{p_delta:,.1f}"
+        p_theta_d = portfolio_greeks.get("total_theta_daily_inr", 0.0)
+        p_theta_15m = portfolio_greeks.get("total_theta_15m_inr", 0.0)
+        p_vega = portfolio_greeks.get("total_vega_inr", 0.0)
+
+        summary_bullets = [
+            f"* **Net Delta Exposure:** `{p_delta_str}` Nifty share equivalents ({portfolio_greeks.get('delta_badge')})",
+            f"* **Expected Theta Velocity:** **+₹{p_theta_d:,.2f} / day** (~**+₹{p_theta_15m:,.2f}** per 15-minute slice)",
+            f"* **Gamma Curvature Status:** {portfolio_greeks.get('gamma_badge')} — {portfolio_greeks.get('gamma_note')}",
+            f"* **Net Vega Exposure:** **-₹{abs(p_vega):,.2f}** per 1.0% India VIX expansion"
+        ]
+
+        return table_md + "\n" + "\n".join(summary_bullets) + "\n"
+
+
+options_greeks_engine = OptionGreeksEngine()
+# Backwards-compatibility alias
+OptionsGreeksEngine = OptionGreeksEngine

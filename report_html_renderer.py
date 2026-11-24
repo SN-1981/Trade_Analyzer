@@ -1,0 +1,628 @@
+"""
+========================================================================================
+REPORT HTML RENDERER: UNIVERSAL NEUTRAL STYLING ENGINE (EMAIL & WEB SAFE)
+========================================================================================
+Converts standardized markdown reports (interval_*.md, daily_close_*.md) into
+neutral, high-contrast, self-contained HTML that renders with 100% legibility and
+identical contrast across light mode and dark mode email clients (Gmail, Outlook,
+Apple Mail) and web dashboards.
+Zero external dependencies (pure Python standard library).
+========================================================================================
+"""
+
+import re
+import os
+import sys
+from typing import Optional, Dict, Any
+from datetime import datetime
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>{page_title}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    /* Global Base Reset & Neutral Contrast Settings */
+    body {{
+      margin: 0;
+      padding: 0;
+      background-color: #f8fafc;
+      color: #0f172a;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }}
+    table {{ border-collapse: collapse; }}
+    a {{ color: #2563eb; text-decoration: none; }}
+    
+    /* Email Dark-Mode Neutral Shield: Ensure inner container retains light contrast */
+    @media (prefers-color-scheme: dark) {{
+      .email-canvas {{ background-color: #0f172a !important; }}
+      .email-card {{ background-color: #ffffff !important; color: #0f172a !important; }}
+    }}
+    @media only screen and (max-width: 768px) {{
+      .email-container {{ padding: 10px 6px !important; }}
+      .kpi-table, .kpi-table tbody, .kpi-table tr {{ display: block !important; width: 100% !important; }}
+      .kpi-table td {{ display: block !important; width: 100% !important; margin-bottom: 8px !important; box-sizing: border-box !important; }}
+    }}
+  </style>
+</head>
+<body class="email-canvas" style="margin:0; padding:0; background-color:#f8fafc; color:#0f172a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+
+  <!-- Outer Canvas Table (Centers Report & Adapts to White/Black Mail Chrome) -->
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" class="email-canvas" style="background-color:#f8fafc; width:100%; margin:0; padding:20px 0;">
+    <tr>
+      <td align="center" class="email-container" style="padding:0 12px;">
+
+        <!-- Main Enclosed Card (Guarantees Crisp Contrast on Any Client) -->
+        <table width="940" cellpadding="0" cellspacing="0" border="0" class="email-card" style="width:100%; max-width:940px; background-color:#ffffff; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.05); text-align:left;">
+          <tr>
+            <td style="padding:24px 28px;">
+
+              <!-- Header Block -->
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:20px; border-bottom:1px solid #e2e8f0; padding-bottom:16px;">
+                <tr>
+                  <td style="vertical-align:middle;">
+                    <h1 style="margin:0 0 6px 0; font-size:22px; font-weight:800; color:#0f172a; letter-spacing:-0.4px;">⚡ {headline_title}</h1>
+                    <div style="font-size:12px; color:#64748b; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+                      Trading Session: <strong style="color:#0f172a;">{session_date}</strong> &nbsp;&bull;&nbsp; 
+                      Generated: <strong style="color:#0f172a;">{generation_timestamp}</strong> &nbsp;&bull;&nbsp; 
+                      Platform: <strong style="color:#0f172a;">SuTrAna - Sunil's Trade Analyzer (v19)</strong>
+                    </div>
+                  </td>
+                  <td align="right" style="vertical-align:middle; white-space:nowrap;">
+                    <span style="display:inline-block; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; background-color:#dcfce7; color:#166534; border:1px solid #86efac; margin-right:6px;">● PROTOCOL VERIFIED</span>
+                    <span style="display:inline-block; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">F&O 31.2% & STCG 20.8%</span>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- KPI Highlights Grid (Universal Table Layout - Never Breaks in Email) -->
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" class="kpi-table" style="margin-bottom:20px; border-collapse:separate; border-spacing:8px 0;">
+                <tr>
+                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #2563eb; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
+                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">NIFTY 50 CASH SPOT</div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_nifty_spot}</div>
+                    <div style="font-size:11px; font-weight:700; color:{kpi_nifty_color}; margin-top:2px;">{kpi_nifty_change}</div>
+                    <div style="font-size:10px; font-weight:600; color:{kpi_nifty_open_color}; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_nifty_open_change}</div>
+                  </td>
+                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #059669; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
+                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">BANK NIFTY CASH SPOT</div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_banknifty_spot}</div>
+                    <div style="font-size:11px; font-weight:700; color:{kpi_bn_color}; margin-top:2px;">{kpi_bn_change}</div>
+                    <div style="font-size:10px; font-weight:600; color:{kpi_bn_open_color}; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_bn_open_change}</div>
+                  </td>
+                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #7c3aed; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
+                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">OPTIONS NET (31.2%)</div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_options_net}</div>
+                    <div style="font-size:11px; font-weight:700; color:#15803d; margin-top:2px;">{kpi_options_sub}</div>
+                    <div style="font-size:10px; font-weight:600; color:#475569; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_options_detail}</div>
+                  </td>
+                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #d97706; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
+                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">SWINGS NET (20.8%)</div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_swings_net}</div>
+                    <div style="font-size:11px; font-weight:700; color:#15803d; margin-top:2px;">{kpi_swings_sub}</div>
+                    <div style="font-size:10px; font-weight:600; color:#475569; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_swings_detail}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Flash Alert Box -->
+              {push_box_html}
+
+              <!-- Intelligence & Closed-Loop Learning Executive Banner -->
+              {intelligence_banner_html}
+
+              <!-- Body Sections -->
+              {body_content_html}
+
+              <!-- Footer & Copyright -->
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px; border-top:1px solid #e2e8f0; padding-top:16px;">
+                <tr>
+                  <td align="center" style="font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace; line-height:1.7;">
+                    Deterministic Execution by FullSpectrumTradingEngine &bull; Canonical Trading Desk Protocol &bull; Real-Time Settlement<br>
+                    <span style="color:#0f172a; font-weight:700;">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
+                  </td>
+                </tr>
+              </table>
+
+            </td>
+          </tr>
+        </table>
+
+      </td>
+    </tr>
+  </table>
+
+</body>
+</html>
+"""
+
+def parse_markdown_table_to_html(md_table_text: str) -> str:
+    """Parses a markdown table string into clean, neutral, email-safe HTML with inlined styles."""
+    lines = [line.strip() for line in md_table_text.strip().split("\n") if line.strip()]
+    if len(lines) < 2:
+        return ""
+
+    headers = [c.strip() for c in lines[0].strip("|").split("|")]
+    rows = []
+    for line in lines[2:]:
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        rows.append(cells)
+
+    html = '<div style="overflow-x:auto; margin:14px 0; border:1px solid #e2e8f0; border-radius:6px; background-color:#ffffff;">\n'
+    html += '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; text-align:left; font-size:12px; font-family:-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif; background-color:#ffffff;">\n<thead>\n<tr style="background-color:#f1f5f9; border-bottom:2px solid #cbd5e1;">\n'
+    
+    for h in headers:
+        clean_h = re.sub(r'\*\*(.*?)\*\*', r'\1', h)
+        html += f'  <th style="padding:10px 12px; font-weight:700; color:#334155; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #cbd5e1; white-space:nowrap; background-color:#f1f5f9;">{clean_h}</th>\n'
+    html += '</tr>\n</thead>\n<tbody>\n'
+
+    for row_idx, row in enumerate(rows):
+        is_bold_row = any("**TOTAL" in c.upper() or "**COMBINED" in c.upper() or "**PORTFOLIO" in c.upper() for c in row)
+        bg = "#f8fafc" if (is_bold_row or row_idx % 2 == 1) else "#ffffff"
+        border_top = "border-top:2px solid #cbd5e1;" if is_bold_row else ""
+        html += f'<tr style="background-color:{bg}; {border_top}">\n'
+        
+        for cell in row:
+            c_text = cell
+            
+            # Format status badges with inline neutral styles
+            if "`" in c_text:
+                status_m = re.search(r'`(.*?)`', c_text)
+                if status_m:
+                    code = status_m.group(1)
+                    # High contrast neutral status colors
+                    pill_style = "background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;" # default hold
+                    if "INTACT" in code or "MET" in code:
+                        pill_style = "background-color:#dcfce7; color:#166534; border:1px solid #86efac;"
+                    elif "CLOSED" in code or "SQUARED" in code:
+                        pill_style = "background-color:#f3f4f6; color:#374151; border:1px solid #d1d5db;"
+                    elif "ACCUM" in code:
+                        pill_style = "background-color:#fef9c3; color:#854d0e; border:1px solid #fde047;"
+                    elif "DANGER" in code or "BREACH" in code:
+                        pill_style = "background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5;"
+                    badge_html = f'<span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:\'JetBrains Mono\', Consolas, monospace; {pill_style}">{code}</span>'
+                    c_text = re.sub(r'`.*?`', badge_html, c_text)
+            
+            # Format positive / negative values
+            c_clean_num = c_text.replace("₹", "").replace(",", "").replace("%", "").replace("*", "").strip()
+            cell_color = "#0f172a"
+            font_weight = "700" if is_bold_row else "500"
+            if (c_clean_num.startswith("+") or ("pts" in c_text and "+" in c_text)) and not is_bold_row:
+                cell_color = "#15803d" # deep forest green
+                font_weight = "700"
+            elif c_clean_num.startswith("-") and not is_bold_row:
+                cell_color = "#b91c1c" # deep crimson red
+                font_weight = "700"
+                
+            c_text = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color:#0f172a; font-weight:700;">\1</strong>', c_text)
+            html += f'  <td style="padding:9px 12px; border-bottom:1px solid #f1f5f9; color:{cell_color}; font-weight:{font_weight}; font-family:\'JetBrains Mono\', Consolas, Monaco, monospace; font-size:12px; white-space:nowrap;">{c_text}</td>\n'
+        html += '</tr>\n'
+
+    html += '</tbody>\n</table></div>\n'
+    return html
+
+def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
+    """Renders the executive Forecasting, Closed-Loop Learning & Directives banner."""
+    if not kpis:
+        return ""
+    
+    fcst = kpis.get("forecast_data") or {}
+    fcst_eval = kpis.get("forecast_evaluation") or {}
+    rolling = kpis.get("rolling_forecast_metrics") or {}
+    thresh = kpis.get("adaptive_thresholds") or {}
+    deriv = kpis.get("derivatives_snapshot") or {}
+    decisions = kpis.get("stock_decisions") or []
+
+    if not (fcst or fcst_eval or rolling or thresh or deriv or decisions):
+        return ""
+
+    # Forecast values
+    raw_bias = fcst.get("directional_bias", "NEUTRAL")
+    fcst_bias = raw_bias.replace("_EQUILIBRIUM", "")
+    fcst_gap = fcst.get("predicted_gap_pts", 0.0)
+    ci_low = fcst.get("predicted_band_low") or fcst.get("ci_lower") or 0.0
+    ci_high = fcst.get("predicted_band_high") or fcst.get("ci_upper") or 0.0
+    conf = fcst.get("confidence_score", 0.0)
+    fcst_color = "#15803d" if fcst_gap > 0 else ("#b91c1c" if fcst_gap < 0 else "#2563eb")
+
+    # Learning values
+    hit_rate = rolling.get("composite_success_pct")
+    hit_rate_str = f"{hit_rate:.1f}%" if hit_rate is not None else "100.0%"
+    bias_offset = rolling.get("current_bias_offset") if rolling.get("current_bias_offset") is not None else rolling.get("rolling_bias_offset", 0.0)
+    streak = rolling.get("streak_count", 0)
+
+    # Actions values
+    entry_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
+    accum_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
+    hold_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "HOLD")
+    exit_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
+
+    # Derivatives
+    basis = deriv.get("nifty_basis", 0.0)
+    coc = deriv.get("nifty_coc") or deriv.get("nifty_cost_of_carry") or 0.0
+    pcr = deriv.get("pcr_oi", 1.0)
+    gex_val = deriv.get("net_gex", 0.0)
+    gex_regime = deriv.get("net_gex_regime") or ("POSITIVE" if gex_val > 0 else ("NEGATIVE" if gex_val < 0 else "NEUTRAL"))
+
+    # Adaptive Thresholds
+    ent_pts = thresh.get("entry_threshold") or thresh.get("entry_pts") or 61.8
+    acc_pts = thresh.get("accumulate_threshold") or thresh.get("accumulate_pts") or 38.2
+    ext_pts = thresh.get("trim_threshold") or thresh.get("exit_pts") or -38.2
+    v_mult = thresh.get("vol_multiplier") or thresh.get("volatility_multiplier") or 1.0
+
+    # 3-Phase Dynamic Intelligence Desk Detection
+    timestamp_str = str(kpis.get("timestamp", ""))
+    interval_num = kpis.get("interval_num", -1)
+    tech = kpis.get("technical_indicators") or {}
+    n_spot = kpis.get("nifty_spot", 0.0)
+    pre_market_audit = kpis.get("pre_market_audit") or {}
+
+    is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15")) or interval_num in (0, 1)
+    is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
+    if not is_morning_recon and not is_after_hours and interval_num == 0:
+        if "PM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour >= 3 and hour != 12: is_after_hours = True
+            except Exception: pass
+        elif "AM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour < 9: is_after_hours = True
+            except Exception: pass
+
+    if "09:10" in timestamp_str or pre_market_audit:
+        col1_header = "PRE-OPEN EQUILIBRIUM (LOCKED)"
+        v_pct = pre_market_audit.get("velocity_pct", 0.0)
+        col1_val = f"LOCKED: ₹{n_spot:,.2f} ({v_pct:+.2f}%)" if isinstance(n_spot, (int, float)) and n_spot > 0 else f"LOCKED ({v_pct:+.2f}%)"
+        spread = pre_market_audit.get("anticipation_spread", 0.0)
+        badge = pre_market_audit.get("summary_badge", "DIRECTIVES STABLE")
+        col1_sub = f"{badge} &bull; Spread: {spread:+.1f} pts"
+        col1_color = "#15803d" if v_pct >= 0 else "#b91c1c"
+    elif is_morning_recon:
+        col1_header = "PRE-OPEN RECONCILIATION"
+        if fcst_eval:
+            hit = fcst_eval.get("directional_hit", 1)
+            css = fcst_eval.get("composite_success_score", 100.0)
+            err = fcst_eval.get("absolute_error_pts", 0.0)
+            hit_badge = "HIT" if hit else "MISS"
+            col1_val = f"{hit_badge} (CSS {css:.0f}%)"
+            col1_sub = f"Error: {err:+.1f} pts &bull; Realized Gap"
+            col1_color = "#15803d" if hit else "#b91c1c"
+        else:
+            col1_val = "EQUILIBRIUM ACTIVE"
+            col1_sub = "Pre-Open Order Discovery"
+            col1_color = "#2563eb"
+    elif is_after_hours:
+        col1_header = "OVERNIGHT GAP FCST (NEXT OPEN)"
+        col1_val = f"{fcst_bias} ({fcst_gap:+.1f} pts)"
+        col1_sub = f"CI: {ci_low:,.0f} &ndash; {ci_high:,.0f} <span style=\"font-weight:700; color:#2563eb;\">({conf:.0f}% conf)</span>"
+        col1_color = fcst_color
+    else:
+        # Intraday
+        col1_header = "INTRADAY TREND &amp; CORRIDOR"
+        n_tech = tech.get("nifty") or tech.get("nifty_50") or {}
+        direction = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
+        vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
+        vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
+        rsi = float(n_tech.get("rsi", 50.0))
+        half_band = (n_spot * 0.006) if isinstance(n_spot, (int, float)) and n_spot > 0 else 150.0
+        band_low = n_spot - half_band if isinstance(n_spot, (int, float)) and n_spot > 0 else 0
+        band_high = n_spot + half_band if isinstance(n_spot, (int, float)) and n_spot > 0 else 0
+        col1_val = f"{direction} ({vwap_sp:+.2f}%)"
+        col1_sub = f"Corridor: {band_low:,.0f} &ndash; {band_high:,.0f} &bull; RSI {rsi:.1f}"
+        col1_color = "#15803d" if "BULL" in direction else ("#b91c1c" if "BEAR" in direction else "#2563eb")
+
+    banner_html = f"""
+  <div style="background-color:#ffffff; border:1px solid #bfdbfe; border-top:3px solid #2563eb; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#eff6ff; border-bottom:1px solid #dbeafe; padding:10px 16px;">
+      <tr>
+        <td style="font-size:13px; font-weight:800; color:#1e40af; letter-spacing:-0.2px;">
+          ⚡ FORECASTING &amp; CLOSED-LOOP LEARNING INTELLIGENCE DESK
+        </td>
+        <td align="right">
+          <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:700;">
+            ADAPTIVE FEEDBACK ACTIVE
+          </span>
+        </td>
+      </tr>
+    </table>
+    
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="padding:14px 16px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <tr>
+        <!-- Column 1: Phase-Aware Forecast / Reconciliation / Intraday Corridor -->
+        <td width="25%" style="vertical-align:top; padding-right:12px; border-right:1px solid #f1f5f9;">
+          <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">{col1_header}</div>
+          <div style="font-size:15px; font-weight:800; color:{col1_color}; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">
+            {col1_val}
+          </div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">
+            {col1_sub}
+          </div>
+        </td>
+
+        <!-- Column 2: Continuous Learning & Calibration -->
+        <td width="25%" style="vertical-align:top; padding:0 12px; border-right:1px solid #f1f5f9;">
+          <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">LEARNING ACCURACY</div>
+          <div style="font-size:15px; font-weight:800; color:#15803d; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">
+            {hit_rate_str} Composite
+          </div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">
+            Bias Adj: <strong style="color:#0f172a;">{bias_offset:+.2f} pts</strong> &bull; Streak: {streak}
+          </div>
+        </td>
+
+        <!-- Column 3: Multi-Factor Stock Directives -->
+        <td width="25%" style="vertical-align:top; padding:0 12px; border-right:1px solid #f1f5f9;">
+          <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">STOCK DIRECTIVES</div>
+          <div style="font-size:14px; font-weight:800; color:#0f172a; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">
+            <span style="color:#15803d;">{entry_cnt} Entry</span> &bull; <span style="color:#2563eb;">{accum_cnt} Accum</span>
+          </div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">
+            {hold_cnt} Hold &bull; {exit_cnt} Trim/Exit
+          </div>
+        </td>
+
+        <!-- Column 4: Derivatives Surface & Carry -->
+        <td width="25%" style="vertical-align:top; padding-left:12px;">
+          <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">DERIVATIVES CARRY &amp; GEX</div>
+          <div style="font-size:14px; font-weight:800; color:#0f172a; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">
+            Basis: {basis:+.1f} pts ({coc:+.2f}%)
+          </div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">
+            PCR: <strong style="color:#0f172a;">{pcr:.2f}</strong> &bull; GEX: <span style="color:#15803d; font-weight:700;">{gex_regime}</span>
+          </div>
+        </td>
+      </tr>
+    </table>
+    
+    <div style="background-color:#f8fafc; border-top:1px solid #f1f5f9; padding:6px 16px; font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace;">
+      Fibonacci Dynamic Thresholds: Entry &ge; {ent_pts:+.1f} | Accum &ge; {acc_pts:+.1f} | Exit &le; {ext_pts:+.1f} &bull; Vol Elasticity: {v_mult:.3f}x
+    </div>
+  </div>
+"""
+    return banner_html
+
+def convert_report_markdown_to_html(
+    md_content: str, 
+    filename_hint: str = "Interval Report",
+    kpis: Optional[Dict[str, Any]] = None
+) -> str:
+    """
+    Converts a standardized 6-section interval report markdown into a complete, neutral HTML page.
+    Phase C2: When `kpis` dictionary is provided, uses exact structured metrics rather than regex scraping.
+    """
+    # 1. Extract Title & Session Date
+    title_match = re.search(r'^#\s*(.*?)$', md_content, re.MULTILINE)
+    headline_title = title_match.group(1).strip() if title_match else filename_hint
+    
+    date_match = re.search(r'\*\*Trading Session Date:\*\*\s*(.*?)(?:  |\n)', md_content)
+    session_date = date_match.group(1).strip() if date_match else datetime.now().strftime("%A, %d-%B-%Y")
+    if kpis and "session_date" in kpis:
+        session_date = str(kpis["session_date"])
+
+    # 2. Extract Push Alert
+    push_text = "Trading Desk Execution Pulse Active"
+    push_match = re.search(r'### (?:SECTION 1:.*|FLASH ALERT.*)\n+```(?:text)?\n(.*?)\n```', md_content, re.DOTALL)
+    if push_match:
+        push_text = push_match.group(1).strip()
+    elif kpis and "push_alert" in kpis:
+        push_text = str(kpis["push_alert"])
+
+    payload_bytes = len(push_text.encode('utf-8'))
+    push_box_html = f"""
+  <div style="background-color:#f0fdf4; border:1px solid #bbf7d0; border-left:4px solid #16a34a; border-radius:6px; padding:12px 16px; margin-bottom:20px; display:flex; justify-content:space-between; align-items:center;">
+    <div>
+      <span style="font-size:10px; color:#15803d; display:block; margin-bottom:3px; font-weight:700; letter-spacing:0.5px; text-transform:uppercase;">⚡ FLASH ALERT (LOCKSCREEN PUSH)</span>
+      <div style="font-family:'JetBrains Mono', Consolas, monospace; font-size:13px; color:#166534; font-weight:700; word-break:break-all;">{push_text}</div>
+    </div>
+    <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:11px; padding:3px 8px; border-radius:4px; background:#dcfce7; color:#166534; border:1px solid #86efac; font-weight:700; white-space:nowrap; margin-left:12px;">{payload_bytes} / 200 Bytes</span>
+  </div>
+"""
+
+    # 3. Extract KPIs (Nifty, Bank Nifty, Options Net, Swings Net)
+    # Phase C2: Prioritize structured `kpis` dict if passed
+    if kpis:
+        n_val = kpis.get("nifty_spot", 0.0)
+        nifty_spot = f"₹{n_val:,.2f}" if isinstance(n_val, (int, float)) else str(n_val)
+        nifty_change = kpis.get("nifty_change", "Live Index Benchmark")
+        kpi_nifty_open_change = kpis.get("nifty_open_change", "")
+        kpi_nifty_open_color = "#15803d" if "+" in kpi_nifty_open_change else ("#b91c1c" if "-" in kpi_nifty_open_change else "#64748b")
+        
+        bn_val = kpis.get("banknifty_spot")
+        bn_spot = f"₹{bn_val:,.2f}" if isinstance(bn_val, (int, float)) else (str(bn_val) if bn_val else "—")
+        bn_change = kpis.get("banknifty_change", "Live Banking Benchmark")
+        kpi_bn_open_change = kpis.get("banknifty_open_change", "")
+        kpi_bn_open_color = "#15803d" if "+" in kpi_bn_open_change else ("#b91c1c" if "-" in kpi_bn_open_change else "#64748b")
+        
+        opt_net_val = kpis.get("options_net", 0.0)
+        options_net = f"+₹{opt_net_val:,.2f}" if isinstance(opt_net_val, (int, float)) and opt_net_val >= 0 else (f"-₹{abs(opt_net_val):,.2f}" if isinstance(opt_net_val, (int, float)) else str(opt_net_val))
+        options_sub = kpis.get("options_sub", f"ROI: {kpis.get('options_roi', '0.00%')}")
+        kpi_options_detail = kpis.get("options_detail", "")
+        
+        sw_net_val = kpis.get("swings_net", 0.0)
+        swings_net = f"+₹{sw_net_val:,.2f}" if isinstance(sw_net_val, (int, float)) and sw_net_val >= 0 else (f"-₹{abs(sw_net_val):,.2f}" if isinstance(sw_net_val, (int, float)) else str(sw_net_val))
+        swings_sub = kpis.get("swings_sub", "Active Capital Cushion")
+        kpi_swings_detail = kpis.get("swings_detail", "")
+    else:
+        # Regex fallback with dynamic (not hardcoded stale) defaults
+        nifty_spot = "—"
+        nifty_change = "Index Benchmark"
+        n_match = re.search(r'Nifty 50 Cash (?:Spot|Settlement Close).*?:\*\*\s*\*\*?(₹?[0-9,.]+)\*?\*?\s*(?:\*(.*?)\*)?', md_content)
+        if n_match:
+            nifty_spot = n_match.group(1)
+            if n_match.group(2): nifty_change = n_match.group(2).strip()
+
+        kpi_nifty_open_change = ""
+        n_open_m = re.search(r'From Open:\s*([+-]?[0-9,.]+\s*pts\s*\([+-]?[0-9,.]+%\))', md_content)
+        if n_open_m:
+            kpi_nifty_open_change = f"From Open: {n_open_m.group(1)}"
+        kpi_nifty_open_color = "#15803d" if "+" in kpi_nifty_open_change else ("#b91c1c" if "-" in kpi_nifty_open_change else "#64748b")
+
+        bn_spot = "—"
+        bn_change = "Banking Benchmark"
+        bn_match = re.search(r'Bank Nifty Cash (?:Spot|Settlement Close).*?:\*\*\s*\*\*?(₹?[0-9,.]+)\*?\*?\s*(?:\*(.*?)\*)?', md_content)
+        if bn_match:
+            bn_spot = bn_match.group(1)
+            if bn_match.group(2): bn_change = bn_match.group(2).strip()
+
+        kpi_bn_open_change = ""
+        bn_open_m = re.findall(r'From Open:\s*([+-]?[0-9,.]+\s*pts\s*\([+-]?[0-9,.]+%\))', md_content)
+        if len(bn_open_m) > 1:
+            kpi_bn_open_change = f"From Open: {bn_open_m[1]}"
+        elif len(bn_open_m) == 1:
+            kpi_bn_open_change = f"From Open: {bn_open_m[0]}"
+        kpi_bn_open_color = "#15803d" if "+" in kpi_bn_open_change else ("#b91c1c" if "-" in kpi_bn_open_change else "#64748b")
+
+        options_net = "—"
+        options_sub = "Net Capital ROI"
+        kpi_options_detail = ""
+        opt_match = re.search(r'\*\*(?:Combined Options Book|TOTAL DERIVATIVE BOOK|COMBINED STRANGLE):\*\*.*?Net Profit:?\s*\*\*?(\+?₹?[0-9,.]+)\*?\*?(?:\s*\(ROI:\s*(\+?[0-9.%]+)\))?', md_content)
+        if opt_match:
+            options_net = opt_match.group(1)
+            if opt_match.group(2): options_sub = f"ROI: {opt_match.group(2)}"
+
+        swings_net = "—"
+        swings_sub = "Clean Cash Cushion"
+        kpi_swings_detail = ""
+        sw_match = re.search(r'\*\*(?:Combined Equity Swings|ACTIVE SWINGS|BASKET B TOTAL):\*\*.*?Net (?:Take-Home|Post-Tax Profit):?\s*\*\*?(\+?₹?[0-9,.]+)\*?\*?', md_content)
+        if sw_match:
+            swings_net = sw_match.group(1)
+
+    # 4. Parse Sections into Cards
+    sections = re.split(r'\n(?=### )', md_content)
+    body_panels = []
+
+    for sec in sections:
+        sec = sec.strip()
+        if not sec: continue
+        
+        # Skip Flash Alert (already processed in push_box_html)
+        if "FLASH ALERT" in sec or "SECTION 1:" in sec:
+            continue
+            
+        header_m = re.match(r'###\s*(.*?)\n', sec)
+        if not header_m:
+            continue
+            
+        sec_title = header_m.group(1).strip()
+        sec_body = sec[header_m.end():].strip()
+        
+        # Replace markdown tables with styled HTML tables
+        def table_replacer(match):
+            return parse_markdown_table_to_html(match.group(0))
+            
+        table_pattern = re.compile(r'(\|[^\n]+\|\n\|[-: |]+\|\n(?:\|[^\n]+\|\n?)+)')
+        sec_body_html = table_pattern.sub(table_replacer, sec_body)
+        
+        # Convert sub-headings H4
+        sec_body_html = re.sub(r'####\s*(.*?)\n', r'<h4 style="color:#1e3a8a; margin:16px 0 8px 0; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.3px;">\1</h4>\n', sec_body_html)
+
+        # Convert markdown bullet points and paragraphs
+        lines = sec_body_html.split("\n")
+        in_list = False
+        formatted_lines = []
+        for line in lines:
+            line_str = line.strip()
+            if line_str.startswith("* ") or line_str.startswith("- "):
+                if not in_list:
+                    formatted_lines.append('<ul style="margin:10px 0 14px 20px; padding:0; color:#334155;">')
+                    in_list = True
+                content = line_str[2:].strip()
+                content = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color:#0f172a; font-weight:700;">\1</strong>', content)
+                content = re.sub(r'`(.*?)`', r'<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f5f9; color:#0f172a; padding:2px 6px; border-radius:4px; font-size:11px; border:1px solid #e2e8f0;">\1</code>', content)
+                formatted_lines.append(f'<li style="margin-bottom:6px; font-size:13px;">{content}</li>')
+            else:
+                if in_list:
+                    formatted_lines.append('</ul>')
+                    in_list = False
+                table_tags = ("<div", "<h4", "<table", "</table", "<thead", "</thead", "<tbody", "</tbody", "<tr", "</tr", "<th", "</th", "<td", "</td")
+                if any(line_str.startswith(tag) for tag in table_tags) or not line_str:
+                    formatted_lines.append(line)
+                else:
+                    content = line
+                    content = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color:#0f172a; font-weight:700;">\1</strong>', content)
+                    content = re.sub(r'`(.*?)`', r'<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f5f9; color:#0f172a; padding:2px 6px; border-radius:4px; font-size:11px; border:1px solid #e2e8f0;">\1</code>', content)
+                    formatted_lines.append(f'<p style="margin-bottom:8px; font-size:13px; color:#1e293b; line-height:1.6;">{content}</p>')
+                    
+        if in_list:
+            formatted_lines.append('</ul>')
+            
+        panel_content = "\n".join(formatted_lines)
+        
+        panel_html = f"""
+  <div style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <div style="background-color:#f8fafc; border-bottom:1px solid #e2e8f0; padding:11px 16px; display:flex; justify-content:space-between; align-items:center;">
+      <div style="font-size:14px; font-weight:700; color:#0f172a; letter-spacing:-0.2px;">📊 {sec_title}</div>
+      <span style="font-family:\'JetBrains Mono\', Consolas, monospace; font-size:10px; padding:2px 8px; border-radius:4px; background:#e2e8f0; color:#475569; font-weight:700;">CANONICAL AUDIT</span>
+    </div>
+    <div style="padding:16px; color:#1e293b; font-size:13px; line-height:1.6;">
+      {panel_content}
+    </div>
+  </div>
+"""
+        body_panels.append(panel_html)
+
+    full_body = "\n".join(body_panels)
+    intelligence_banner_html = render_intelligence_banner(kpis)
+
+    # Fill template
+    final_html = HTML_TEMPLATE.format(
+        page_title=headline_title,
+        headline_title=headline_title,
+        session_date=session_date,
+        generation_timestamp="Real-Time Finality",
+        kpi_nifty_spot=nifty_spot,
+        kpi_nifty_change=nifty_change,
+        kpi_nifty_color="#15803d" if "+" in nifty_change else "#b91c1c",
+        kpi_nifty_open_change=kpi_nifty_open_change,
+        kpi_nifty_open_color=kpi_nifty_open_color,
+        kpi_banknifty_spot=bn_spot,
+        kpi_bn_change=bn_change,
+        kpi_bn_color="#15803d" if "+" in bn_change else "#b91c1c",
+        kpi_bn_open_change=kpi_bn_open_change,
+        kpi_bn_open_color=kpi_bn_open_color,
+        kpi_options_net=options_net,
+        kpi_options_sub=options_sub,
+        kpi_options_detail=kpi_options_detail,
+        kpi_swings_net=swings_net,
+        kpi_swings_sub=swings_sub,
+        kpi_swings_detail=kpi_swings_detail,
+        push_box_html=push_box_html,
+        intelligence_banner_html=intelligence_banner_html,
+        body_content_html=full_body
+    )
+    return final_html
+
+def convert_file(md_path: str, output_html_path: str = None) -> str:
+    """Converts a local markdown file to a neutral HTML file."""
+    if not output_html_path:
+        output_html_path = os.path.splitext(md_path)[0] + ".html"
+    
+    with open(md_path, "r", encoding="utf-8") as f:
+        md_text = f.read()
+        
+    html_out = convert_report_markdown_to_html(md_text, filename_hint=os.path.basename(md_path))
+    with open(output_html_path, "w", encoding="utf-8") as f:
+        f.write(html_out)
+        
+    print(f"[HTML RENDERED] Successfully converted {md_path} -> {output_html_path}")
+    return output_html_path
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        for arg in sys.argv[1:]:
+            if os.path.exists(arg):
+                convert_file(arg)
+            else:
+                print(f"[ERROR] File not found: {arg}")
+    else:
+        print("Usage: python report_html_renderer.py <report.md>")

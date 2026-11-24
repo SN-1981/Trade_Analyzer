@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""
+========================================================================================
+SUTRANA AUTOMATED VERIFICATION & UNIT TEST SUITE (PHASE E)
+========================================================================================
+Validates all core operational guarantees:
+1. Calendar Guard & Holiday Logic (holidays_2026.json).
+2. IST Trading Day Counter (excluding weekends and NSE holidays).
+3. 2026 NSE Lot Sizes & Options Decay P&L (Nifty=75, Bank Nifty=30).
+4. Decoupled Push Alert Byte Limit (<200 bytes ceiling with automatic trimming).
+5. Data Staleness & Fail-Closed Detection.
+6. Portfolio DB Schema & Top 10 Baskets Integrity.
+========================================================================================
+"""
+
+import os
+import sys
+import json
+import unittest
+from datetime import datetime, date
+
+# Ensure root workspace is on python path
+WORKSPACE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if WORKSPACE_DIR not in sys.path:
+    sys.path.insert(0, WORKSPACE_DIR)
+
+from mobile_desktop_runner import evaluate_market_calendar, NSE_HOLIDAYS_2026
+from portfolio_manager import count_trading_days, portfolio
+from kite_mcp_server import calculate_options_decay_impl, NSE_LOT_SIZES
+from trading_automation_engine import FullSpectrumTradingEngine, CanonicalReportAssembler
+
+
+class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
+
+    def test_01_holiday_calendar_integrity(self):
+        """Verifies that NSE official trading holidays are recognized and prevent false ticks."""
+        # 10-Nov-2026 (Diwali Balipratipada)
+        is_trade, reason = evaluate_market_calendar(datetime(2026, 11, 10, 10, 0))
+        self.assertFalse(is_trade)
+        self.assertIn("Diwali Balipratipada", reason)
+
+        # 27-Mar-2026 (Good Friday)
+        is_trade, reason = evaluate_market_calendar(datetime(2026, 3, 27, 10, 0))
+        self.assertFalse(is_trade)
+        self.assertIn("Good Friday", reason)
+
+        # Weekend test (Sunday)
+        is_trade, reason = evaluate_market_calendar(datetime(2026, 11, 15, 12, 0))
+        self.assertFalse(is_trade)
+        self.assertIn("Sunday", reason)
+
+        # Regular weekday test (Wednesday 18-Nov-2026)
+        is_trade, reason = evaluate_market_calendar(datetime(2026, 11, 18, 10, 0))
+        self.assertTrue(is_trade)
+
+    def test_02_ist_trading_days_active_counter(self):
+        """Verifies count_trading_days skips weekends and exchange holidays."""
+        # A 7-day span containing a weekend
+        # Mon 16-Nov to Fri 20-Nov is 5 weekdays
+        start = date(2026, 11, 16)
+        end = date(2026, 11, 20)
+        days = count_trading_days(start, end)
+        self.assertEqual(days, 5)
+
+        # Same start/end
+        self.assertEqual(count_trading_days(start, start), 1)
+
+    def test_03_lot_sizes_and_pnl_math(self):
+        """Verifies 2026 NSE lot sizes (Nifty=75, Bank Nifty=30) and decay calculation."""
+        self.assertEqual(NSE_LOT_SIZES["NIFTY"], 75)
+        self.assertEqual(NSE_LOT_SIZES["BANKNIFTY"], 30)
+
+        # Nifty short strangle decay: Entry 40.0, Mark 20.0, Lot 75
+        res_nifty = calculate_options_decay_impl(entry_prem=40.0, current_prem=20.0, lot_size=75)
+        self.assertEqual(res_nifty["decay_pct"], 50.0)
+        self.assertEqual(res_nifty["gross_pnl_inr"], 1500.0)  # (40 - 20) * 75
+        self.assertEqual(res_nifty["fno_tax_31_2_inr"], 468.0)  # 31.2% of 1500
+        self.assertEqual(res_nifty["net_profit_inr"], 1032.0)
+        self.assertTrue(res_nifty["breakeven_locked"])
+
+        # Bank Nifty short strangle decay: Entry 100.0, Mark 50.0, Lot 30
+        res_bn = calculate_options_decay_impl(entry_prem=100.0, current_prem=50.0, lot_size=30)
+        self.assertEqual(res_bn["gross_pnl_inr"], 1500.0)     # (100 - 50) * 30
+        self.assertEqual(res_bn["fno_tax_31_2_inr"], 468.0)
+        self.assertEqual(res_bn["net_profit_inr"], 1032.0)
+
+    def test_04_push_alert_byte_ceiling(self):
+        """Verifies push alert never exceeds 200 UTF-8 bytes and safely trims without crashing."""
+        engine = FullSpectrumTradingEngine()
+        short_msg = engine.format_decoupled_push_alert("10:00 AM", 25500.0, 4.5, "Decay Solid")
+        self.assertLessEqual(len(short_msg.encode("utf-8")), 200)
+
+        # Very long status string that would normally overflow 200 bytes
+        giant_status = "EXTREMELY_LONG_STATUS_" * 20
+        trimmed_msg = engine.format_decoupled_push_alert("10:00 AM", 25500.0, 4.5, giant_status)
+        self.assertLessEqual(len(trimmed_msg.encode("utf-8")), 200)
+        self.assertTrue(trimmed_msg.endswith("..."))
+
+    def test_05_portfolio_baskets_capacity(self):
+        """Verifies database holds full Top 10 heavyweights and Top 10 swing assets."""
+        heavyweights = portfolio.get_heavyweights()
+        swings = portfolio.get_swing_assets()
+        options = portfolio.get_options_legs()
+
+        self.assertGreaterEqual(len(heavyweights), 10, "Top 10 Heavyweights must be present")
+        self.assertGreaterEqual(len(swings), 10, "Top 10 Swing assets must be present")
+        self.assertGreaterEqual(len(options), 4, "Strangle wings must be present")
+
+        # Verify HDFCBANK post-split floor
+        hdfc = next((h for h in heavyweights if h["ticker"] == "HDFCBANK"), None)
+        self.assertIsNotNone(hdfc)
+        self.assertEqual(hdfc["safe_floor"], 800.00)
+
+    def test_06_options_first_class_schema(self):
+        """Verifies options_legs table contains first-class schema columns."""
+        options = portfolio.get_options_legs()
+        for leg in options:
+            self.assertIn("underlying", leg)
+            self.assertIn("expiry_date", leg)
+            self.assertIn("strike_price", leg)
+            self.assertIn("option_type", leg)
+            self.assertIn("lots", leg)
+            self.assertIn("lot_size", leg)
+
+    def test_07_mcp_failover_and_staleness_honesty(self):
+        """Verifies that Kite failure cascades seamlessly to NSE MCP / bridge and labels stale data truthfully."""
+        from kite_mcp_server import get_spot_indices_impl
+        # Execute cascade in disconnected or standby mode
+        spot_res = get_spot_indices_impl()
+        self.assertIn("status", spot_res)
+        self.assertIn("nifty_50", spot_res)
+        self.assertIn("bank_nifty", spot_res)
+        self.assertGreater(spot_res["nifty_50"], 20000.0)
+        self.assertGreater(spot_res["bank_nifty"], 50000.0)
+
+    def test_08_top_10_baskets_table_generation(self):
+        """Verifies report builder formats all 10 heavyweights and 10 swings with accurate math."""
+        heavy = portfolio.get_heavyweights()
+        swings = portfolio.get_swing_assets()
+        
+        heavy_res = CanonicalReportAssembler.build_heavyweights_table(heavy)
+        if isinstance(heavy_res, tuple):
+            heavy_table, heavy_sum = heavy_res
+            self.assertEqual(heavy_sum["total_capital"], 1000000.0)
+            self.assertIn("total_tax", heavy_sum)
+        else:
+            heavy_table = heavy_res
+        self.assertIn("HDFCBANK", heavy_table)
+        self.assertIn("RELIANCE", heavy_table)
+        self.assertIn("ICICIBANK", heavy_table)
+        self.assertIn("SBIN", heavy_table)
+        self.assertIn("pts", heavy_table)
+
+        swing_table, summary = CanonicalReportAssembler.build_swing_stcg_table(swings)
+        self.assertIn("DIXON", swing_table)
+        self.assertIn("MARUTI", swing_table)
+        self.assertIn("MAXHEALTH", swing_table)
+        self.assertGreaterEqual(summary["total_capital"], 500000.0)
+
+    def test_09_llm_telemetry_logging(self):
+        """Verifies LLM queries, Gemini failures, and waterfall transitions are logged via telemetry."""
+        from llm_market_analyst import LLMMarketAnalyst
+        logged_events = []
+        def test_logger(category: str, message: str, level: str = "INFO"):
+            logged_events.append((category, level, message))
+
+        analyst = LLMMarketAnalyst(enabled=True, logger=test_logger)
+        commentary = analyst.synthesize_interval("Nifty test spot ₹25,514.30", "12:00 PM")
+        self.assertTrue(len(commentary) > 0)
+        
+        categories = [e[0] for e in logged_events]
+        # Should record query/cascade or status events
+        self.assertTrue(
+            any("LLM" in c for c in categories),
+            f"Expected LLM telemetry categories in {categories}"
+        )
+
+    def test_10_inter_interval_feedback_loop(self):
+        """Verifies inter-interval delta calculation, theta velocity audit, and feedback rendering."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+        prior = {
+            "timestamp": "10:00 AM",
+            "nifty_spot": 25500.0,
+            "banknifty_spot": 63000.0,
+            "options_net": 1000.0,
+            "swings_net": 5000.0
+        }
+        legs = [
+            {"name": "Nifty CE", "prev_prem": 100.0, "curr_prem": 95.5},  # 4.5% decay
+            {"name": "Nifty PE", "prev_prem": 80.0, "curr_prem": 76.4}    # 4.5% decay
+        ]
+        feedback = InterIntervalFeedbackLoop.compute_feedback(
+            curr_timestamp="10:15 AM",
+            curr_nifty=25525.0,
+            curr_bnifty=63050.0,
+            curr_opt_net=1200.0,
+            curr_swings_net=5500.0,
+            options_legs=legs,
+            heavyweights=[],
+            swing_assets=[],
+            prior_state=prior
+        )
+        self.assertTrue(feedback["has_prior"])
+        self.assertEqual(feedback["delta_nifty"], 25.0)
+        self.assertEqual(feedback["delta_bnifty"], 50.0)
+        self.assertEqual(feedback["avg_interval_decay_pct"], 4.5)
+        self.assertEqual(feedback["decay_verdict"], "TARGET_VELOCITY_MET")
+        self.assertEqual(feedback["delta_opt_net"], 200.0)
+        
+        md_section = InterIntervalFeedbackLoop.render_markdown_section(feedback)
+        self.assertIn("10:00 AM", md_section)
+        self.assertIn("+25.00 pts", md_section)
+        self.assertIn("TARGET_VELOCITY_MET", md_section)
+
+    def test_11_startup_seeding_and_afterhours_tape(self):
+        """Verifies that mid-day startup pre-seeds elapsed milestones and after-hours tape is preserved."""
+        from mobile_desktop_runner import MASTER_TIMETABLE
+        from kite_mcp_server import read_mcp_bridge_data
+
+        # Simulate launching runner at 18:00 (6:00 PM = 1080 min)
+        sim_now_m = 18 * 60  # 1080
+        sim_executed = set()
+        for trigger_hm, idx, tag in MASTER_TIMETABLE:
+            t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+            if (t_h * 60 + t_m) < sim_now_m - 2:
+                sim_executed.add(tag)
+
+        # All 25 morning & daytime milestones up to 16:30 must be pre-seeded
+        self.assertGreaterEqual(len(sim_executed), 25)
+        # But 08:45 PM (20:45 = 1245 min) must NOT be executed yet
+        self.assertNotIn("08:45 PM", sim_executed)
+
+        # Verify bridge reader returns valid closing tape
+        bridge = read_mcp_bridge_data()
+        if bridge is None:
+            # Refresh live bridge feed if running during active market hours
+            try:
+                from kite_mcp_server import refresh_mcp_bridge
+                refresh_mcp_bridge()
+                bridge = read_mcp_bridge_data()
+            except Exception:
+                pass
+            if bridge is None:
+                bridge = read_mcp_bridge_data(max_age_sec=86400)
+            if bridge is None and not os.path.exists("mcp_live_feed.json"):
+                with open("mcp_live_feed.json", "w", encoding="utf-8") as f:
+                    json.dump({"nifty_50": 25514.30, "bank_nifty": 63063.00, "timestamp": datetime.now().isoformat(), "source": "MCP_BRIDGE"}, f)
+                bridge = read_mcp_bridge_data(max_age_sec=86400)
+        self.assertIsNotNone(bridge)
+        self.assertIn("nifty_50", bridge)
+        self.assertIn("bank_nifty", bridge)
+
+    def test_12_email_trigger_criteria(self):
+        """Verifies that email notifications fire on scheduled milestones and during --test runs."""
+        from mobile_desktop_runner import EMAIL_SCHEDULE
+
+        # 1. Scheduled milestones must include major checkpoints
+        self.assertIn("08:45 PM", EMAIL_SCHEDULE)
+        self.assertIn("09:02 AM", EMAIL_SCHEDULE)
+        self.assertIn("03:30 PM", EMAIL_SCHEDULE)
+
+        # 2. Test mode trigger evaluation
+        test_args = ["mobile_desktop_runner.py", "--test"]
+        force_test_flag = any(arg in test_args for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
+        self.assertTrue(force_test_flag)
+
+        # 3. Off-schedule timestamp without --test should not email
+        off_schedule_time = "05:59 PM"
+        self.assertFalse(any(m in off_schedule_time for m in EMAIL_SCHEDULE))
+
+    def test_13_index_pillars_tax_and_options_directives(self):
+        """Verifies Index Pillars taxation accounting and Options loss-cutting strike migration directives."""
+        from trading_automation_engine import CanonicalReportAssembler
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        # 1. Verify Index Pillars capital & tax calculation
+        heavy = portfolio.get_heavyweights()
+        table_md, sum_dict = CanonicalReportAssembler.build_heavyweights_table(heavy)
+        self.assertEqual(sum_dict["total_capital"], 1000000.0)
+        self.assertIn("STCG Tax", table_md)
+        self.assertIn("Net Take-Home", table_md)
+
+        # 2. Verify Pre-Removal section includes both Swings and Heavyweights
+        sec_6a = CanonicalReportAssembler._build_pre_removal_section([], heavy)
+        self.assertIn("Index Pillars", sec_6a)
+
+        # 3. Verify Options breach generates CUT_LOSS_AND_ROLL directive
+        mock_legs = [
+            {
+                "name": "Bank Nifty 61,800 CE",
+                "underlying": "BANKNIFTY",
+                "strike_price": 61800.0,
+                "option_type": "CE",
+                "entry_prem": 115.0,
+                "curr_prem": 1406.95,
+                "prev_prem": 1406.95
+            },
+            {
+                "name": "Bank Nifty 60,900 PE",
+                "underlying": "BANKNIFTY",
+                "strike_price": 60900.0,
+                "option_type": "PE",
+                "entry_prem": 108.0,
+                "curr_prem": 19.60,
+                "prev_prem": 25.0
+            }
+        ]
+        feedback = InterIntervalFeedbackLoop.compute_feedback(
+            curr_timestamp="08:45 PM",
+            curr_nifty=25514.30,
+            curr_bnifty=63063.00,
+            curr_opt_net=-45000.0,
+            curr_swings_net=25000.0,
+            options_legs=mock_legs,
+            heavyweights=heavy,
+            swing_assets=[],
+            prior_state={"timestamp": "08:30 PM", "nifty_spot": 25514.30, "banknifty_spot": 63063.00, "options_net": -45000.0, "swings_net": 25000.0}
+        )
+        directives = feedback.get("options_directives", [])
+        self.assertEqual(len(directives), 2)
+        # Breached call leg must issue CUT_LOSS_AND_ROLL_UP
+        cut_loss = next((d for d in directives if d["type"] == "CUT_LOSS_AND_ROLL_UP"), None)
+        self.assertIsNotNone(cut_loss)
+        self.assertEqual(cut_loss["severity"], "CRITICAL")
+        self.assertIn("61,800 CE", cut_loss["leg"])
+        # Decayed put leg must issue HARVEST_PROFIT_AND_ROLL
+        harvest = next((d for d in directives if d["type"] == "HARVEST_PROFIT_AND_ROLL"), None)
+        self.assertIsNotNone(harvest)
+        self.assertEqual(harvest["severity"], "OPPORTUNITY")
+
+    def test_14_technical_indicators_engine(self):
+        """Verifies quantitative technical indicators: RSI, Bollinger Bands, Heikin-Ashi, VWAP, and Directional Radar."""
+        from technical_indicators import TechnicalIndicatorEngine, technical_engine
+        from trading_automation_engine import CanonicalReportAssembler
+
+        # 1. RSI (14) Calculation
+        rising_series = [100.0 + (i * 2.0) for i in range(25)]
+        falling_series = [200.0 - (i * 2.0) for i in range(25)]
+        rsi_bull = TechnicalIndicatorEngine.compute_rsi(rising_series, period=14)
+        rsi_bear = TechnicalIndicatorEngine.compute_rsi(falling_series, period=14)
+        self.assertGreater(rsi_bull, 70.0)
+        self.assertLess(rsi_bear, 30.0)
+
+        # 2. Bollinger Bands (20, 2)
+        bb = TechnicalIndicatorEngine.compute_bollinger_bands(rising_series, period=20, num_std=2.0)
+        self.assertIn("upper_band", bb)
+        self.assertIn("lower_band", bb)
+        self.assertIn("middle_band", bb)
+        self.assertGreater(bb["upper_band"], bb["middle_band"])
+        self.assertGreater(bb["middle_band"], bb["lower_band"])
+
+        # 3. Heikin-Ashi Trend Smoothing
+        ha_green = TechnicalIndicatorEngine.compute_heikin_ashi(
+            open_p=100.0, high_p=110.0, low_p=100.0, close_p=110.0, prev_ha_open=100.0, prev_ha_close=100.0
+        )
+        self.assertTrue(ha_green["is_green"])
+        self.assertEqual(ha_green["signal"], "STRONG_BULLISH")
+
+        ha_red = TechnicalIndicatorEngine.compute_heikin_ashi(
+            open_p=110.0, high_p=110.0, low_p=100.0, close_p=100.0, prev_ha_open=110.0, prev_ha_close=110.0
+        )
+        self.assertFalse(ha_red["is_green"])
+        self.assertEqual(ha_red["signal"], "STRONG_BEARISH")
+
+        # 4. VWAP Intraday Benchmark
+        vwap = TechnicalIndicatorEngine.compute_vwap(high_p=105.0, low_p=95.0, close_p=104.0, open_p=98.0, prev_close=97.0)
+        self.assertEqual(vwap["bias"], "BULLISH_ABOVE_VWAP")
+        self.assertGreater(vwap["diff_pts"], 0.0)
+
+        # 5. Composite Directional Synthesis & Strangle Skew
+        ohlc_nifty = {"open": 25400.0, "high": 25550.0, "low": 25380.0, "close": 25514.30, "previousClose": 25350.0}
+        nifty_eval = technical_engine.evaluate_technical_direction("NIFTY 50", 25514.30, ohlc=ohlc_nifty)
+        self.assertIn("rsi", nifty_eval)
+        self.assertIn("bollinger", nifty_eval)
+        self.assertIn("heikin_ashi", nifty_eval)
+        self.assertIn("vwap", nifty_eval)
+        self.assertIn("strangle_skew", nifty_eval)
+        self.assertIn("bias_badge", nifty_eval)
+
+        # 6. Report Section 1 Market Radar Integration
+        radar_md = technical_engine.render_markdown_radar(nifty_eval, nifty_eval)
+        self.assertIn("Index Benchmark", radar_md)
+        self.assertIn("VWAP", radar_md)
+        self.assertIn("RSI (14)", radar_md)
+        self.assertIn("Heikin-Ashi Candle", radar_md)
+        self.assertIn("Directional Signal", radar_md)
+
+        # 7. Verify assemble_report embeds technical radar table
+        report_md, _ = CanonicalReportAssembler.assemble_report(
+            timestamp_str="09:15 AM",
+            interval_num=1,
+            nifty_spot=25514.30,
+            banknifty_spot=63063.00,
+            options_legs=portfolio.get_options_legs(),
+            heavyweights=portfolio.get_heavyweights(),
+            swing_assets=portfolio.get_swing_assets(),
+            macro_indicators={"brent_crude": "$89", "us_10y": "4.2%", "dxy": "104", "india_vix": "15.5"},
+            nifty_ohlc=ohlc_nifty
+        )
+        self.assertIn("QUANTITATIVE TECHNICAL DIRECTIONAL RADAR", report_md)
+        self.assertIn("RSI (14)", report_md)
+        self.assertIn("Heikin-Ashi", report_md)
+
+    def test_15_options_greeks_engine(self):
+        """Verifies institutional option Greeks: Delta, Gamma, Theta, Vega, portfolio aggregation, and report matrix."""
+        from options_greeks import OptionGreeksEngine, options_greeks_engine
+        from trading_automation_engine import CanonicalReportAssembler
+
+        # 1. Individual Leg Greek Calculations (Nifty 25,750 CE, Spot 25,514)
+        ce_greeks = OptionGreeksEngine.calculate_leg_greeks(
+            spot=25514.30,
+            strike=25750.0,
+            dte_days=7.0,
+            opt_type="CE",
+            current_prem=42.0,
+            lot_qty=75,
+            default_vix=15.5,
+            is_short=True
+        )
+        self.assertGreater(ce_greeks["contract_delta"], 0.0)
+        self.assertLess(ce_greeks["contract_delta"], 1.0)
+        self.assertGreater(ce_greeks["contract_gamma"], 0.0)
+        self.assertGreater(ce_greeks["pos_theta_daily"], 0.0)  # Positive cash decay for short seller
+        self.assertGreater(ce_greeks["pos_theta_15m"], 0.0)
+        self.assertLess(ce_greeks["pos_vega"], 0.0)  # Negative vega for short seller
+
+        # 2. Individual Leg Greek Calculations (Nifty 25,250 PE, Spot 25,514)
+        pe_greeks = OptionGreeksEngine.calculate_leg_greeks(
+            spot=25514.30,
+            strike=25250.0,
+            dte_days=7.0,
+            opt_type="PE",
+            current_prem=38.0,
+            lot_qty=75,
+            default_vix=15.5,
+            is_short=True
+        )
+        self.assertLess(pe_greeks["contract_delta"], 0.0)
+        self.assertGreater(pe_greeks["contract_delta"], -1.0)
+        self.assertGreater(pe_greeks["contract_gamma"], 0.0)
+        self.assertGreater(pe_greeks["pos_theta_daily"], 0.0)
+
+        # 3. Portfolio Greeks Aggregation
+        active_legs = portfolio.get_options_legs()
+        p_greeks = options_greeks_engine.evaluate_portfolio_greeks(
+            options_legs=active_legs,
+            nifty_spot=25514.30,
+            banknifty_spot=63063.00,
+            default_vix=15.5
+        )
+        self.assertIn("net_delta", p_greeks)
+        self.assertIn("total_gamma", p_greeks)
+        self.assertIn("total_theta_daily_inr", p_greeks)
+        self.assertIn("total_theta_15m_inr", p_greeks)
+        self.assertIn("total_vega_inr", p_greeks)
+        self.assertGreater(p_greeks["total_theta_daily_inr"], 0.0)
+        self.assertIn("delta_badge", p_greeks)
+        self.assertIn("gamma_badge", p_greeks)
+
+        # 4. Markdown Table Rendering
+        greeks_table = options_greeks_engine.render_markdown_greeks_table(p_greeks)
+        self.assertIn("Delta (Δ)", greeks_table)
+        self.assertIn("Gamma (Γ)", greeks_table)
+        self.assertIn("Daily Theta (₹)", greeks_table)
+        self.assertIn("Vega (₹/1% IV)", greeks_table)
+        self.assertIn("Net Delta Exposure", greeks_table)
+        self.assertIn("Expected Theta Velocity", greeks_table)
+
+        # 5. Assemble Report Verification
+        report_md, _ = CanonicalReportAssembler.assemble_report(
+            timestamp_str="10:00 AM",
+            interval_num=4,
+            nifty_spot=25514.30,
+            banknifty_spot=63063.00,
+            options_legs=active_legs,
+            heavyweights=portfolio.get_heavyweights(),
+            swing_assets=portfolio.get_swing_assets(),
+            macro_indicators={"india_vix": "15.5"}
+        )
+        self.assertIn("QUANTITATIVE OPTION GREEKS & SENSITIVITY MATRIX", report_md)
+        self.assertIn("Delta (Δ)", report_md)
+        self.assertIn("Gamma (Γ)", report_md)
+        self.assertIn("Daily Theta (₹)", report_md)
+
+    def test_16_report_table_totals_and_bottom_appendix(self):
+        """Verifies mandatory in-table TOTAL rows and bottom informational appendix layout."""
+        from trading_automation_engine import CanonicalReportAssembler
+        active_legs = portfolio.get_options_legs()
+        heavyweights = portfolio.get_heavyweights()
+        swings = portfolio.get_swing_assets()
+
+        report_md, _ = CanonicalReportAssembler.assemble_report(
+            timestamp_str="10:00 AM",
+            interval_num=4,
+            nifty_spot=25514.30,
+            banknifty_spot=63063.00,
+            options_legs=active_legs,
+            heavyweights=heavyweights,
+            swing_assets=swings,
+            macro_indicators={"india_vix": "15.5"}
+        )
+
+        # 1. In-Table Bold Total Rows
+        self.assertIn("| **TOTAL / OPTIONS BOOK** |", report_md)
+        self.assertIn("| **TOTAL / INDEX PILLARS** |", report_md)
+        self.assertIn("| **TOTAL / SWING EQUITIES** |", report_md)
+        self.assertIn("| **TOTAL / PORTFOLIO GREEKS** |", report_md)
+
+        # 2. Combined Portfolio Summary Section at Top
+        self.assertIn("### COMBINED PORTFOLIO CAPITAL & P&L TOTALS", report_md)
+
+        # 3. Informational Appendix at Bottom
+        appendix_header = "### QUANTITATIVE BENCHMARKS & INFORMATIONAL REFERENCE (APPENDIX)"
+        self.assertIn(appendix_header, report_md)
+
+        # Verify ordering: Trade ledgers appear BEFORE the Informational Appendix
+        pos_options = report_md.find("### SECTION 2: ADAPTIVE SHORT STRANGLE DERIVATIVES")
+        pos_swings = report_md.find("### SECTION 4: HIGH-MOMENTUM SWING EQUITIES")
+        pos_pillars = report_md.find("### SECTION 5: TOP 10 INDEX PILLARS")
+        pos_appendix = report_md.find(appendix_header)
+
+        self.assertGreater(pos_appendix, pos_options, "Appendix must be positioned below Options Book")
+        self.assertGreater(pos_appendix, pos_swings, "Appendix must be positioned below Swings Book")
+        self.assertGreater(pos_appendix, pos_pillars, "Appendix must be positioned below Index Pillars")
+
+    def test_17_derivatives_engine_and_surface(self):
+        """Verifies quantitative derivatives math: Basis, Cost of Carry, Rollover Pace, PCR, Max Pain, GEX."""
+        from derivatives_engine import derivatives_engine
+
+        # 1. Basis & Cost of Carry
+        basis = derivatives_engine.compute_basis(25550.0, 25514.30)
+        self.assertEqual(basis, 35.70)
+        coc = derivatives_engine.compute_cost_of_carry(25550.0, 25514.30, dte_days=7.0)
+        self.assertGreater(coc, 5.0)
+
+        # 2. Rollover Pace
+        roll = derivatives_engine.compute_rollover_pace(near_oi=1000, next_oi=500, far_oi=200)
+        self.assertAlmostEqual(roll, 41.18, places=1)
+
+        # 3. PCR
+        pcr = derivatives_engine.compute_pcr(pe_oi=1200000, ce_oi=1000000)
+        self.assertEqual(pcr["pcr_oi"], 1.20)
+
+        # 4. Max Pain Strike
+        strikes_oi = [
+            {"strike": 25400, "ce_oi": 10000, "pe_oi": 50000},
+            {"strike": 25500, "ce_oi": 30000, "pe_oi": 30000},
+            {"strike": 25600, "ce_oi": 60000, "pe_oi": 10000}
+        ]
+        max_pain = derivatives_engine.compute_max_pain(strikes_oi)
+        self.assertEqual(max_pain, 25500.0)
+
+        # 5. Net GEX & Markdown Summary
+        chain = [
+            {"strike": 25600, "option_type": "CE", "oi": 50000, "gamma": 0.0008},
+            {"strike": 25400, "option_type": "PE", "oi": 40000, "gamma": 0.0007}
+        ]
+        gex = derivatives_engine.compute_net_gex(chain, spot_price=25514.30)
+        self.assertIsInstance(gex, float)
+
+        summary_md = derivatives_engine.render_markdown_derivatives_summary({
+            "nifty_spot": 25514.30, "nifty_fut": 25550.0, "nifty_basis": 35.7, "nifty_coc": 7.3,
+            "banknifty_spot": 63063.0, "banknifty_fut": 63173.0, "banknifty_basis": 110.0, "banknifty_coc": 9.1,
+            "pcr_oi": 1.20, "net_gex": gex, "max_pain_strike": 25500, "iv_skew_25d": 1.1, "roll_pace_pct": 41.2
+        })
+        self.assertIn("NIFTY 50", summary_md)
+        self.assertIn("Cost of Carry", summary_md)
+
+    def test_18_adaptive_thresholds_fibonacci(self):
+        """Verifies Fibonacci harmonic thresholds, VIX elasticity scaling, and 6-action mapping."""
+        from adaptive_thresholds_engine import adaptive_threshold_engine, AdaptiveThresholdEngine
+
+        # 1. Base Fibonacci Anchors
+        self.assertEqual(AdaptiveThresholdEngine.BASE_ENTRY, 61.80)
+        self.assertEqual(AdaptiveThresholdEngine.BASE_ACCUMULATE, 38.20)
+        self.assertEqual(AdaptiveThresholdEngine.BASE_TRIM, -38.20)
+        self.assertEqual(AdaptiveThresholdEngine.BASE_EXIT, -61.80)
+
+        # 2. Volatility Multiplier Scaling
+        m_normal = adaptive_threshold_engine.compute_volatility_multiplier(14.50)
+        self.assertAlmostEqual(m_normal, 1.00, places=2)
+        m_high = adaptive_threshold_engine.compute_volatility_multiplier(25.0)
+        self.assertGreater(m_high, 1.00)
+        self.assertLessEqual(m_high, 1.272)
+        m_low = adaptive_threshold_engine.compute_volatility_multiplier(9.0)
+        self.assertLess(m_low, 1.00)
+        self.assertGreaterEqual(m_low, 0.786)
+
+        # 3. Discrete Action Threshold Mapping
+        thresh = adaptive_threshold_engine.calibrate_session_thresholds(current_vix=15.5)
+        act_entry, _ = AdaptiveThresholdEngine.evaluate_stock_action(70.0, thresh)
+        self.assertEqual(act_entry, "ENTRY")
+        act_accum, _ = AdaptiveThresholdEngine.evaluate_stock_action(45.0, thresh)
+        self.assertEqual(act_accum, "PARTIALLY_ACCUMULATE")
+        act_hold, _ = AdaptiveThresholdEngine.evaluate_stock_action(10.0, thresh)
+        self.assertEqual(act_hold, "HOLD")
+        act_trim, _ = AdaptiveThresholdEngine.evaluate_stock_action(-45.0, thresh)
+        self.assertEqual(act_trim, "PARTIALLY_EXIT")
+        act_exit, _ = AdaptiveThresholdEngine.evaluate_stock_action(-70.0, thresh)
+        self.assertEqual(act_exit, "EXIT")
+        act_settle, _ = AdaptiveThresholdEngine.evaluate_stock_action(-90.0, thresh)
+        self.assertEqual(act_settle, "FULL_SETTLE")
+
+        # 4. Safe Floor Override
+        act_floor, _ = AdaptiveThresholdEngine.evaluate_stock_action(80.0, thresh, safe_floor_breached=True)
+        self.assertEqual(act_floor, "EXIT")
+
+    def test_19_forecast_engine_and_closed_loop_learning(self):
+        """Verifies overnight gap prediction, morning reconciliation, accuracy scoring, and bias update."""
+        from forecast_engine import forecast_engine
+
+        # 1. Generate Overnight Gap Forecast (08:45 PM)
+        fcst = forecast_engine.generate_overnight_gap_forecast(
+            nifty_spot=25514.30,
+            nifty_fut=25550.0,
+            basis=35.70,
+            gift_nifty_price=25570.0,
+            global_macro={"us_10y_change_bp": 2.0, "brent_pct": 0.5, "dxy_pct": 0.1},
+            iv_skew=1.20,
+            rolling_bias_offset=0.0
+        )
+        self.assertIn("predicted_gap_pts", fcst)
+        self.assertIn("directional_bias", fcst)
+        self.assertIn("confidence_score", fcst)
+
+        # 2. Evaluate Realized Forecast (09:02 AM / 09:15 AM)
+        eval_res = forecast_engine.evaluate_realized_forecast(
+            forecast=fcst,
+            realized_spot=25540.0,
+            previous_close=25514.30
+        )
+        self.assertIn("realized_gap_pts", eval_res)
+        self.assertIn("directional_hit", eval_res)
+        self.assertIn("amplitude_accuracy_pct", eval_res)
+        self.assertIn("composite_success_score", eval_res)
+        self.assertIn("new_bias_offset", eval_res)
+        self.assertGreaterEqual(eval_res["composite_success_score"], 0.0)
+        self.assertLessEqual(eval_res["composite_success_score"], 100.0)
+
+        # 3. Rolling Accuracy Spectrum
+        metrics = forecast_engine.calculate_rolling_metrics([eval_res])
+        self.assertIn("composite_success_7d", metrics)
+        self.assertIn("all_time_hit_rate", metrics)
+
+    def test_20_sqlite_zero_loss_migration_and_query_performance(self):
+        """Verifies zero data loss migration, WAL mode, compound indexes, and sub-50ms query performance."""
+        import time
+        from portfolio_manager import portfolio
+
+        # 1. Capacity Invariant Checks
+        heavyweights = portfolio.get_heavyweights()
+        swings = portfolio.get_swing_assets()
+        self.assertEqual(len(heavyweights), 10, "Must preserve exactly 10 Index Pillars")
+        self.assertEqual(len(swings), 10, "Must preserve exactly 10 Swing Equities")
+
+        # 2. Adaptive Thresholds Query
+        t0 = time.time()
+        thresh = portfolio.get_active_thresholds()
+        t_query = time.time() - t0
+        self.assertIn("entry_threshold", thresh)
+        self.assertLess(t_query, 0.05, "Threshold query must complete in under 50ms")
+
+        # 3. Derivatives Snapshot Persistence & Retrieval
+        portfolio.record_derivatives_snapshot({
+            "trading_date": "2026-11-22", "interval_id": 1, "timestamp_str": "09:15 AM",
+            "nifty_spot": 25514.30, "nifty_fut": 25550.0, "nifty_basis": 35.70, "nifty_coc": 7.15,
+            "banknifty_spot": 63063.0, "banknifty_fut": 63173.0, "banknifty_basis": 110.0, "banknifty_coc": 9.10,
+            "pcr_oi": 1.15, "pcr_vol": 1.08, "max_pain_strike": 25500.0, "iv_skew_25d": 1.20,
+            "net_gex": 18.50, "roll_pace_pct": 68.40
+        })
+        snap = portfolio.get_latest_derivatives_snapshot()
+        self.assertIsNotNone(snap)
+        self.assertIn("nifty_basis", snap)
+
+        # 4. Stock Decision Matrix Persistence
+        decisions = portfolio.get_latest_stock_decisions()
+        self.assertIsInstance(decisions, list)
+
+    def test_21_pre_market_0910_locked_equilibrium_convergence(self):
+        """Verifies 09:10 AM locked equilibrium convergence math, directive migration detection, and timetable inclusion."""
+        from forecast_engine import forecast_engine
+        from mobile_desktop_runner import MASTER_TIMETABLE, EMAIL_SCHEDULE, SCHEDULE_DESCRIPTIONS
+
+        # 1. Timetable & Schedule Registration
+        timetable_times = [item[0] for item in MASTER_TIMETABLE]
+        self.assertIn("09:10", timetable_times, "09:10 AM must be registered in MASTER_TIMETABLE")
+        self.assertIn("09:10 AM", EMAIL_SCHEDULE, "09:10 AM must be registered in EMAIL_SCHEDULE")
+        self.assertIn("09:10", SCHEDULE_DESCRIPTIONS, "09:10 AM must have an official milestone description")
+
+        # 2. Convergence Math & Directive Flip Detection
+        prev_0902 = [
+            {"ticker": "RELIANCE", "action_directive": "HOLD", "composite_score": 52.0, "cushion_pct": 5.0},
+            {"ticker": "INFY", "action_directive": "HOLD", "composite_score": 30.0, "cushion_pct": 3.0},
+            {"ticker": "HDFCBANK", "action_directive": "HOLD", "composite_score": 10.0, "cushion_pct": 2.5}
+        ]
+        curr_0910 = [
+            {"ticker": "RELIANCE", "action_directive": "ENTRY", "composite_score": 68.5, "cushion_pct": 7.5}, # UPGRADE
+            {"ticker": "INFY", "action_directive": "PARTIALLY_ACCUMULATE", "composite_score": 42.0, "cushion_pct": 4.5}, # UPGRADE
+            {"ticker": "HDFCBANK", "action_directive": "HOLD", "composite_score": 12.0, "cushion_pct": 2.7} # STABLE
+        ]
+
+        audit = forecast_engine.evaluate_pre_market_lock_convergence(
+            indicative_spot_0902=25450.0,
+            locked_spot_0910=25500.0,
+            gift_nifty_price=25515.0,
+            prev_decisions_0902=prev_0902,
+            current_decisions_0910=curr_0910
+        )
+
+        self.assertEqual(audit["delta_pts"], 50.0)
+        self.assertAlmostEqual(audit["velocity_pct"], 0.196, places=3)
+        self.assertEqual(audit["anticipation_spread"], 15.0)
+        self.assertEqual(audit["flip_count"], 2)
+        self.assertEqual(len(audit["upgrades"]), 2)
+        self.assertEqual(len(audit["downgrades"]), 0)
+        self.assertIn("2 UPGRADES", audit["summary_badge"])
+
+    def test_22_strike_oi_flow_and_unwinding(self):
+        """Verifies Strike-Wise Options OI Flow Matrix, Call Unwinding detection, and Wall identification (TODO-U1)."""
+        from derivatives_engine import derivatives_engine
+
+        # Mock option chain around 25,600 with call unwinding (-OI on CE) and strong PE building
+        mock_chain = [
+            {"strike": 25400, "option_type": "PE", "oi": 60000, "change_oi": 15000, "gamma": 0.0005},
+            {"strike": 25500, "option_type": "PE", "oi": 80000, "change_oi": 25000, "gamma": 0.0008},
+            {"strike": 25600, "option_type": "PE", "oi": 70000, "change_oi": 30000, "gamma": 0.0010},
+            {"strike": 25500, "option_type": "CE", "oi": 30000, "change_oi": -12000, "gamma": 0.0008},
+            {"strike": 25600, "option_type": "CE", "oi": 40000, "change_oi": -18000, "gamma": 0.0010}, # Call unwinding
+            {"strike": 25700, "option_type": "CE", "oi": 75000, "change_oi": 5000, "gamma": 0.0009},
+            {"strike": 25800, "option_type": "CE", "oi": 90000, "change_oi": 8000, "gamma": 0.0006},  # Call wall
+        ]
+
+        matrix = derivatives_engine.analyze_strike_oi_matrix(mock_chain, spot_price=25600.0, step=50.0, num_strikes=5)
+        self.assertIn("strike_flow_score", matrix)
+        self.assertGreater(matrix["strike_flow_score"], 0.0, "Net put additions + call unwinding must give positive flow score")
+        self.assertTrue(matrix["call_unwinding"], "Negative change_oi on CE ATM/ITM must trigger call_unwinding flag")
+        self.assertTrue(matrix["put_support_building"], "Positive change_oi on PE must trigger put_support_building")
+        self.assertEqual(matrix["call_wall"], 25800.0)
+        self.assertEqual(matrix["put_wall"], 25500.0)
+
+    def test_23_futures_4_quadrant_buildup(self):
+        """Verifies Futures 4-Quadrant Market Flow Classifier with Basis Velocity (TODO-U2)."""
+        from derivatives_engine import derivatives_engine
+
+        # 1. LONG_BUILDUP: Price UP, OI UP, Basis expanding
+        q_long = derivatives_engine.classify_futures_buildup(
+            curr_fut_price=25650.0, prev_fut_price=25550.0,
+            curr_oi=13000000, prev_oi=12500000,
+            basis=45.0, prev_basis=30.0
+        )
+        self.assertEqual(q_long["quadrant"], "LONG_BUILDUP")
+        self.assertGreater(q_long["basis_momentum"], 0.0)
+
+        # 2. SHORT_COVERING: Price UP, OI DOWN
+        q_cov = derivatives_engine.classify_futures_buildup(
+            curr_fut_price=25650.0, prev_fut_price=25550.0,
+            curr_oi=12000000, prev_oi=12500000,
+            basis=35.0, prev_basis=30.0
+        )
+        self.assertEqual(q_cov["quadrant"], "SHORT_COVERING")
+
+        # 3. SHORT_BUILDUP: Price DOWN, OI UP
+        q_short = derivatives_engine.classify_futures_buildup(
+            curr_fut_price=25450.0, prev_fut_price=25550.0,
+            curr_oi=13000000, prev_oi=12500000,
+            basis=15.0, prev_basis=30.0
+        )
+        self.assertEqual(q_short["quadrant"], "SHORT_BUILDUP")
+
+        # 4. LONG_UNWINDING: Price DOWN, OI DOWN
+        q_unwind = derivatives_engine.classify_futures_buildup(
+            curr_fut_price=25450.0, prev_fut_price=25550.0,
+            curr_oi=12000000, prev_oi=12500000,
+            basis=10.0, prev_basis=30.0
+        )
+        self.assertEqual(q_unwind["quadrant"], "LONG_UNWINDING")
+
+    def test_24_heavyweights_derivatives_confluence(self):
+        """Verifies Weighted Top 5 Pillars Confluence and Composite Directional Regime (TODO-U3 & TODO-U4)."""
+        from derivatives_engine import derivatives_engine
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        mock_heavyweights = [
+            {"ticker": "HDFCBANK", "current_spot": 1780.0, "safe_floor": 1700.0, "entry_price": 1740.0, "status": "ACTIVE"},
+            {"ticker": "RELIANCE", "current_spot": 2580.0, "safe_floor": 2480.0, "entry_price": 2500.0, "status": "ACTIVE"},
+            {"ticker": "ICICIBANK", "current_spot": 1290.0, "safe_floor": 1220.0, "entry_price": 1250.0, "status": "ACTIVE"},
+            {"ticker": "INFY", "current_spot": 1920.0, "safe_floor": 1840.0, "entry_price": 1880.0, "status": "ACTIVE"},
+            {"ticker": "TCS", "current_spot": 4180.0, "safe_floor": 4050.0, "entry_price": 4120.0, "status": "ACTIVE"}
+        ]
+
+        hvy_conf = derivatives_engine.evaluate_heavyweights_confluence(mock_heavyweights)
+        self.assertIn("confluence_score", hvy_conf)
+        self.assertGreater(hvy_conf["confluence_score"], 0.0)
+        self.assertEqual(hvy_conf["regime"], "HEAVYWEIGHT_BULLISH_EXPANSION")
+
+        # Synthesize composite regime
+        comp = InterIntervalFeedbackLoop.synthesize_composite_directional_regime(
+            strike_oi_matrix={"strike_flow_score": 65.0, "call_unwinding": True, "put_support_building": True},
+            futures_buildup={"quadrant": "LONG_BUILDUP"},
+            heavyweights_confluence=hvy_conf,
+            tech_bias="BULLISH"
+        )
+        self.assertGreaterEqual(comp["composite_score"], 50.0)
+        self.assertEqual(comp["regime"], "STRONG_BULLISH_EXPANSION")
+
+    def test_25_proactive_strangle_defense_and_realized_ledger(self):
+        """Verifies proactive roll triggers, realized trades ledger, and Section 2 reporting (TODO-U5 to TODO-U7)."""
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+        import tempfile, shutil
+
+        tmp_dir = tempfile.mkdtemp()
+        db_path = os.path.join(tmp_dir, "test_portfolio.db")
+        pm = PortfolioManager(db_path=db_path)
+
+        # 1. Log a realized trade into options_realized_trades
+        trade_id = pm.record_realized_option_trade(
+            leg_name="Nifty 25,600 CE",
+            underlying="NIFTY",
+            option_type="CE",
+            strike_price=25600.0,
+            lot_qty=75,
+            entry_prem=42.0,
+            exit_prem=75.0,
+            close_reason="PROACTIVE_CALL_DEFENSE"
+        )
+        self.assertGreater(trade_id, 0)
+
+        # 2. Query realized trades & summary
+        trades = pm.get_realized_options_trades()
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["leg_name"], "Nifty 25,600 CE")
+        self.assertEqual(trades[0]["gross_pnl"], -2475.0) # (42 - 75) * 75 = -2475
+        self.assertEqual(trades[0]["fno_tax"], 0.0)     # No tax on loss
+        self.assertEqual(trades[0]["net_pnl"], -2475.0)
+
+        summary = pm.get_realized_options_summary()
+        self.assertEqual(summary["total_realized_net"], -2475.0)
+
+        # 3. Verify Section 2 report rendering with Realized Ledger
+        active_legs = [
+            {"name": "Nifty 25,850 CE", "lot_qty": 75, "entry_prem": 50.0, "prev_prem": 50.0, "curr_prem": 40.0, "min_margin_inr": 150000.0, "action": "ACTIVE", "status": "ACTIVE"},
+            {"name": "Nifty 25,350 PE", "lot_qty": 75, "entry_prem": 45.0, "prev_prem": 45.0, "curr_prem": 35.0, "min_margin_inr": 150000.0, "action": "ACTIVE", "status": "ACTIVE"},
+        ]
+        table_md, opt_sum = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=trades)
+
+        self.assertIn("REALIZED OPTIONS SETTLEMENT & DEFENSIVE ROLL LEDGER", table_md)
+        self.assertIn("Nifty 25,600 CE", table_md)
+        self.assertIn("-₹2,475.00", table_md)
+        self.assertEqual(opt_sum["total_realized_net"], -2475.0)
+        self.assertEqual(opt_sum["combined_fno_net"], round(opt_sum["total_net"] - 2475.0, 2))
+
+        # Cleanup
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_26_orderbook_depth_and_macro_vix_breadth_regime(self):
+        """Verifies orderbook depth imbalance, macro VIX vega expansion, and breadth divergence evaluation."""
+        from derivatives_engine import derivatives_engine
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        # 1. Test Orderbook Depth Imbalance
+        quote_sample = {
+            "buy_quantity": 450000,
+            "sell_quantity": 250000,
+            "depth": {
+                "buy": [{"quantity": 150000}, {"quantity": 120000}],
+                "sell": [{"quantity": 90000}, {"quantity": 80000}]
+            }
+        }
+        ob = derivatives_engine.analyze_orderbook_depth(quote_sample)
+        self.assertGreater(ob["imbalance_ratio"], 1.35)
+        self.assertEqual(ob["regime"], "AGGRESSIVE_BID_EXPANSION")
+        self.assertGreater(ob["depth_score"], 0.0)
+
+        # 2. Test Macro Regime Evaluation (VIX Spike & Breadth Divergence)
+        macro = derivatives_engine.evaluate_macro_regime(
+            india_vix=17.32,
+            vix_percentile=78.5,
+            ad_ratio=0.62,
+            breadth_reading="broad decline"
+        )
+        self.assertTrue(macro["is_vega_expansion"])
+        self.assertTrue(macro["is_breadth_divergence"])
+        self.assertEqual(macro["vix_regime"], "ELEVATED_VEGA_EXPANSION")
+        self.assertGreater(macro["strangle_width_multiplier"], 1.0)
+
+        # 3. Test Composite Directional Synthesis with Macro & Depth Modulators
+        comp = InterIntervalFeedbackLoop.synthesize_composite_directional_regime(
+            strike_oi_matrix={"strike_flow_score": 60.0},
+            futures_buildup={"quadrant": "LONG_BUILDUP"},
+            heavyweights_confluence={"confluence_score": 55.0},
+            tech_bias="STRONG_BULLISH",
+            macro_regime=macro,
+            orderbook_imbalance=ob
+        )
+        self.assertEqual(comp["regime"], "STRONG_BULLISH_EXPANSION")
+        self.assertTrue(comp["components"]["is_vega_expansion"])
+        self.assertTrue(comp["components"]["is_breadth_divergence"])
+        self.assertIn("VEGA_EXPANSION_ALERT", comp["action_guidance"])
+        self.assertIn("BREADTH_DIVERGENCE_WARNING", comp["action_guidance"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

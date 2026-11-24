@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+r"""
+========================================================================================
+QUANTITATIVE DERIVATIVES & ROLLOVER SURFACE ENGINE (PHASE 2)
+========================================================================================
+Features:
+1. Futures Basis ($F - S$) & Annualized Cost of Carry ($CoC$).
+2. Expiry Rollover Pace ($Roll\% = (OI_{next} + OI_{far}) / OI_{total}$).
+3. Put-Call Ratio ($PCR_{OI}$ and $PCR_{VOL}$).
+4. Strike-Wise Max Pain Equilibrium Calculation.
+5. Implied Volatility (IV) Skew ($\Delta IV_{25\Delta} = IV_{PE} - IV_{CE}$).
+6. Net Gamma Exposure ($GEX$) tracking volatility dampening vs acceleration regimes.
+7. Renders markdown derivatives telemetry summaries.
+========================================================================================
+"""
+
+from typing import Dict, Any, List, Optional, Tuple
+
+
+class DerivativesEngine:
+    """
+    Mathematical modeling for index and equity derivatives, futures basis,
+    and open interest surface dynamics.
+    """
+
+    @staticmethod
+    def compute_basis(fut_price: float, spot_price: float) -> float:
+        """Computes basis in price points: Basis = Futures - Spot."""
+        return round(float(fut_price) - float(spot_price), 2)
+
+    @staticmethod
+    def compute_cost_of_carry(fut_price: float, spot_price: float, dte_days: float) -> float:
+        """
+        Computes annualized Cost of Carry %:
+        CoC = ((Futures - Spot) / Spot) * (365 / max(1.0, DTE)) * 100%
+        """
+        if spot_price <= 0:
+            return 0.0
+        safe_dte = max(1.0, float(dte_days))
+        diff = float(fut_price) - float(spot_price)
+        coc = (diff / float(spot_price)) * (365.0 / safe_dte) * 100.0
+        return round(coc, 2)
+
+    @staticmethod
+    def compute_rollover_pace(near_oi: float, next_oi: float, far_oi: float = 0.0) -> float:
+        """
+        Computes rollover pace percentage into next and far expiries:
+        Roll% = (next_oi + far_oi) / (near_oi + next_oi + far_oi) * 100%
+        """
+        total_oi = float(near_oi) + float(next_oi) + float(far_oi)
+        if total_oi <= 0:
+            return 0.0
+        roll_pct = ((float(next_oi) + float(far_oi)) / total_oi) * 100.0
+        return round(roll_pct, 2)
+
+    @staticmethod
+    def compute_pcr(pe_oi: float, ce_oi: float, pe_vol: float = 0.0, ce_vol: float = 0.0) -> Dict[str, float]:
+        """
+        Computes Open Interest and Volume Put-Call Ratios:
+        PCR_OI = PE_OI / CE_OI
+        PCR_VOL = PE_VOL / CE_VOL
+        """
+        safe_ce_oi = max(1.0, float(ce_oi))
+        safe_ce_vol = max(1.0, float(ce_vol))
+        pcr_oi = round(float(pe_oi) / safe_ce_oi, 2)
+        pcr_vol = round(float(pe_vol) / safe_ce_vol, 2) if pe_vol > 0 else pcr_oi
+        return {
+            "pcr_oi": pcr_oi,
+            "pcr_vol": pcr_vol
+        }
+
+    @staticmethod
+    def compute_max_pain(strikes_oi: List[Dict[str, Any]]) -> float:
+        """
+        Computes Max Pain strike where option writers face minimum cumulative payout:
+        Pain(K) = sum(max(0, K - Strike_i) * PE_OI_i) + sum(max(0, Strike_i - K) * CE_OI_i)
+        """
+        if not strikes_oi:
+            return 0.0
+
+        all_strikes = sorted(list({float(s["strike"]) for s in strikes_oi if "strike" in s}))
+        if not all_strikes:
+            return 0.0
+
+        min_pain = float("inf")
+        best_strike = all_strikes[0]
+
+        for k in all_strikes:
+            total_loss = 0.0
+            for row in strikes_oi:
+                st = float(row.get("strike", 0.0))
+                ce_oi = float(row.get("ce_oi", 0.0))
+                pe_oi = float(row.get("pe_oi", 0.0))
+
+                # If spot expires at k:
+                # Call writers lose max(0, k - st) * ce_oi
+                if k > st:
+                    total_loss += (k - st) * ce_oi
+                # Put writers lose max(0, st - k) * pe_oi
+                if st > k:
+                    total_loss += (st - k) * pe_oi
+
+            if total_loss < min_pain:
+                min_pain = total_loss
+                best_strike = k
+
+        return best_strike
+
+    @staticmethod
+    def compute_iv_skew(pe_iv_25d: float, ce_iv_25d: float) -> float:
+        """Computes 25-Delta IV Skew: Delta_IV = PE_IV - CE_IV."""
+        return round(float(pe_iv_25d) - float(ce_iv_25d), 2)
+
+    @staticmethod
+    def compute_net_gex(options_chain: List[Dict[str, Any]], spot_price: float) -> float:
+        """
+        Computes Net Gamma Exposure (in ₹ Crores per 1% move):
+        GEX_net = sum( (Gamma_CE * OI_CE - Gamma_PE * OI_PE) * S^2 * 0.01 ) / 1e7
+        Positive = Long Gamma / Mean-Reverting.
+        Negative = Short Gamma / Volatility Expansion Cascade.
+        """
+        if spot_price <= 0 or not options_chain:
+            return 0.0
+
+        spot_sq_factor = (float(spot_price) ** 2) * 0.01 / 1e7
+        net_gamma_val = 0.0
+
+        for leg in options_chain:
+            gamma = float(leg.get("gamma", 0.0001))
+            oi = float(leg.get("oi", 0.0))
+            is_ce = leg.get("option_type", "CE").upper() == "CE"
+            if is_ce:
+                net_gamma_val += gamma * oi * spot_sq_factor
+            else:
+                net_gamma_val -= gamma * oi * spot_sq_factor
+
+        return round(net_gamma_val, 2)
+
+    @staticmethod
+    def analyze_strike_oi_matrix(
+        chain: List[Dict[str, Any]],
+        spot_price: float,
+        step: float = 50.0,
+        num_strikes: int = 5
+    ) -> Dict[str, Any]:
+        """
+        TODO-U1: Analyzes strike-wise Open Interest and OI changes across ATM ± num_strikes.
+        Detects aggressive Call Unwinding (short squeeze) and Put Support building.
+        """
+        if spot_price <= 0 or not chain:
+            return {
+                "atm_strike": 0.0,
+                "strike_matrix": [],
+                "tot_ce_oi": 0.0,
+                "tot_pe_oi": 0.0,
+                "tot_ce_change_oi": 0.0,
+                "tot_pe_change_oi": 0.0,
+                "call_wall_strike": 0.0,
+                "put_wall_strike": 0.0,
+                "call_unwinding": False,
+                "put_support_building": False,
+                "score": 0.0,
+                "regime": "NEUTRAL_STRIP_EQUILIBRIUM"
+            }
+
+        atm = round(float(spot_price) / step) * step
+        min_k = atm - (num_strikes * step)
+        max_k = atm + (num_strikes * step)
+
+        strike_map = {}
+        for row in chain:
+            k = float(row.get("strike", 0.0))
+            if k <= 0 or not (min_k <= k <= max_k):
+                continue
+            if k not in strike_map:
+                strike_map[k] = {"strike": k, "ce_oi": 0.0, "pe_oi": 0.0, "ce_change_oi": 0.0, "pe_change_oi": 0.0}
+
+            opt_type = str(row.get("option_type", "")).upper()
+            oi_val = float(row.get("oi", 0.0))
+            chg_val = float(row.get("change_oi", 0.0))
+
+            if opt_type == "CE":
+                strike_map[k]["ce_oi"] += float(row.get("ce_oi", oi_val))
+                strike_map[k]["ce_change_oi"] += float(row.get("ce_change_oi", row.get("ce_chg", chg_val)))
+            elif opt_type == "PE":
+                strike_map[k]["pe_oi"] += float(row.get("pe_oi", oi_val))
+                strike_map[k]["pe_change_oi"] += float(row.get("pe_change_oi", row.get("pe_chg", chg_val)))
+            else:
+                strike_map[k]["ce_oi"] += float(row.get("ce_oi", 0.0))
+                strike_map[k]["pe_oi"] += float(row.get("pe_oi", 0.0))
+                strike_map[k]["ce_change_oi"] += float(row.get("ce_change_oi", row.get("ce_chg", 0.0)))
+                strike_map[k]["pe_change_oi"] += float(row.get("pe_change_oi", row.get("pe_chg", 0.0)))
+
+        window_strikes = []
+        tot_ce_oi = 0.0
+        tot_pe_oi = 0.0
+        tot_ce_change = 0.0
+        tot_pe_change = 0.0
+        max_ce_oi = -1.0
+        max_pe_oi = -1.0
+        call_wall = atm
+        put_wall = atm
+
+        for k in sorted(strike_map.keys()):
+            data = strike_map[k]
+            c_oi = data["ce_oi"]
+            p_oi = data["pe_oi"]
+            c_chg = data["ce_change_oi"]
+            p_chg = data["pe_change_oi"]
+
+            tot_ce_oi += c_oi
+            tot_pe_oi += p_oi
+            tot_ce_change += c_chg
+            tot_pe_change += p_chg
+
+            if c_oi > max_ce_oi:
+                max_ce_oi = c_oi
+                call_wall = k
+            if p_oi > max_pe_oi:
+                max_pe_oi = p_oi
+                put_wall = k
+
+            window_strikes.append({
+                "strike": k,
+                "ce_oi": c_oi,
+                "pe_oi": p_oi,
+                "ce_change_oi": c_chg,
+                "pe_change_oi": p_chg,
+                "net_change": p_chg - c_chg
+            })
+
+        # Detect Call Unwinding & Put Writing Support
+        call_unwinding = tot_ce_change < 0 and (tot_pe_change > tot_ce_change)
+        put_support_building = tot_pe_change > 0 and tot_pe_change >= tot_ce_change
+
+        net_oi_change = tot_pe_change - tot_ce_change
+        denom = max(1000.0, abs(tot_pe_change) + abs(tot_ce_change))
+        flow_score = max(-100.0, min(100.0, round((net_oi_change / denom) * 100.0, 1)))
+
+        if flow_score >= 25.0 or (call_unwinding and spot_price >= atm):
+            regime = "BULLISH_PUT_WRITING_CALL_UNWINDING"
+            flow_score = max(flow_score, 35.0)
+        elif flow_score <= -25.0:
+            regime = "BEARISH_CALL_WRITING_PUT_UNWINDING"
+        else:
+            regime = "NEUTRAL_STRIP_EQUILIBRIUM"
+
+        return {
+            "atm_strike": atm,
+            "strike_matrix": window_strikes,
+            "tot_ce_oi": tot_ce_oi,
+            "tot_pe_oi": tot_pe_oi,
+            "tot_ce_change_oi": tot_ce_change,
+            "tot_pe_change_oi": tot_pe_change,
+            "call_wall": call_wall,
+            "call_wall_strike": call_wall,
+            "put_wall": put_wall,
+            "put_wall_strike": put_wall,
+            "call_unwinding": call_unwinding,
+            "put_support_building": put_support_building,
+            "score": flow_score,
+            "strike_flow_score": flow_score,
+            "regime": regime
+        }
+
+    @staticmethod
+    def classify_futures_buildup(
+        curr_fut_price: float,
+        prev_fut_price: float,
+        curr_oi: float,
+        prev_oi: float,
+        basis: float = 0.0,
+        prev_basis: float = 0.0
+    ) -> Dict[str, Any]:
+        """
+        TODO-U2: Evaluates Futures 4-Quadrant Market Flow:
+        - Price UP + OI UP   => LONG_BUILDUP (Bullish trend continuation)
+        - Price UP + OI DOWN => SHORT_COVERING (Bull squeeze / short panic)
+        - Price DOWN + OI UP => SHORT_BUILDUP (Bearish aggressive shorting)
+        - Price DOWN + OI DOWN => LONG_UNWINDING (Bull liquidation / stop hits)
+        """
+        if prev_fut_price <= 0:
+            return {
+                "regime": "NEUTRAL_EQUILIBRIUM",
+                "quadrant": "NEUTRAL_EQUILIBRIUM",
+                "score": 0.0,
+                "delta_price": 0.0,
+                "delta_price_pct": 0.0,
+                "delta_oi": 0.0,
+                "delta_oi_pct": 0.0,
+                "delta_basis": 0.0,
+                "basis_momentum": 0.0
+            }
+
+        delta_price = round(curr_fut_price - prev_fut_price, 2)
+        delta_price_pct = round((delta_price / prev_fut_price) * 100.0, 2)
+
+        safe_prev_oi = max(1.0, float(prev_oi))
+        delta_oi = round(float(curr_oi) - float(prev_oi), 0)
+        delta_oi_pct = round((delta_oi / safe_prev_oi) * 100.0, 2)
+
+        delta_basis = round(basis - prev_basis, 2)
+
+        # 4-Quadrant mapping
+        if delta_price_pct >= 0.05 and delta_oi_pct >= 0.10:
+            regime = "LONG_BUILDUP"
+            score = min(100.0, round(30.0 + (delta_price_pct * 25.0) + (delta_oi_pct * 8.0) + (max(0.0, delta_basis) * 0.5), 1))
+        elif delta_price_pct >= 0.05 and delta_oi_pct <= -0.10:
+            regime = "SHORT_COVERING"
+            score = min(100.0, round(25.0 + (delta_price_pct * 20.0) + (abs(delta_oi_pct) * 8.0), 1))
+        elif delta_price_pct <= -0.05 and delta_oi_pct >= 0.10:
+            regime = "SHORT_BUILDUP"
+            score = max(-100.0, round(-30.0 - (abs(delta_price_pct) * 25.0) - (delta_oi_pct * 8.0), 1))
+        elif delta_price_pct <= -0.05 and delta_oi_pct <= -0.10:
+            regime = "LONG_UNWINDING"
+            score = max(-100.0, round(-25.0 - (abs(delta_price_pct) * 20.0) - (abs(delta_oi_pct) * 8.0), 1))
+        else:
+            regime = "CONSOLIDATION_NEUTRAL"
+            score = round(max(-20.0, min(20.0, delta_price_pct * 15.0)), 1)
+
+        return {
+            "regime": regime,
+            "quadrant": regime,
+            "score": score,
+            "delta_price": delta_price,
+            "delta_price_pct": delta_price_pct,
+            "delta_oi": delta_oi,
+            "delta_oi_pct": delta_oi_pct,
+            "delta_basis": delta_basis,
+            "basis_momentum": delta_basis
+        }
+
+    @staticmethod
+    def evaluate_heavyweights_confluence(heavyweights: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        TODO-U3: Evaluates weighted derivatives & price confluence across Top Heavyweights
+        controlling >45% of Nifty (HDFCBANK, RELIANCE, ICICIBANK, INFY, TCS, LT, AXISBANK, etc.).
+        """
+        if not heavyweights:
+            return {
+                "score": 0.0,
+                "regime": "HEAVYWEIGHT_NEUTRAL_CONFLUENCE",
+                "weighted_sum": 0.0,
+                "advancers": 0,
+                "decliners": 0,
+                "top_anchor": "None"
+            }
+
+        weights_map = {
+            "HDFCBANK": 13.5,
+            "RELIANCE": 10.2,
+            "ICICIBANK": 8.1,
+            "INFY": 5.6,
+            "TCS": 4.2,
+            "LT": 4.0,
+            "AXISBANK": 3.5,
+            "KOTAKBANK": 3.2,
+            "SBIN": 3.0,
+            "ITC": 2.8
+        }
+
+        weighted_score_sum = 0.0
+        tot_weight = 0.0
+        advancers = 0
+        decliners = 0
+        top_moving_ticker = "None"
+        max_abs_move = -1.0
+
+        for item in heavyweights:
+            ticker = str(item.get("ticker", item.get("symbol", item.get("name", "")))).upper().strip()
+            spot = float(item.get("current_spot", item.get("spot", 0.0)))
+            entry_or_prev = float(item.get("prev_spot", item.get("callout_price", item.get("entry_price", spot))))
+            if spot <= 0 or entry_or_prev <= 0:
+                continue
+
+            change_pct = ((spot - entry_or_prev) / entry_or_prev) * 100.0
+            w = weights_map.get(ticker, float(item.get("weight_pct", 2.0)))
+            tot_weight += w
+
+            # Contribution [-100 to +100 scaled by weight]
+            contrib = (change_pct / 1.0) * w * 1.5
+            weighted_score_sum += contrib
+
+            if change_pct > 0.05:
+                advancers += 1
+            elif change_pct < -0.05:
+                decliners += 1
+
+            if abs(change_pct) > max_abs_move:
+                max_abs_move = abs(change_pct)
+                top_moving_ticker = f"{ticker} ({change_pct:+.2f}%)"
+
+        norm_score = max(-100.0, min(100.0, round((weighted_score_sum / max(1.0, tot_weight)) * 15.0, 1)))
+
+        if norm_score >= 20.0:
+            regime = "HEAVYWEIGHT_BULLISH_EXPANSION"
+        elif norm_score <= -20.0:
+            regime = "HEAVYWEIGHT_BEARISH_DRAG"
+        else:
+            regime = "HEAVYWEIGHT_BALANCED_CONFLUENCE"
+
+        return {
+            "score": norm_score,
+            "confluence_score": norm_score,
+            "regime": regime,
+            "weighted_sum": round(weighted_score_sum, 2),
+            "advancers": advancers,
+            "decliners": decliners,
+            "top_anchor": top_moving_ticker
+        }
+
+    @staticmethod
+    def analyze_orderbook_depth(quote_data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Calculates Microstructure Orderbook Depth Imbalance & Pressure from live Kite quotes:
+        Imbalance Ratio = sum(buy_qty) / sum(sell_qty)
+        Buy pressure >= 1.35 indicates aggressive institutional demand / bid support.
+        Sell pressure <= 0.75 indicates heavy supply resistance / call wall pressing.
+        """
+        if not quote_data:
+            return {
+                "imbalance_ratio": 1.0,
+                "buy_pressure_pct": 50.0,
+                "regime": "BALANCED_DEPTH_LIQUIDITY",
+                "depth_score": 0.0,
+                "total_bids": 0,
+                "total_asks": 0
+            }
+
+        depth = quote_data.get("depth", {})
+        buys = depth.get("buy", [])
+        sells = depth.get("sell", [])
+
+        tot_buy_qty = sum(int(b.get("quantity", 0)) for b in buys) if buys else int(quote_data.get("buy_quantity", 0))
+        tot_sell_qty = sum(int(s.get("quantity", 0)) for s in sells) if sells else int(quote_data.get("sell_quantity", 0))
+
+        tot_volume = tot_buy_qty + tot_sell_qty
+        if tot_volume <= 0:
+            return {
+                "imbalance_ratio": 1.0,
+                "buy_pressure_pct": 50.0,
+                "regime": "BALANCED_DEPTH_LIQUIDITY",
+                "depth_score": 0.0,
+                "total_bids": 0,
+                "total_asks": 0
+            }
+
+        imbalance_ratio = round(tot_buy_qty / max(1.0, float(tot_sell_qty)), 2)
+        buy_pct = round((tot_buy_qty / tot_volume) * 100.0, 1)
+
+        if imbalance_ratio >= 1.35:
+            regime = "AGGRESSIVE_BID_EXPANSION"
+            depth_score = min(100.0, round((imbalance_ratio - 1.0) * 100.0, 1))
+        elif imbalance_ratio <= 0.75:
+            regime = "HEAVY_SUPPLY_WALL"
+            depth_score = max(-100.0, round((imbalance_ratio - 1.0) * 100.0, 1))
+        else:
+            regime = "BALANCED_DEPTH_LIQUIDITY"
+            depth_score = 0.0
+
+        return {
+            "imbalance_ratio": imbalance_ratio,
+            "buy_pressure_pct": buy_pct,
+            "regime": regime,
+            "depth_score": depth_score,
+            "total_bids": tot_buy_qty,
+            "total_asks": tot_sell_qty
+        }
+
+    @staticmethod
+    def evaluate_macro_regime(
+        india_vix: float,
+        vix_percentile: float = 50.0,
+        ad_ratio: float = 1.0,
+        breadth_reading: str = "mixed"
+    ) -> Dict[str, Any]:
+        """
+        Synthesizes Macro Volatility & Market Breadth (NSE Bhavcopy / Market Mood):
+        - Detects High Vega Expansion Risk when VIX spikes or sits in high percentiles (>70%).
+        - Detects Breadth Divergence when index surges but stock advance/decline ratio < 0.70.
+        """
+        is_vega_expansion = (vix_percentile >= 70.0 or india_vix >= 16.5)
+        is_breadth_divergence = (ad_ratio < 0.70 or "decline" in breadth_reading.lower())
+
+        # Strangle buffer multiplier: widen corridors in elevated volatility
+        if india_vix >= 18.0 or vix_percentile >= 80.0:
+            strangle_mult = 1.35
+            vix_regime = "EXTREME_VOLATILITY_EXPANSION"
+        elif is_vega_expansion:
+            strangle_mult = 1.20
+            vix_regime = "ELEVATED_VEGA_EXPANSION"
+        elif india_vix <= 12.5:
+            strangle_mult = 0.85
+            vix_regime = "LOW_VOLATILITY_COMPRESSION"
+        else:
+            strangle_mult = 1.00
+            vix_regime = "NORMAL_VOLATILITY_EQUILIBRIUM"
+
+        if ad_ratio >= 1.50:
+            breadth_state = "BROAD_BASED_ACCUMULATION"
+        elif is_breadth_divergence:
+            breadth_state = "HEAVYWEIGHT_DIVERGENCE_CONCENTRATION"
+        else:
+            breadth_state = "BALANCED_BREADTH"
+
+        return {
+            "india_vix": round(india_vix, 2),
+            "vix_percentile": round(vix_percentile, 1),
+            "vix_regime": vix_regime,
+            "is_vega_expansion": is_vega_expansion,
+            "strangle_width_multiplier": strangle_mult,
+            "ad_ratio": round(ad_ratio, 2),
+            "breadth_reading": breadth_reading,
+            "breadth_state": breadth_state,
+            "is_breadth_divergence": is_breadth_divergence
+        }
+
+    @classmethod
+    def evaluate_derivatives_health(
+        cls,
+        spot: float,
+        fut: float,
+        dte_days: float,
+        pcr_oi: float,
+        iv_skew: float,
+        net_gex: float
+    ) -> Dict[str, Any]:
+        """Synthesizes derivatives metrics into an institutional bias badge and score."""
+        basis = cls.compute_basis(fut, spot)
+        coc = cls.compute_cost_of_carry(fut, spot, dte_days)
+
+        # Score components [-100 to +100]
+        # Basis/CoC: +7.5% CoC is +50, -5.0% is -50
+        coc_score = max(-50.0, min(50.0, coc * 5.0))
+        # PCR: 1.0 is neutral, 1.4 is +30, 0.7 is -30
+        pcr_score = max(-30.0, min(30.0, (pcr_oi - 1.0) * 100.0))
+        # Skew: Low skew is bullish (+20), high put skew is bearish (-20)
+        skew_score = max(-20.0, min(20.0, -iv_skew * 10.0))
+
+        composite_deriv_score = round(coc_score + pcr_score + skew_score, 1)
+
+        if composite_deriv_score >= 35.0:
+            badge = "BULLISH_CARRY_EXPANSION"
+        elif composite_deriv_score <= -35.0:
+            badge = "BEARISH_DISCOUNT_UNWINDING"
+        else:
+            badge = "BALANCED_ARBITRAGE_EQUILIBRIUM"
+
+        gex_regime = "LONG_GAMMA_DAMPENING" if net_gex >= 0 else "SHORT_GAMMA_CASCADE_RISK"
+
+        return {
+            "basis": basis,
+            "coc_pct": coc,
+            "pcr_oi": pcr_oi,
+            "iv_skew": iv_skew,
+            "net_gex": net_gex,
+            "gex_regime": gex_regime,
+            "score": composite_deriv_score,
+            "bias_badge": badge
+        }
+
+    @staticmethod
+    def render_markdown_derivatives_summary(snapshot: Dict[str, Any]) -> str:
+        """Renders formatted markdown table for Derivatives & Rollover Surface."""
+        nifty_basis = snapshot.get("nifty_basis", 0.0)
+        nifty_coc = snapshot.get("nifty_coc", 0.0)
+        bn_basis = snapshot.get("banknifty_basis", 0.0)
+        bn_coc = snapshot.get("banknifty_coc", 0.0)
+        pcr = snapshot.get("pcr_oi", 1.0)
+        gex = snapshot.get("net_gex", 0.0)
+        skew = snapshot.get("iv_skew_25d", 0.0)
+        roll = snapshot.get("roll_pace_pct", 0.0)
+        pain = snapshot.get("max_pain_strike", 0.0)
+
+        n_basis_str = f"+{nifty_basis:.2f} pts" if nifty_basis >= 0 else f"{nifty_basis:.2f} pts"
+        n_coc_str = f"+{nifty_coc:.2f}%" if nifty_coc >= 0 else f"{nifty_coc:.2f}%"
+        bn_basis_str = f"+{bn_basis:.2f} pts" if bn_basis >= 0 else f"{bn_basis:.2f} pts"
+        bn_coc_str = f"+{bn_coc:.2f}%" if bn_coc >= 0 else f"{bn_coc:.2f}%"
+
+        md = [
+            "| Underlying / Metric | Live Spot (₹) | Futures (₹) | Basis (Pts) | Cost of Carry (CoC %) | PCR (OI) | Net GEX (₹ Cr) | Max Pain Strike |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            f"| **NIFTY 50** | ₹{snapshot.get('nifty_spot', 0.0):,.2f} | ₹{snapshot.get('nifty_fut', 0.0):,.2f} | **{n_basis_str}** | **{n_coc_str}** | {pcr:.2f} | {gex:+.2f} | {pain:,.0f} |",
+            f"| **BANK NIFTY** | ₹{snapshot.get('banknifty_spot', 0.0):,.2f} | ₹{snapshot.get('banknifty_fut', 0.0):,.2f} | **{bn_basis_str}** | **{bn_coc_str}** | — | — | — |",
+            "",
+            f"**Derivatives Regime Intelligence**: 25Δ IV Skew: `{skew:+.2f}%` | 2–3 Month Expiry Rollover Pace: `{roll:.1f}%`"
+        ]
+        return "\n".join(md)
+
+
+# Singleton instance
+derivatives_engine = DerivativesEngine()

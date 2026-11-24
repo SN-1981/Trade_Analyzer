@@ -1,0 +1,48 @@
+# SuTrAna - Sunil's Trade Analyzer — Git Ignore
+
+# Secrets & credentials
+.env
+.env.*
+*.env
+secrets.json
+
+# Database (contains live portfolio state — never commit)
+portfolio.db
+portfolio.db-wal
+portfolio.db-shm
+
+# MCP live feed (ephemeral, regenerated each session)
+mcp_live_feed.json
+
+# Log directories
+logs/
+*.log
+
+# Generated reports (can be regenerated; large and date-stamped)
+reports/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Temp files
+*.tmp
+*.bak
+scratch/
