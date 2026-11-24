@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Universal Nifty & Bank Nifty Automation — Live Trading Cockpit</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #111827;
+      --card-border: #1f2937;
+      --text: #f9fafb;
+      --text-muted: #9ca3af;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --font-main: 'Inter', -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-main);
+      padding: 24px;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    h1 { font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-weight: 600;
+      background: #1e3a8a;
+      color: #93c5fd;
+    }
+    .badge-green { background: #064e3b; color: #6ee7b7; }
+    .badge-amber { background: #78350f; color: #fde68a; }
+
+    /* Timeline Scrubber */
+    .timeline-container {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 24px;
+    }
+    .timeline-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+    .scrubber-slider {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .timeline-ticks {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    /* Grid Layout */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 18px;
+    }
+    .card-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 1.6rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .metric-sub {
+      font-size: 0.85rem;
+      color: var(--green);
+      font-family: var(--font-mono);
+      margin-top: 4px;
+    }
+
+    /* Push Alert Preview */
+    .push-box {
+      background: #1e1e2d;
+      border-left: 4px solid var(--accent);
+      padding: 12px 16px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      word-break: break-all;
+    }
+
+    /* Tables */
+    .section-title {
+      font-size: 1.1rem;
+      font-weight: 700;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .table-wrapper {
+      overflow-x: auto;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      margin-bottom: 24px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.85rem;
+    }
+    th {
+      background: #182234;
+      padding: 10px 14px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--card-border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 10px 14px;
+      border-bottom: 1px solid #1a2234;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+    }
+    tr:hover { background: #1a2336; }
+    .pos { color: var(--green); font-weight: 600; }
+    .neg { color: var(--red); font-weight: 600; }
+    .neutral { color: var(--text-muted); }
+    .total-row {
+      background: #162032;
+      font-weight: 700;
+      border-top: 2px solid var(--card-border);
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--card-border);
+      padding-bottom: 8px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      padding: 8px 16px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 4px;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div>
+      <h1>⚡ SuTrAna: Sunil's Trade Analyzer</h1>
+      <div style="font-size:0.85rem; color:var(--text-muted); margin-top:4px;">
+        Institutional Cockpit & Operational Telemetry | Real-Time Settlement Engine
+      </div>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <a href="/portfolio_db_viewer.html" class="badge" style="text-decoration:none; background:#1e293b; border:1px solid #3b82f6; color:#93c5fd; padding:6px 12px; font-weight:600;">📁 SQLite DB Explorer</a>
+      <span class="badge" id="sourceBadge" style="background:#1e293b; color:#93c5fd;">CONNECTING...</span>
+      <span class="badge" id="lastSyncBadge" style="background:#1e293b; color:#94a3b8;">SYNC: —</span>
+      <span class="badge">STCG (20.8%) & F&O (31.2%) ACTIVE</span>
+    </div>
+  </header>
+
+  <!-- Module 1: Decoupled Push Alert -->
+  <div class="push-box">
+    <div>
+      <span style="color:var(--text-muted); font-size:0.75rem; display:block; margin-bottom:2px;">MODULE 1: DECOUPLED PUSH NOTIFICATION</span>
+      <span id="pushAlertText">[02:30 PM] Nifty ₹25,385.10 | Options Net +₹1,826 | Swings Net +₹24,025 | Strangle Decay Solid | Tap for ledger.</span>
+    </div>
+    <span class="badge" id="pushBytesBadge">118 / 200 Bytes</span>
+  </div>
+
+  <!-- 25-Interval Scrubber -->
+  <div class="timeline-container">
+    <div class="timeline-header">
+      <span><strong>15-Minute Operational Interval Scrubber</strong> (Cycle <span id="currentIntervalNum" class="pos">#22</span> of 25)</span>
+      <span style="font-family:var(--font-mono);" id="currentIntervalTime">02:30 PM IST</span>
+    </div>
+    <input type="range" id="intervalScrubber" class="scrubber-slider" min="1" max="25" value="22" oninput="updateDashboard(this.value)">
+    <div class="timeline-ticks">
+      <span>09:15</span>
+      <span>10:30</span>
+      <span>12:00</span>
+      <span>01:30</span>
+      <span>02:15 (Tactical)</span>
+      <span>03:15 (Roll)</span>
+      <span>03:30</span>
+    </div>
+  </div>
+
+  <!-- Module 2: Microstructure KPIs -->
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-title">Nifty 50 Cash Spot <span>NSE Benchmark</span></div>
+      <div class="metric-val" id="niftySpot">₹25,385.10</div>
+      <div class="metric-sub" id="niftyChange">+340.45 pts (+1.36%) vs Prior Close</div>
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
+        Day Range: <span style="color:#fff;" id="niftyRange">₹25,263.80 - ₹25,424.35</span> | VWAP Dist: <span class="pos">+19.20 pts</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Bank Nifty Spot <span>Banking Sector</span></div>
+      <div class="metric-val" id="bankNiftySpot">₹61,325.40</div>
+      <div class="metric-sub" id="bankNiftyChange">+1,584.15 pts (+2.65%) vs Prior Close</div>
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
+        Day Range: <span style="color:#fff;" id="bankNiftyRange">₹60,376.10 - ₹61,394.30</span> | Resistance: <span style="color:var(--amber);">61,500</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Options Strangle Book <span>F&O Tax: 31.2%</span></div>
+      <div class="metric-val pos" id="optionsNetProfit">+₹1,825.78</div>
+      <div class="metric-sub" id="optionsDecay">Cumulative Decay: -46.9% (Target: 4-5%/int)</div>
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
+        Margin Deployed: <span style="color:#fff;">₹2,50,000 (1 Lot each)</span> | 50% BE Lock: <span class="pos">₹40.25</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Basket B Equity Swings <span>STCG Tax: 20.8%</span></div>
+      <div class="metric-val pos" id="swingsNetProfit">+₹41,460.41</div>
+      <div class="metric-sub" id="swingsRoi">Portfolio Net ROI: +8.32% on ₹5,00,000</div>
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
+        Trent Status: <span class="badge badge-green">75% BOOKED (+₹10,597 Net)</span> | Runner Active
+      </div>
+    </div>
+  </div>
+
+  <!-- Navigation Tabs -->
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('optionsTab', this)">📊 Module 3: Today's Options Table</button>
+    <button class="tab-btn" onclick="switchTab('swingsTab', this)">📈 Module 5: Basket B Swings & STCG</button>
+    <button class="tab-btn" onclick="switchTab('heavyTab', this)">🏛️ Module 4: Basket A Heavyweights</button>
+    <button class="tab-btn" onclick="switchTab('probationTab', this)">🛡️ Module 6: Probation & Macro Guardrails</button>
+  </div>
+
+  <!-- Tab 1: Module 3 Options Table -->
+  <div id="optionsTab">
+    <div class="section-title">Module 3: Options Strangle Telemetry & F&O Business Tax Ledger (1-Lot Standard)</div>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Contract / Pair</th>
+            <th>Min Margin Required</th>
+            <th>Lot Qty</th>
+            <th>Entry Prem</th>
+            <th>Prev Prem</th>
+            <th>Current Prem</th>
+            <th>Interval Decay</th>
+            <th>Total Decay %</th>
+            <th>Gross Profit (₹)</th>
+            <th>F&O Tax (31.2%)</th>
+            <th>Post-Tax Net Profit</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="optionsTableBody">
+          <!-- Populated by JS -->
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 2: Module 5 Swings Table -->
+  <div id="swingsTab" style="display:none;">
+    <div class="section-title">Module 5: Basket B Swing Candidates — Capital Tranches & Indian STCG (Sec 111A at 20.80%)</div>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Ticker</th>
+            <th>Callout Date</th>
+            <th>Days Active</th>
+            <th>Capital Deployed (₹)</th>
+            <th>Shares Qty</th>
+            <th>Entry Price (₹)</th>
+            <th>Current Spot (₹)</th>
+            <th>Target (+18%)</th>
+            <th>Target Progress</th>
+            <th>Gross P&L (₹)</th>
+            <th>STCG Tax (20.8%)</th>
+            <th>Post-Tax Net Profit</th>
+            <th>Net ROI %</th>
+            <th>Action & Lifecycle</th>
+          </tr>
+        </thead>
+        <tbody id="swingsTableBody">
+          <!-- Populated by JS -->
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 3: Module 4 Heavyweights -->
+  <div id="heavyTab" style="display:none;">
+    <div class="section-title">Module 4: Basket A Heavyweights Multi-Day Asynchronous Lifecycle</div>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Heavyweight</th>
+            <th>Weight (%)</th>
+            <th>Callout Date</th>
+            <th>Days Active</th>
+            <th>Callout Price (₹)</th>
+            <th>Current Spot (₹)</th>
+            <th>Return Since Callout</th>
+            <th>Safe Floor (₹)</th>
+            <th>Cushion Delta</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="heavyTableBody">
+          <!-- Populated by JS -->
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 4: Module 6 Probation -->
+  <div id="probationTab" style="display:none;">
+    <div class="section-title">Module 6: Two-Stage Pre-Removal Probation & Macro 3σ Guardrails</div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">Pre-Removal Warning Watchlist</div>
+        <p style="color:var(--green); font-weight:600; margin-bottom:8px;">✅ Status: CLEAR (Zero Structural Safe Floor Breaches)</p>
+        <p style="font-size:0.85rem; color:var(--text-muted);">
+          Under two-stage graceful rules, counters breaching structural floors remain on <code>PRE_REMOVAL_WARNING</code> probation for 1 reporting cycle with liquid exit scheduled between 02:15 - 03:00 PM.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card-title">Real-Time Macro 3σ Deviation Monitor</div>
+        <div style="font-size:0.85rem;">
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+            <span>Brent Crude Oil:</span>
+            <span class="pos">$89.20 / bbl (Down from $96+ | Easing Geopolitical)</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+            <span>US 10-Yr Treasury Yield:</span>
+            <span style="font-family:var(--font-mono);">4.22% (Normal 3σ Band)</span>
+          </div>
+          <div style="display:flex; justify-content:space-between;">
+            <span>US Dollar Index (DXY):</span>
+            <span style="font-family:var(--font-mono);">104.04 (Stable)</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Tab switching
+    function switchTab(tabId, btn) {
+      ['optionsTab', 'swingsTab', 'heavyTab', 'probationTab'].forEach(id => {
+        document.getElementById(id).style.display = (id === tabId) ? 'block' : 'none';
+      });
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+
+    // Interval Data Dictionary
+    const intervalsData = {
+      1: { time: "09:15 AM", nifty: 25118.40, bn: 59780.00, optNet: 0, decay: 0.0 },
+      5: { time: "10:15 AM", nifty: 25134.20, bn: 59932.80, optNet: 686.62, decay: 17.0 },
+      15: { time: "12:45 PM", nifty: 25377.60, bn: 61346.75, optNet: 1109.06, decay: 28.5 },
+      21: { time: "02:15 PM", nifty: 25382.40, bn: 61310.20, optNet: 1730.32, decay: 44.5 },
+      22: { time: "02:30 PM", nifty: 25385.10, bn: 61325.40, optNet: 1825.78, decay: 46.9 },
+      25: { time: "03:30 PM", nifty: 25380.00, bn: 61315.00, optNet: 2150.00, decay: 52.0 }
+    };
+
+    const optionsData = [
+      { name: "Nifty 25,550 CE", margin: 60000, lot: 25, entry: 42.00, prev: 23.50, curr: 22.50, action: "HOLD (SL ₹38.00)" },
+      { name: "Nifty 25,150 PE", margin: 60000, lot: 25, entry: 38.50, prev: 21.20, curr: 20.25, action: "HOLD (SL ₹35.00)" },
+      { name: "Bank Nifty 61,800 CE", margin: 65000, lot: 15, entry: 125.00, prev: 69.80, curr: 66.70, action: "HOLD (SL ₹110.00)" },
+      { name: "Bank Nifty 60,800 PE", margin: 65000, lot: 15, entry: 118.00, prev: 65.20, curr: 62.30, action: "HOLD (SL ₹105.00)" }
+    ];
+
+    const swingsData = [
+      { ticker: "TRENT (Realized)", date: "2026-10-24", days: 19, cap: 73800, shares: 12, entry: 6150.00, spot: 7265.00, target: 7257.00, action: "PROFIT_SECURED" },
+      { ticker: "TRENT (Runner)", date: "2026-10-24", days: 19, cap: 24600, shares: 4, entry: 6150.00, spot: 7270.00, target: 7257.00, action: "RUNNER (Trail SL: ₹7,150)" },
+      { ticker: "DIXON", date: "2026-10-28", days: 15, cap: 93940, shares: 7, entry: 13420.00, spot: 12992.00, target: 15835.00, action: "HOLD (Lock SL at Entry)" },
+      { ticker: "HAL", date: "2026-11-04", days: 8, cap: 96830, shares: 23, entry: 4210.00, spot: 4610.00, target: 4967.00, action: "ACTIVE_ACCUMULATION" },
+      { ticker: "BEL", date: "2026-11-09", days: 3, cap: 99954, shares: 249, entry: 401.30, spot: 403.75, target: 473.50, action: "ACTIVE_ACCUMULATION" }
+    ];
+
+    const heavyData = [
+      { ticker: "HDFCBANK", weight: 11.60, date: "2026-11-04", days: 7, entry: 1712.00, spot: 1785.20, floor: 1710.00, status: "INTACT" },
+      { ticker: "RELIANCE", weight: 9.20, date: "2026-11-02", days: 9, entry: 1254.00, spot: 1311.80, floor: 1255.00, status: "INTACT" },
+      { ticker: "ICICIBANK", weight: 7.90, date: "2026-11-04", days: 7, entry: 1248.00, spot: 1300.50, floor: 1240.00, status: "INTACT" },
+      { ticker: "SBIN", weight: 2.80, date: "2026-11-06", days: 5, entry: 818.00, spot: 1075.10, floor: 810.00, status: "INTACT" },
+      { ticker: "LT", weight: 3.60, date: "2026-11-04", days: 7, entry: 3540.00, spot: 3672.00, floor: 3480.00, status: "INTACT" }
+    ];
+
+    function renderOptionsTable() {
+      const tbody = document.getElementById('optionsTableBody');
+      tbody.innerHTML = '';
+      let totMargin = 0, totGross = 0, totTax = 0, totNet = 0;
+
+      optionsData.forEach(o => {
+        const intDecay = (((o.prev - o.curr) / o.prev) * 100).toFixed(2);
+        const totDecay = (((o.entry - o.curr) / o.entry) * 100).toFixed(2);
+        const gross = (o.entry - o.curr) * o.lot;
+        const tax = Math.max(0, gross * 0.312);
+        const net = gross - tax;
+
+        totMargin += o.margin; totGross += gross; totTax += tax; totNet += net;
+
+        const row = `<tr>
+          <td><strong>${o.name}</strong></td>
+          <td>₹${o.margin.toLocaleString()}</td>
+          <td>${o.lot}</td>
+          <td>₹${o.entry.toFixed(2)}</td>
+          <td>₹${o.prev.toFixed(2)}</td>
+          <td><strong>₹${o.curr.toFixed(2)}</strong></td>
+          <td class="pos">-${intDecay}%</td>
+          <td class="pos">-${totDecay}%</td>
+          <td class="pos">+₹${gross.toFixed(2)}</td>
+          <td class="neg">-₹${tax.toFixed(2)}</td>
+          <td class="pos"><strong>+₹${net.toFixed(2)}</strong></td>
+          <td><code>${o.action}</code></td>
+        </tr>`;
+        tbody.innerHTML += row;
+      });
+
+      tbody.innerHTML += `<tr class="total-row">
+        <td>COMBINED STRANGLE BOOK</td>
+        <td>₹${totMargin.toLocaleString()}</td>
+        <td>—</td><td>—</td><td>—</td><td>—</td><td>-4.41%</td><td>-46.90%</td>
+        <td class="pos">+₹${totGross.toFixed(2)}</td>
+        <td class="neg">-₹${totTax.toFixed(2)}</td>
+        <td class="pos">+₹${totNet.toFixed(2)}</td>
+        <td><code>ACTIVE_HARVEST (Net: +0.73%)</code></td>
+      </tr>`;
+    }
+
+    function renderSwingsTable() {
+      const tbody = document.getElementById('swingsTableBody');
+      tbody.innerHTML = '';
+      let totCap = 0, totGross = 0, totTax = 0, totNet = 0;
+
+      swingsData.forEach(s => {
+        const deployed = Math.round(s.shares * s.entry);
+        const currVal = Math.round(s.shares * s.spot);
+        const gross = currVal - deployed;
+        const gainPct = ((gross / deployed) * 100).toFixed(2);
+        const progress = Math.min(100, ((gainPct / 18.0) * 100)).toFixed(1);
+        const tax = Math.max(0, gross * 0.208);
+        const net = gross - tax;
+        const netRoi = ((net / deployed) * 100).toFixed(2);
+
+        totCap += deployed; totGross += gross; totTax += tax; totNet += net;
+
+        tbody.innerHTML += `<tr>
+          <td><strong>${s.ticker}</strong></td>
+          <td>${s.date}</td>
+          <td>${s.days}</td>
+          <td>₹${deployed.toLocaleString()}</td>
+          <td>${s.shares}</td>
+          <td>₹${s.entry.toFixed(2)}</td>
+          <td><strong>₹${s.spot.toFixed(2)}</strong></td>
+          <td>₹${s.target.toFixed(2)}</td>
+          <td class="pos">${progress}% Met</td>
+          <td class="pos">+₹${gross.toLocaleString()}</td>
+          <td class="neg">-₹${tax.toFixed(2)}</td>
+          <td class="pos"><strong>+₹${net.toFixed(2)}</strong></td>
+          <td class="pos">+${netRoi}%</td>
+          <td><code>${s.action}</code></td>
+        </tr>`;
+      });
+
+      const overallRoi = ((totNet / totCap) * 100).toFixed(2);
+      tbody.innerHTML += `<tr class="total-row">
+        <td>TOTAL BASKET B LEDGER</td>
+        <td>—</td><td>—</td>
+        <td>₹${totCap.toLocaleString()}</td>
+        <td>—</td><td>—</td><td>—</td><td>—</td>
+        <td class="pos">+₹${totGross.toLocaleString()}</td>
+        <td class="neg">-₹${totTax.toFixed(2)}</td>
+        <td class="pos">+₹${totNet.toFixed(2)}</td>
+        <td class="pos">+${overallRoi}%</td>
+        <td><code>Net Take-Home Cash</code></td>
+      </tr>`;
+    }
+
+    function renderHeavyTable() {
+      const tbody = document.getElementById('heavyTableBody');
+      tbody.innerHTML = '';
+      heavyData.forEach(h => {
+        const ret = (((h.spot - h.entry) / h.entry) * 100).toFixed(2);
+        const cushion = (((h.spot - h.floor) * (h.weight / 100)) * 0.1).toFixed(2);
+        tbody.innerHTML += `<tr>
+          <td><strong>${h.ticker}</strong></td>
+          <td>${h.weight.toFixed(2)}%</td>
+          <td>${h.date}</td>
+          <td>${h.days}</td>
+          <td>₹${h.entry.toFixed(2)}</td>
+          <td><strong>₹${h.spot.toFixed(2)}</strong></td>
+          <td class="pos">+${ret}%</td>
+          <td>₹${h.floor.toFixed(2)}</td>
+          <td class="pos">+${cushion} pts</td>
+          <td><code>${h.status}</code></td>
+        </tr>`;
+      });
+    }
+
+    function updateDashboard(intervalVal) {
+      document.getElementById('currentIntervalNum').innerText = '#' + intervalVal;
+      let data = intervalsData[intervalVal] || intervalsData[22];
+      document.getElementById('currentIntervalTime').innerText = data.time + ' IST';
+      document.getElementById('niftySpot').innerText = '₹' + data.nifty.toLocaleString(undefined, {minimumFractionDigits: 2});
+      document.getElementById('bankNiftySpot').innerText = '₹' + data.bn.toLocaleString(undefined, {minimumFractionDigits: 2});
+      document.getElementById('optionsNetProfit').innerText = '+₹' + data.optNet.toLocaleString(undefined, {minimumFractionDigits: 2});
+      document.getElementById('optionsDecay').innerText = `Cumulative Decay: -${data.decay}% (Target: 4-5%/int)`;
+
+      // Update Push Alert preview
+      const pushText = `[${data.time}] Nifty ₹${data.nifty.toFixed(2)} | Options Net +₹${data.optNet.toFixed(0)} | Swings Net +₹41,460 | Strangle Decay Solid | Tap for ledger.`;
+      document.getElementById('pushAlertText').innerText = pushText;
+      const bytes = new TextEncoder().encode(pushText).length;
+      document.getElementById('pushBytesBadge').innerText = `${bytes} / 200 Bytes`;
+    }
+
+    // Initial render
+    renderOptionsTable();
+    renderSwingsTable();
+    renderHeavyTable();
+    updateDashboard(22);
+
+    // Phase C3: Dynamic Polling of Live Interval & Portfolio State
+    async function pollLiveTelemetry() {
+      try {
+        const resp = await fetch('/current_interval.json?t=' + Date.now());
+        if (!resp.ok) return;
+        const data = await resp.json();
+        
+        // Update Source Badge & Staleness Indicator
+        const sourceBadge = document.getElementById('sourceBadge');
+        if (sourceBadge) {
+          if (data.data_is_stale) {
+            sourceBadge.className = 'badge badge-amber';
+            sourceBadge.style.background = '#78350f';
+            sourceBadge.style.color = '#fde68a';
+            sourceBadge.innerText = 'STALE: ' + (data.data_source || 'PRIOR CLOSE');
+          } else {
+            sourceBadge.className = 'badge badge-green';
+            sourceBadge.style.background = '#064e3b';
+            sourceBadge.style.color = '#6ee7b7';
+            sourceBadge.innerText = 'LIVE: ' + (data.data_source || 'REAL-TIME');
+          }
+        }
+
+        const lastSyncBadge = document.getElementById('lastSyncBadge');
+        if (lastSyncBadge && data.timestamp) {
+          lastSyncBadge.innerText = 'SYNC: ' + data.timestamp;
+        }
+
+        // Update KPIs
+        if (data.nifty_spot) {
+          document.getElementById('niftySpot').innerText = '₹' + Number(data.nifty_spot).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+          if (data.nifty_change || data.nifty_open_change) {
+            const chgParts = [];
+            if (data.nifty_open_change) chgParts.push(data.nifty_open_change);
+            if (data.nifty_change) chgParts.push(data.nifty_change);
+            document.getElementById('niftyChange').innerText = chgParts.join(' | ');
+          }
+        }
+        if (data.banknifty_spot) {
+          document.getElementById('bankNiftySpot').innerText = '₹' + Number(data.banknifty_spot).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+          if (data.banknifty_change || data.banknifty_open_change) {
+            const bnChgParts = [];
+            if (data.banknifty_open_change) bnChgParts.push(data.banknifty_open_change);
+            if (data.banknifty_change) bnChgParts.push(data.banknifty_change);
+            document.getElementById('bankNiftyChange').innerText = bnChgParts.join(' | ');
+          }
+        }
+        if (data.options_net !== undefined) {
+          const optNet = Number(data.options_net);
+          const prefix = optNet >= 0 ? '+₹' : '-₹';
+          document.getElementById('optionsNetProfit').innerText = prefix + Math.abs(optNet).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+          const optSub = data.options_detail ? `ROI: ${data.options_roi || '0.00%'} | ${data.options_detail}` : (data.options_roi ? `ROI: ${data.options_roi} | Tax Provision: 31.2%` : '');
+          if (optSub) {
+            document.getElementById('optionsDecay').innerText = optSub;
+          }
+        }
+        if (data.swings_net !== undefined) {
+          const swNet = Number(data.swings_net);
+          const prefix = swNet >= 0 ? '+₹' : '-₹';
+          document.getElementById('swingsNetProfit').innerText = prefix + Math.abs(swNet).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+          const swSub = data.swings_detail ? `ROI: ${data.swings_roi || '0%'} | ${data.swings_detail}` : (data.swings_roi ? `Portfolio Net ROI: ${data.swings_roi} | STCG: 20.8%` : '');
+          if (swSub) {
+            document.getElementById('swingsRoi').innerText = swSub;
+          }
+        }
+        if (data.push_alert) {
+          document.getElementById('pushAlertText').innerText = data.push_alert;
+          const bytes = new TextEncoder().encode(data.push_alert).length;
+          document.getElementById('pushBytesBadge').innerText = `${bytes} / 200 Bytes`;
+        }
+
+        // Phase C3/D: Dynamically re-render tables from structured JSON payload
+        if (Array.isArray(data.heavyweights) && data.heavyweights.length > 0) {
+          heavyData.length = 0;
+          data.heavyweights.forEach(h => {
+            heavyData.push({
+              ticker: h.ticker,
+              weight: Number(h.weight_pct || 0),
+              date: h.callout_date || '—',
+              days: h.days_active || 0,
+              entry: Number(h.entry_price || h.callout_price || 0),
+              spot: Number(h.current_spot || 0),
+              floor: Number(h.safe_floor || 0),
+              status: h.status || 'INTACT'
+            });
+          });
+          renderHeavyTable();
+        }
+
+        if (Array.isArray(data.swing_assets) && data.swing_assets.length > 0) {
+          swingsData.length = 0;
+          data.swing_assets.forEach(s => {
+            const entry = Number(s.entry_price || 0);
+            const cap = Number(s.capital_inr || 100000);
+            const shares = entry > 0 ? Math.floor(cap / entry) : 0;
+            swingsData.push({
+              ticker: s.ticker,
+              date: s.callout_date || '—',
+              days: s.days_active || 0,
+              cap: cap,
+              shares: shares,
+              entry: entry,
+              spot: Number(s.current_spot || 0),
+              target: Number(s.target_price || (entry * 1.18)),
+              action: s.action || s.status || 'HOLD'
+            });
+          });
+          renderSwingsTable();
+        }
+
+        if (Array.isArray(data.options_legs) && data.options_legs.length > 0) {
+          optionsData.length = 0;
+          data.options_legs.forEach(o => {
+            optionsData.push({
+              name: o.name,
+              margin: Number(o.min_margin_inr || 60000),
+              lot: Number(o.lot_qty || 75),
+              entry: Number(o.entry_prem || 0),
+              prev: Number(o.prev_prem || o.entry_prem || 0),
+              curr: Number(o.curr_prem || 0),
+              action: o.action || o.status || 'ACTIVE'
+            });
+          });
+          renderOptionsTable();
+        }
+      } catch (e) {
+        console.warn('[TELEMETRY POLL] Could not reach current_interval.json:', e);
+      }
+    }
+
+    // Run immediately and poll every 60 seconds
+    pollLiveTelemetry();
+    setInterval(pollLiveTelemetry, 60000);
+  </script>
+
+  <footer style="margin-top:36px; padding:20px 0; border-top:1px solid var(--card-border); text-align:center; font-size:0.8rem; color:var(--text-muted); font-family:var(--font-mono); line-height:1.7;">
+    Deterministic Execution by FullSpectrumTradingEngine &bull; Real-Time Telemetry<br>
+    <span style="color:#ffffff; font-weight:600;">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
+  </footer>
+</body>
+</html>

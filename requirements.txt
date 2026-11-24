@@ -1,0 +1,26 @@
+# SuTrAna - Sunil's Trade Analyzer (Version 19)
+# Python package dependencies — pinned for production reproducibility
+# Install: pip install -r requirements.txt
+
+# --- Core Runtime & Environment ---
+python-dotenv>=1.0.0
+requests>=2.31.0
+
+# --- Market Data & Broker Connectors ---
+# Zerodha Kite Connect SDK (strictly wrapped in ReadOnlyKiteConnectProxy)
+kiteconnect>=5.0.1
+
+# MCP Integration (Antigravity Model Context Protocol & Remote Bridge)
+# External prerequisite: Node.js 18+ (npx mcp-remote for Kite & NSE remote MCP servers)
+fastmcp>=0.1.0
+
+# --- Quantitative & Data Processing ---
+pandas>=2.1.0
+numpy>=1.26.0
+
+# --- AI & Qualitative Synthesis ---
+# Direct Google Gemini SDK (standard library urllib fallback also built-in)
+google-genai>=0.1.0
+
+# Note: sqlite3, smtplib, urllib, http.cookiejar, threading, and json
+# are part of the Python 3.10+ standard library — no extra packages required.

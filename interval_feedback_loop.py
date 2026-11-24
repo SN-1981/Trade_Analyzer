@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""
+========================================================================================
+INTER-INTERVAL ADAPTIVE FEEDBACK & LEARNING LOOP (PHASE F / CONTINUOUS ADAPTATION)
+========================================================================================
+Connects each discrete 15-minute operational interval into an adaptive, learning sequence.
+1. Ingests prior interval baseline (t-1) from current_interval.json or desk_journal.
+2. Computes inter-interval delta:
+   - Spot price momentum (Nifty & Bank Nifty points and % drift).
+   - Theta decay velocity: audits whether decay hits the 4.0% - 5.0% target band.
+   - P&L drift across Options Book and Equity Swings.
+   - Floor probation changes & risk state shifts.
+3. Formulates retrospective feedback summary passed into:
+   - Canonical 6-Section markdown and HTML reports.
+   - Google Gemini & OpenRouter LLM prompt for calibrated multi-interval analysis.
+4. Appends to daily feedback journal (logs/YYYY/MM/DDMMYYYY/feedback_journal_DDMMYYYY.json).
+========================================================================================
+"""
+
+import os
+import json
+import time
+from datetime import datetime
+from typing import Dict, Any, Optional, Tuple
+
+
+class InterIntervalFeedbackLoop:
+    """
+    Manages state persistence, delta calculation, and adaptive learning feedback
+    between sequential interval audits.
+    """
+
+    @staticmethod
+    def get_prior_interval_state(root_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Reads current_interval.json representing the most recent completed interval (t-1)."""
+        base = root_dir or os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(base, "current_interval.json")
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and "nifty_spot" in data:
+                    return data
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def synthesize_composite_directional_regime(
+        strike_oi_matrix: Optional[Dict[str, Any]] = None,
+        futures_buildup: Optional[Dict[str, Any]] = None,
+        heavyweights_confluence: Optional[Dict[str, Any]] = None,
+        tech_bias: str = "NEUTRAL",
+        macro_regime: Optional[Dict[str, Any]] = None,
+        orderbook_imbalance: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Synthesizes the Directional Confluence Matrix:
+        1. Strike-Wise Options OI Flow Matrix (Weight: 35%)
+        2. Futures 4-Quadrant Buildup & Basis Momentum (Weight: 25%)
+        3. Index Heavyweights Flow Confluence (Weight: 25%)
+        4. Technical Directional Bias (Weight: 15%)
+        5. Macro Volatility & Market Breadth Modulators (India VIX & A/D ratio)
+        6. Microstructure Orderbook Depth Imbalance
+        Outputs normalized score in [-100, +100] and directional regime.
+        """
+        s_oi = float((strike_oi_matrix or {}).get("strike_flow_score", 0.0))
+
+        fut_quadrant = (futures_buildup or {}).get("quadrant", "CONSOLIDATION_NEUTRAL")
+        if fut_quadrant == "LONG_BUILDUP":
+            s_fut = 100.0
+        elif fut_quadrant == "SHORT_COVERING":
+            s_fut = 50.0
+        elif fut_quadrant == "LONG_UNWINDING":
+            s_fut = -50.0
+        elif fut_quadrant == "SHORT_BUILDUP":
+            s_fut = -100.0
+        else:
+            s_fut = 0.0
+
+        s_hvy = float((heavyweights_confluence or {}).get("confluence_score", 0.0))
+
+        tech_str = str(tech_bias).upper()
+        if "STRONG_BULLISH" in tech_str:
+            s_tech = 100.0
+        elif "BULLISH" in tech_str:
+            s_tech = 50.0
+        elif "STRONG_BEARISH" in tech_str:
+            s_tech = -100.0
+        elif "BEARISH" in tech_str:
+            s_tech = -50.0
+        else:
+            s_tech = 0.0
+
+        # Microstructure Depth Imbalance contribution (if available, modulates composite)
+        s_depth = float((orderbook_imbalance or {}).get("depth_score", 0.0))
+        depth_mod = 0.05 * s_depth if s_depth != 0.0 else 0.0
+
+        composite_score = round(
+            0.35 * s_oi + 0.25 * s_fut + 0.25 * s_hvy + 0.15 * s_tech + depth_mod,
+            2
+        )
+        composite_score = max(-100.0, min(100.0, composite_score))
+
+        # Check macro volatility & breadth modifiers
+        is_vega_exp = (macro_regime or {}).get("is_vega_expansion", False)
+        is_breadth_div = (macro_regime or {}).get("is_breadth_divergence", False)
+        strangle_w_mult = float((macro_regime or {}).get("strangle_width_multiplier", 1.0))
+
+        if composite_score >= 50.0:
+            regime = "STRONG_BULLISH_EXPANSION"
+            action_guidance = "PROACTIVE_SHORT_CALL_DEFENSE_AND_PUT_ROLL_UP"
+        elif composite_score >= 20.0:
+            regime = "MILD_BULLISH_BIAS"
+            action_guidance = "UPWARD_DRIFT_SURVEILLANCE_PREPARE_CALL_ROLL"
+        elif composite_score <= -50.0:
+            regime = "STRONG_BEARISH_EXPANSION"
+            action_guidance = "PROACTIVE_SHORT_PUT_DEFENSE_AND_CALL_ROLL_DOWN"
+        elif composite_score <= -20.0:
+            regime = "MILD_BEARISH_DRAG"
+            action_guidance = "DOWNWARD_DRIFT_SURVEILLANCE_PREPARE_PUT_ROLL"
+        else:
+            regime = "RANGEBOUND_BALANCED"
+            action_guidance = "HOLD_SYMMETRIC_STRANGLE_HARVEST_THETA"
+
+        if is_vega_exp:
+            action_guidance += f" | VEGA_EXPANSION_ALERT (Widen corridors {strangle_w_mult:.2f}x; trigger roll if |Delta| >= 0.25)"
+        if is_breadth_div and composite_score > 0:
+            action_guidance += " | BREADTH_DIVERGENCE_WARNING (Heavyweight-concentrated rally; narrow breadth)"
+
+        return {
+            "composite_score": composite_score,
+            "regime": regime,
+            "action_guidance": action_guidance,
+            "components": {
+                "strike_oi_score": s_oi,
+                "futures_buildup_score": s_fut,
+                "futures_quadrant": fut_quadrant,
+                "heavyweights_score": s_hvy,
+                "heavyweights_regime": (heavyweights_confluence or {}).get("regime", "BALANCED_INDEX_ANCHOR"),
+                "technical_score": s_tech,
+                "orderbook_depth_score": s_depth,
+                "is_vega_expansion": is_vega_exp,
+                "is_breadth_divergence": is_breadth_div,
+                "strangle_width_multiplier": strangle_w_mult,
+                "call_unwinding": (strike_oi_matrix or {}).get("call_unwinding", False),
+                "put_support_building": (strike_oi_matrix or {}).get("put_support_building", False),
+                "call_wall": (strike_oi_matrix or {}).get("call_wall", 0.0),
+                "put_wall": (strike_oi_matrix or {}).get("put_wall", 0.0)
+            }
+        }
+
+    @classmethod
+    def compute_feedback(
+        cls,
+        curr_timestamp: str,
+        curr_nifty: float,
+        curr_bnifty: float,
+        curr_opt_net: float,
+        curr_swings_net: float,
+        options_legs: list,
+        heavyweights: list,
+        swing_assets: list,
+        prior_state: Optional[Dict[str, Any]] = None,
+        technical_indicators: Optional[Dict[str, Any]] = None,
+        options_greeks: Optional[Dict[str, Any]] = None,
+        derivatives_data: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Calculates inter-interval deltas and derives adaptive feedback insights.
+        """
+        if not prior_state:
+            comp_regime = None
+            if derivatives_data:
+                comp_regime = cls.synthesize_composite_directional_regime(
+                    strike_oi_matrix=derivatives_data.get("strike_oi_matrix"),
+                    futures_buildup=derivatives_data.get("futures_buildup"),
+                    heavyweights_confluence=derivatives_data.get("heavyweights_confluence"),
+                    tech_bias=derivatives_data.get("tech_bias", "NEUTRAL")
+                )
+            return {
+                "has_prior": False,
+                "composite_regime": comp_regime,
+                "note": "Initial baseline interval. Learning feedback loop initialized.",
+                "summary": "Baseline slice established; inter-interval deltas will track from the next slice."
+            }
+
+        prev_time = prior_state.get("timestamp", "Previous Slice")
+        prev_nifty = float(prior_state.get("nifty_spot", curr_nifty))
+        prev_bnifty = float(prior_state.get("banknifty_spot", curr_bnifty))
+        prev_opt_net = float(prior_state.get("options_net", curr_opt_net))
+        prev_swings_net = float(prior_state.get("swings_net", curr_swings_net))
+
+        # 1. Spot Deltas
+        delta_nifty = round(curr_nifty - prev_nifty, 2)
+        delta_nifty_pct = round((delta_nifty / prev_nifty) * 100.0, 2) if prev_nifty > 0 else 0.0
+
+        delta_bn = round(curr_bnifty - prev_bnifty, 2)
+        delta_bn_pct = round((delta_bn / prev_bnifty) * 100.0, 2) if prev_bnifty > 0 else 0.0
+
+        # 2. Options P&L & Decay Velocity
+        delta_opt_net = round(curr_opt_net - prev_opt_net, 2)
+        
+        # Calculate average interval decay across active options legs
+        decay_sum = 0.0
+        active_legs = 0
+        for leg in options_legs:
+            prev_p = leg.get("prev_prem", 0.0)
+            curr_p = leg.get("curr_prem", 0.0)
+            if prev_p > 0:
+                decay_pct = ((prev_p - curr_p) / prev_p) * 100.0
+                decay_sum += decay_pct
+                active_legs += 1
+        avg_decay = round(decay_sum / active_legs, 2) if active_legs > 0 else 0.0
+
+        if avg_decay >= 5.0:
+            decay_verdict = "ACCELERATED_DECAY"
+            decay_note = f"Premium melting rapidly ({avg_decay:+.2f}% vs [4.0%-5.0%] target band). Gamma risk contained."
+        elif avg_decay >= 4.0:
+            decay_verdict = "TARGET_VELOCITY_MET"
+            decay_note = f"Premium decay exactly on institutional schedule ({avg_decay:+.2f}% per slice)."
+        elif avg_decay > 0.0:
+            decay_verdict = "SLOWER_DECAY"
+            decay_note = f"Sub-target theta velocity ({avg_decay:+.2f}%). Volatility absorption underway."
+        else:
+            decay_verdict = "PREMIUM_EXPANSION"
+            decay_note = f"Premiums expanding ({avg_decay:+.2f}%). Gamma pressure or directional drift observed."
+
+        # 3. Leg-by-Leg Risk & Strike Migration Directives
+        directives = []
+        for leg in options_legs:
+            name = leg.get("name", "Option Leg")
+            underlying = str(leg.get("underlying", "NIFTY")).upper()
+            spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
+            strike = float(leg.get("strike_price", 0.0))
+            opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+            entry_p = float(leg.get("entry_prem", 0.0))
+            curr_p = float(leg.get("curr_prem", 0.0))
+
+            if strike > 0 and entry_p > 0:
+                # Check for ITM / Strike Breach
+                if opt_type == "CE" and spot >= strike:
+                    breach_pts = round(spot - strike, 2)
+                    step = 100 if "BANK" in underlying else 50
+                    buffer = 700 if "BANK" in underlying else 250
+                    target_strike = round((spot + buffer) / step) * step
+                    directives.append({
+                        "leg": name,
+                        "type": "CUT_LOSS_AND_ROLL_UP",
+                        "severity": "CRITICAL",
+                        "reason": f"Strike breached ITM by +{breach_pts:,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
+                        "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged gamma blowout. Re-establish short Call at new OTM strike {underlying} {target_strike:,.0f} CE."
+                    })
+                elif opt_type == "PE" and spot <= strike:
+                    breach_pts = round(strike - spot, 2)
+                    step = 100 if "BANK" in underlying else 50
+                    buffer = 700 if "BANK" in underlying else 250
+                    target_strike = round((spot - buffer) / step) * step
+                    directives.append({
+                        "leg": name,
+                        "type": "CUT_LOSS_AND_ROLL_DOWN",
+                        "severity": "CRITICAL",
+                        "reason": f"Strike breached ITM by -{breach_pts:,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
+                        "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged delta blowout. Re-establish short Put at new OTM strike {underlying} {target_strike:,.0f} PE."
+                    })
+                elif curr_p <= entry_p * 0.25:
+                    decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                    step = 100 if "BANK" in underlying else 50
+                    buffer = 400 if "BANK" in underlying else 150
+                    target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
+                    directives.append({
+                        "leg": name,
+                        "type": "HARVEST_PROFIT_AND_ROLL",
+                        "severity": "OPPORTUNITY",
+                        "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
+                        "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay."
+                    })
+
+        # 4. Option Greeks Sensitivity & Gamma Acceleration Surveillance
+        greeks_summary_str = ""
+        if options_greeks:
+            exp_theta_15m = options_greeks.get("total_theta_15m_inr", 0.0)
+            exp_theta_daily = options_greeks.get("total_theta_daily_inr", 0.0)
+            net_delta = options_greeks.get("net_delta", 0.0)
+            gamma_badge = options_greeks.get("gamma_badge", "")
+            greeks_summary_str = (
+                f"Net Delta: {net_delta:+.1f} equiv shares | Expected Daily Theta: +₹{exp_theta_daily:,.2f} "
+                f"(~+₹{exp_theta_15m:,.2f} / slice) | Gamma Curvature: {gamma_badge}"
+            )
+            for gl in options_greeks.get("legs", []):
+                if gl.get("gamma_risk") == "EXTREME_GAMMA":
+                    directives.append({
+                        "leg": gl["name"],
+                        "type": "GAMMA_ACCELERATION_BREACH",
+                        "severity": "CRITICAL",
+                        "reason": f"Extreme Gamma curvature ({gl['contract_gamma']:.6f}) with Delta at {gl['contract_delta']:+.3f}. Exponential loss acceleration risk.",
+                        "recommendation": f"Roll {gl['name']} immediately further OTM. Theta cannot harvest against ATM gamma spike."
+                    })
+                elif gl.get("gamma_risk") == "ELEVATED_GAMMA":
+                    directives.append({
+                        "leg": gl["name"],
+                        "type": "ELEVATED_GAMMA_WATCH",
+                        "severity": "WARNING",
+                        "reason": f"Elevated Gamma ({gl['contract_gamma']:.6f}) and Delta approaching ATM ({gl['contract_delta']:+.3f}).",
+                        "recommendation": f"Surveillance alert on {gl['name']}; prepare strike roll if spot moves another 0.5%."
+                    })
+
+        # 5. Swings Delta
+        delta_swings_net = round(curr_swings_net - prev_swings_net, 2)
+
+        # 6. Technical Consensus & Directional Shifts (RSI, Bollinger Bands, Heikin-Ashi, VWAP)
+        tech_signals = []
+        if technical_indicators:
+            n_tech = technical_indicators.get("nifty", {})
+            bn_tech = technical_indicators.get("banknifty", {})
+            if n_tech:
+                n_badge = n_tech.get("bias_badge", "NEUTRAL")
+                n_rsi = n_tech.get("rsi", 50.0)
+                n_vwap_d = n_tech.get("vwap", {}).get("diff_pct", 0.0)
+                n_ha = n_tech.get("heikin_ashi", {}).get("signal", "NEUTRAL")
+                n_skew = n_tech.get("strangle_skew", "SYMMETRIC_STRANGLE")
+                tech_signals.append(f"Nifty 50: {n_badge} (RSI {n_rsi:.1f}, VWAP Spread {n_vwap_d:+.2f}%, HA `{n_ha}`) | Skew: `{n_skew}`")
+            if bn_tech:
+                bn_badge = bn_tech.get("bias_badge", "NEUTRAL")
+                bn_rsi = bn_tech.get("rsi", 50.0)
+                bn_vwap_d = bn_tech.get("vwap", {}).get("diff_pct", 0.0)
+                bn_ha = bn_tech.get("heikin_ashi", {}).get("signal", "NEUTRAL")
+                bn_skew = bn_tech.get("strangle_skew", "SYMMETRIC_STRANGLE")
+                tech_signals.append(f"Bank Nifty: {bn_badge} (RSI {bn_rsi:.1f}, VWAP Spread {bn_vwap_d:+.2f}%, HA `{bn_ha}`) | Skew: `{bn_skew}`")
+
+        # 7. Directional Confluence & Proactive Strangle Defense (Phase U - TODO-U4)
+        comp_regime = None
+        if derivatives_data:
+            tech_b = "NEUTRAL"
+            if technical_indicators and technical_indicators.get("nifty"):
+                tech_b = technical_indicators["nifty"].get("bias_badge", "NEUTRAL")
+            comp_regime = cls.synthesize_composite_directional_regime(
+                strike_oi_matrix=derivatives_data.get("strike_oi_matrix"),
+                futures_buildup=derivatives_data.get("futures_buildup"),
+                heavyweights_confluence=derivatives_data.get("heavyweights_confluence"),
+                tech_bias=tech_b,
+                macro_regime=derivatives_data.get("macro_regime"),
+                orderbook_imbalance=derivatives_data.get("orderbook_imbalance")
+            )
+
+        if comp_regime:
+            regime_name = comp_regime.get("regime", "RANGEBOUND_BALANCED")
+            comp_score = comp_regime.get("composite_score", 0.0)
+            comps = comp_regime.get("components", {})
+            call_unwinding = comps.get("call_unwinding", False)
+            put_support = comps.get("put_support_building", False)
+
+            if regime_name in ("STRONG_BULLISH_EXPANSION", "MILD_BULLISH_BIAS"):
+                for leg in options_legs:
+                    name = leg.get("name", "Option Leg")
+                    underlying = str(leg.get("underlying", "NIFTY")).upper()
+                    spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
+                    strike = float(leg.get("strike_price", 0.0))
+                    opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+                    entry_p = float(leg.get("entry_prem", 0.0))
+                    curr_p = float(leg.get("curr_prem", 0.0))
+                    prox_threshold = 200.0 if "BANK" in underlying else 75.0
+
+                    if opt_type == "CE" and strike > 0:
+                        is_close = (spot >= strike - prox_threshold)
+                        if is_close or call_unwinding or regime_name == "STRONG_BULLISH_EXPANSION":
+                            step = 100 if "BANK" in underlying else 50
+                            buffer = 700 if "BANK" in underlying else 250
+                            target_strike = round((spot + buffer) / step) * step
+                            directives.append({
+                                "leg": name,
+                                "type": "PROACTIVE_CALL_DEFENSE",
+                                "severity": "CRITICAL" if (is_close or call_unwinding) else "WARNING",
+                                "reason": f"Institutional Bullish Expansion (Score: {comp_score:+.1f} | Call Unwinding: {call_unwinding} | Spot {spot:,.1f} within {strike - spot:.1f} pts of strike).",
+                                "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Call {name} to {underlying} {target_strike:,.0f} CE. Do NOT wait for ITM breach."
+                            })
+                    elif opt_type == "PE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                        decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                        step = 100 if "BANK" in underlying else 50
+                        buffer = 400 if "BANK" in underlying else 175
+                        target_strike = round((spot - buffer) / step) * step
+                        directives.append({
+                            "leg": name,
+                            "type": "ASYMMETRIC_PUT_ROLL_UP",
+                            "severity": "OPPORTUNITY",
+                            "reason": f"Put premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Call is pressured.",
+                            "recommendation": f"ROLL UP PUT WING to {underlying} {target_strike:,.0f} PE to harvest fresh extrinsic decay and bolster cushion."
+                        })
+
+            elif regime_name in ("STRONG_BEARISH_EXPANSION", "MILD_BEARISH_DRAG"):
+                for leg in options_legs:
+                    name = leg.get("name", "Option Leg")
+                    underlying = str(leg.get("underlying", "NIFTY")).upper()
+                    spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
+                    strike = float(leg.get("strike_price", 0.0))
+                    opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+                    entry_p = float(leg.get("entry_prem", 0.0))
+                    curr_p = float(leg.get("curr_prem", 0.0))
+                    prox_threshold = 200.0 if "BANK" in underlying else 75.0
+
+                    if opt_type == "PE" and strike > 0:
+                        is_close = (spot <= strike + prox_threshold)
+                        if is_close or put_support is False or regime_name == "STRONG_BEARISH_EXPANSION":
+                            step = 100 if "BANK" in underlying else 50
+                            buffer = 700 if "BANK" in underlying else 250
+                            target_strike = round((spot - buffer) / step) * step
+                            directives.append({
+                                "leg": name,
+                                "type": "PROACTIVE_PUT_DEFENSE",
+                                "severity": "CRITICAL" if is_close else "WARNING",
+                                "reason": f"Institutional Bearish Expansion (Score: {comp_score:+.1f} | Spot {spot:,.1f} within {spot - strike:.1f} pts of strike).",
+                                "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Put {name} to {underlying} {target_strike:,.0f} PE. Do NOT wait for ITM breach."
+                            })
+                    elif opt_type == "CE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                        decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                        step = 100 if "BANK" in underlying else 50
+                        buffer = 400 if "BANK" in underlying else 175
+                        target_strike = round((spot + buffer) / step) * step
+                        directives.append({
+                            "leg": name,
+                            "type": "ASYMMETRIC_CALL_ROLL_DOWN",
+                            "severity": "OPPORTUNITY",
+                            "reason": f"Call premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Put is pressured.",
+                            "recommendation": f"ROLL DOWN CALL WING to {underlying} {target_strike:,.0f} CE to harvest fresh extrinsic decay and bolster cushion."
+                        })
+
+        # 8. Synthesize Learning Summary with Directives & Technical Direction
+        direction = "upward drift" if delta_nifty > 0 else ("pullback" if delta_nifty < 0 else "consolidation")
+        summary = (
+            f"Since {prev_time}: Nifty {direction} ({delta_nifty:+.2f} pts, {delta_nifty_pct:+.2f}%). "
+            f"Theta velocity: {avg_decay:+.2f}% ({decay_verdict}). "
+            f"Options Net shift: {delta_opt_net:+,f} | Swings Net shift: {delta_swings_net:+,f}."
+        )
+        if comp_regime:
+            summary += f" Regime: {comp_regime['regime']} (Score: {comp_regime['composite_score']:+.1f})."
+        if greeks_summary_str:
+            summary += f" Greeks: {greeks_summary_str}."
+        if tech_signals:
+            summary += f" Technical Direction: {tech_signals[0]}."
+        critical_alerts = [d for d in directives if d["severity"] == "CRITICAL"]
+        if critical_alerts:
+            summary += f" ⚠️ ACTION REQUIRED: {len(critical_alerts)} option wing(s) require proactive defense/rotation."
+
+        return {
+            "has_prior": True,
+            "prev_timestamp": prev_time,
+            "delta_nifty": delta_nifty,
+            "delta_nifty_pct": delta_nifty_pct,
+            "delta_bnifty": delta_bn,
+            "delta_bnifty_pct": delta_bn_pct,
+            "avg_interval_decay_pct": avg_decay,
+            "decay_verdict": decay_verdict,
+            "decay_note": decay_note,
+            "delta_opt_net": delta_opt_net,
+            "delta_swings_net": delta_swings_net,
+            "options_directives": directives,
+            "technical_signals": tech_signals,
+            "greeks_summary": greeks_summary_str,
+            "composite_regime": comp_regime,
+            "summary": summary
+        }
+
+    @staticmethod
+    def render_markdown_section(feedback: Dict[str, Any]) -> str:
+        """Renders standardized markdown module for inclusion in reports."""
+        if not feedback.get("has_prior"):
+            base_md = (
+                "### ADAPTIVE DESK FEEDBACK & INTER-INTERVAL LEARNING\n"
+                "* **Status:** `BASELINE_ESTABLISHED` — First interval of session. Sequential learning loop active.\n"
+            )
+            comp_regime = feedback.get("composite_regime")
+            if comp_regime:
+                c_score = comp_regime.get("composite_score", 0.0)
+                c_reg = comp_regime.get("regime", "RANGEBOUND_BALANCED")
+                c_act = comp_regime.get("action_guidance", "HOLD_SYMMETRIC_STRANGLE")
+                comps = comp_regime.get("components", {})
+                s_oi = comps.get("strike_oi_score", 0.0)
+                f_quad = comps.get("futures_quadrant", "NEUTRAL")
+                s_fut = comps.get("futures_buildup_score", 0.0)
+                h_reg = comps.get("heavyweights_regime", "BALANCED")
+                s_hvy = comps.get("heavyweights_score", 0.0)
+                s_tech = comps.get("technical_score", 0.0)
+                base_md += (
+                    f"* **Institutional Derivatives Confluence Matrix:**\n"
+                    f"  * **Composite Directional Score:** **{c_score:+.1f} / 100** | Regime: `{c_reg}` | Guidance: `{c_act}`\n"
+                    f"  * **Flow Confluence Breakdown:** Strike OI Matrix: `{s_oi:+.1f}` | Futures Buildup: `{f_quad}` ({s_fut:+.1f}) | Heavyweights Flow: `{h_reg}` ({s_hvy:+.1f}) | Technical Bias: `{s_tech:+.1f}`\n"
+                )
+            return base_md
+
+        prev_t = feedback.get("prev_timestamp", "Previous")
+        d_nifty = feedback.get("delta_nifty", 0.0)
+        d_nifty_pct = feedback.get("delta_nifty_pct", 0.0)
+        d_bn = feedback.get("delta_bnifty", 0.0)
+        d_bn_pct = feedback.get("delta_bnifty_pct", 0.0)
+        decay_val = feedback.get("avg_interval_decay_pct", 0.0)
+        decay_verdict = feedback.get("decay_verdict", "IN_BAND")
+        decay_note = feedback.get("decay_note", "")
+        d_opt = feedback.get("delta_opt_net", 0.0)
+        d_sw = feedback.get("delta_swings_net", 0.0)
+        summary = feedback.get("summary", "")
+        directives = feedback.get("options_directives", [])
+
+        opt_sign = f"+₹{d_opt:,.2f}" if d_opt >= 0 else f"-₹{abs(d_opt):,.2f}"
+        sw_sign = f"+₹{d_sw:,.2f}" if d_sw >= 0 else f"-₹{abs(d_sw):,.2f}"
+
+        directive_lines = []
+        if directives:
+            directive_lines.append("* **Options Risk Management & Strike Migration Directives:**")
+            for d in directives:
+                icon = "⚠️" if d["severity"] == "CRITICAL" else "🎯"
+                directive_lines.append(f"  * {icon} **{d['leg']}** `[{d['type']}]`: {d['reason']} **Action:** {d['recommendation']}")
+        else:
+            directive_lines.append("* **Options Risk Management:** `CLEAR` — All active strangle wings intact within acceptable volatility bands.")
+
+        directives_md = "\n".join(directive_lines)
+
+        tech_lines = []
+        tech_signals = feedback.get("technical_signals", [])
+        if tech_signals:
+            tech_lines.append("* **Quantitative Directional Signals (RSI / BB / HA / VWAP):**")
+            for ts in tech_signals:
+                tech_lines.append(f"  * 🧭 {ts}")
+            tech_md = "\n" + "\n".join(tech_lines)
+        else:
+            tech_md = ""
+
+        greeks_summary = feedback.get("greeks_summary", "")
+        greeks_md = f"\n* **Option Greeks & Volatility Consensus:** {greeks_summary}" if greeks_summary else ""
+
+        comp_regime = feedback.get("composite_regime")
+        deriv_md = ""
+        if comp_regime:
+            c_score = comp_regime.get("composite_score", 0.0)
+            c_reg = comp_regime.get("regime", "RANGEBOUND_BALANCED")
+            c_act = comp_regime.get("action_guidance", "HOLD_SYMMETRIC_STRANGLE")
+            comps = comp_regime.get("components", {})
+            s_oi = comps.get("strike_oi_score", 0.0)
+            f_quad = comps.get("futures_quadrant", "NEUTRAL")
+            s_fut = comps.get("futures_buildup_score", 0.0)
+            h_reg = comps.get("heavyweights_regime", "BALANCED")
+            s_hvy = comps.get("heavyweights_score", 0.0)
+            s_tech = comps.get("technical_score", 0.0)
+            deriv_md = (
+                f"\n* **Institutional Derivatives Confluence Matrix:**\n"
+                f"  * **Composite Directional Score:** **{c_score:+.1f} / 100** | Regime: `{c_reg}` | Guidance: `{c_act}`\n"
+                f"  * **Flow Confluence Breakdown:** Strike OI Matrix: `{s_oi:+.1f}` | Futures Buildup: `{f_quad}` ({s_fut:+.1f}) | Heavyweights Flow: `{h_reg}` ({s_hvy:+.1f}) | Technical Bias: `{s_tech:+.1f}`"
+            )
+
+        return f"""### ADAPTIVE DESK FEEDBACK & INTER-INTERVAL LEARNING
+* **Prior Baseline Interval:** `{prev_t}`
+* **Benchmark Momentum Drift:** Nifty: **{d_nifty:+.2f} pts** ({d_nifty_pct:+.2f}%) | Bank Nifty: **{d_bn:+.2f} pts** ({d_bn_pct:+.2f}%)
+* **Theta Velocity Audit:** Interval Decay: **{decay_val:+.2f}%** (Target Band: 4.0% – 5.0%) | Verdict: `{decay_verdict}`
+* **P&L Momentum Delta:** Options Net: **{opt_sign}** | Swings Net: **{sw_sign}**
+{directives_md}{tech_md}{greeks_md}{deriv_md}
+* **Desk Learning & Calibration:** {summary}
+"""
+
+    @staticmethod
+    def append_journal(feedback: Dict[str, Any], base_dir: Optional[str] = None):
+        """Appends feedback record to the daily rolling journal."""
+        now = datetime.now()
+        out_dir = base_dir or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "logs",
+            now.strftime("%Y"),
+            now.strftime("%m"),
+            now.strftime("%d%m%Y")
+        )
+        os.makedirs(out_dir, exist_ok=True)
+        journal_path = os.path.join(out_dir, f"feedback_journal_{now.strftime('%d%m%Y')}.json")
+        try:
+            records = []
+            if os.path.exists(journal_path):
+                with open(journal_path, "r", encoding="utf-8") as f:
+                    records = json.load(f)
+                if not isinstance(records, list):
+                    records = []
+            records.append({
+                "recorded_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "feedback": feedback
+            })
+            with open(journal_path, "w", encoding="utf-8") as f:
+                json.dump(records, f, indent=2)
+        except Exception:
+            pass
+
+
+feedback_loop = InterIntervalFeedbackLoop()

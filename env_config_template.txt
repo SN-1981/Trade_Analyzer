@@ -1,0 +1,57 @@
+# ==============================================================================
+# UNIVERSAL TRADING PROTOCOL CONFIGURATION (.env) - VERSION 19
+# ==============================================================================
+# Rename this file to ".env" in your working directory.
+
+# --- 1. MCP MARKET DATA PROVIDERS (ANTIGRAVITY DUAL NSE MCP & KITE) ---
+# Primary Antigravity NSE MCP Server (Default: true)
+NSE_MCP_1_ENABLED=true
+
+# Secondary / Backup Antigravity NSE MCP Server (Default: true)
+NSE_MCP_2_ENABLED=true
+
+# (Optional) Zerodha Kite API - Leave blank to use Free Antigravity NSE MCPs
+KITE_API_KEY=
+KITE_ACCESS_TOKEN=
+# Hard safety switch: Enforces strict read-only operation (blocks any order placement/modification/cancellation)
+KITE_READ_ONLY=true
+
+# --- 2. SEPARATE STORAGE ARCHIVES (REPORTS & TELEMETRY LOGS) ---
+# Base directory for audit reports (.md and .html) -> reports/YYYY/MM/DDMMYYYY/
+REPORTS_BASE_DIR=reports
+
+# Base directory for telemetry logs -> logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log
+# Allows easy deletion or reversion of older logs without affecting report history
+LOGS_BASE_DIR=logs
+
+# --- 3. MULTI-MODEL QUALITATIVE LAYER (GEMINI DIRECT & OPENROUTER WATERFALL) ---
+ENABLE_LLM_COMMENTARY=true
+# Provider options: 'hybrid' (Gemini Direct -> OpenRouter -> Pure Python), 'gemini', or 'openrouter'
+LLM_PROVIDER=hybrid
+
+# (Optional) Google AI Studio Direct API - Free Tier: 15 RPM, 1,500 RPD
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3-flash-preview
+# Hard safety cap on daily calls to stay well within Google's free limit (default: 100/day)
+GEMINI_DAILY_LIMIT=100
+
+# OpenRouter Multi-Model Waterfall (NVIDIA & Google models prioritized at top)
+OPENROUTER_API_KEY=sk-or-v1-your_openrouter_key_here
+OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free
+OPENROUTER_FREE_MODELS=nvidia/nemotron-3.5-lightning:free,google/gemma-4-31b-it:free,openrouter/free,baidu/ernie-5.5-flash-preview:free,particle-ai/particle-1:free
+
+# --- 4. EMAIL AUTOMATION (HOURLY AUDITS & MILESTONES) ---
+MAIL_SENDER=your_email@gmail.com
+# 16-character App Password from Google Account Security
+MAIL_PASSWORD=xxxx xxxx xxxx xxxx
+TARGET_EMAIL=sunilnpunjabi@gmail.com
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+# Set to 'true' if you want an email every 15-minute interval; default is hourly schedule
+EMAIL_EVERY_INTERVAL=false
+
+# --- 5. CLOUD DATABASE MIRROR (OPTIONAL FIREBASE REALTIME DB) ---
+# Primary engine runs on local SQLite (portfolio.db).
+# Keep false until you wish to mirror state to Firebase Realtime DB.
+FIREBASE_SYNC_ENABLED=false
+FIREBASE_DB_URL=https://your-project-id.firebaseio.com/portfolio.json
