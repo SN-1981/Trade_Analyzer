@@ -596,6 +596,9 @@ def convert_report_markdown_to_html(
         kpi_swings_net=swings_net,
         kpi_swings_sub=swings_sub,
         kpi_swings_detail=kpi_swings_detail,
+    kpi_sigma_estimated=kpi_sigma_estimated,
+    kpi_previous_close=kpi_previous_close,
+    kpi_gann_row=kpi_gann_row,
         push_box_html=push_box_html,
         intelligence_banner_html=intelligence_banner_html,
         body_content_html=full_body

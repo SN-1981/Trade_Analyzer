@@ -1,0 +1,3 @@
+﻿- Basis: Hurst exponent
+- Deterministic: R/S regression
+- Role: band_width_factor

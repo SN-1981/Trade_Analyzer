@@ -253,3 +253,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 
 if __name__ == "__main__":
     run_0845pm_analysis()
+from forecast_engine import ForecastEngine
+gann_forecast = ForecastEngine.generate_overnight_gap_forecast(nifty_spot=nifty_close,nifty_fut=banknifty_close,basis=0.0,gift_nifty_price=gift_nifty_evening,global_macro={},iv_skew=1.20,gann_reference_price=18800.0,gann_rings_out=3,gann_tolerance_pct=0.5)
+---

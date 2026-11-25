@@ -379,3 +379,6 @@ class ForecastEngine:
 
 # Singleton instance
 forecast_engine = ForecastEngine()
+GANN_DEFAULT_REFERENCE = 18800.0
+GANN_DEFAULT_RINGS = 3
+GANN_TOLERANCE_PCT = 0.5

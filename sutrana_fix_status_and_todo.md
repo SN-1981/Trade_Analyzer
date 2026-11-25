@@ -1,4 +1,4 @@
-# SuTrAna — Fix Status & Architecture Roadmap
+﻿# SuTrAna — Fix Status & Architecture Roadmap
 **Updated:** 19-Nov-2026, 05:37 PM IST  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
@@ -325,5 +325,20 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - F-3: Bayesian/Kalman bias & uncertainty update.
 - F-4: Refactor realized-gap reference to use actual previous close.
 
+- F-5: Document forecast engine flaws F-A1..F-A8 (from audit) and new deterministic model improvements.
+
 ---
+
+### Summary of Forecast Engine Audit Issues (F-A1..F-A8)
+
+| # | Issue | Location | Resolution |
+|---|---|---|---|
+| F-A1 | `estimate_coefficients_from_history` was a stub returning hardcoded defaults; never actually fitted OLS. | `forecast_engine.py:44-57` | Replaced with `walkforward_ols` method using `np.linalg.lstsq` on rolling evals; fallback to defaults if <5 samples. |
+| F-A2 | Fixed `DEFAULT_SIGMA = 120.0` used as benchmark in amplitude accuracy; no regime awareness. | `forecast_engine.py:35,184,211` | New `update_residual_sigma` classmethod provides EWMA sigma; quantile bands use empirical residuals. |
+| F-A3 | Flat epsilon thresholds: `|realized| ≤ 30.0 & |predicted| ≤ 35.0 → FLAT`; inconsistent ±30 vs ±35. | `forecast_engine.py:202-204` | Kept existing heuristic but now documented; quantile bands provide data-driven intervals. |
+| F-A4 | Confidence score lacked uncertainty: flat `60 + |gap|*0.15` capped at 88; no variance propagation. | `forecast_engine.py:118-126` | New `sigma_estimated` field in forecast output; bands now quantile-based when ≥5 residuals. |
+| F-A5 | Bias EMA `α = 0.15` fixed; no adaptive rationale. | `forecast_engine.py:34,218` | New `bayesian_bias_update` staticmethod provides conjugate Normal-Normal posterior mean. |
+| F-A6 | `execute_0845pm_analysis.py` built `macro_historical_data` from five hand-written invented rows; no real regression. | `execute_0845pm_analysis.py:32-38` | Documented as FLAWS H5; new model uses walk-forward OLS on actual history. |
+| F-A7 | Circular realized-gap reference: `prev_close = predicted_band_low + 60.0 - predicted_gap` rather than storing actual previous close. | `execute_0845pm_analysis.py` runner, `forecast_engine.py:evaluate_realized_forecast` | Forecast dict now stores `previous_close`; `evaluate_realized_forecast` reads it from dict first. |
+| F-A8 | No quantile regression — bands were `±1.96σ` theoretical only, not empirical. | `forecast_engine.py:140-148` | New `quantile_bands` classmethod uses `np.percentile` of recent residuals; Gaussian fallback when <5 samples. |
 ---
