@@ -325,6 +325,26 @@ def refresh_mcp_bridge() -> bool:
         if nifty is None or bnifty is None:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
 
+        # 5. Live NIFTY Option Chain OI Matrix via Kite Remote MCP
+        option_chain_rows = existing_data.get("option_chain", [])
+        try:
+            from kite_mcp_server import fetch_nifty_option_chain_with_oi
+            fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
+            if fresh_chain:
+                prev_oi_map = {
+                    (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                    for r in (existing_data.get("option_chain") or [])
+                    if isinstance(r, dict)
+                }
+                for row in fresh_chain:
+                    key = (float(row["strike"]), str(row["option_type"]).upper())
+                    if key in prev_oi_map and prev_oi_map[key] > 0:
+                        # Interval-over-interval OI delta; keeps intraday buildup/unwinding direction honest
+                        row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
+                option_chain_rows = fresh_chain
+        except Exception as _oce:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
+
         latency = round(time.time() - t0, 3)
         payload = {
             "nifty_50":    nifty,
@@ -346,6 +366,7 @@ def refresh_mcp_bridge() -> bool:
             "banknifty_ohlc": bnifty_ohlc or existing_data.get("banknifty_ohlc"),
             "stocks_ltp":    stocks_ltp if stocks_ltp else existing_data.get("stocks_ltp", {}),
             "options_data":  options_data if options_data else existing_data.get("options_data", {}),
+            "option_chain":  option_chain_rows,
         }
         if "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
@@ -1064,6 +1085,40 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         else:
             log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached, but exchange session is closed ({session_desc}). Live book maintained without mutation.", level="INFO")
 
+    # Compute live PCR (OI & Volume) and OI Max Pain from chain_data when populated
+    live_pcr_oi = 1.15
+    live_pcr_vol = 1.08
+    live_max_pain = round(nifty_spot / 50.0) * 50.0
+    if chain_data:
+        try:
+            _ce_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _pe_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
+            _ce_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _pe_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
+            if _ce_oi > 0:
+                live_pcr_oi = round(_pe_oi / _ce_oi, 2)
+            if _ce_vol > 0:
+                live_pcr_vol = round(_pe_vol / _ce_vol, 2)
+            _strikes = sorted({float(r["strike"]) for r in chain_data if r.get("strike")})
+            if _strikes:
+                _ce_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "CE") for k in _strikes}
+                _pe_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "PE") for k in _strikes}
+                live_max_pain = min(
+                    _strikes,
+                    key=lambda s: sum(_ce_by_k[k] * max(0.0, s - k) + _pe_by_k[k] * max(0.0, k - s) for k in _strikes)
+                )
+            log_telemetry(
+                "OI_CHAIN_LIVE",
+                f"Live Chain ({len(chain_data)} legs) | PCR_OI: {live_pcr_oi:.2f} | PCR_Vol: {live_pcr_vol:.2f} | "
+                f"MaxPain: ₹{live_max_pain:,.0f} | CallWall: ₹{strike_oi_analysis.get('call_wall_strike', 0):,.0f} | "
+                f"PutWall: ₹{strike_oi_analysis.get('put_wall_strike', 0):,.0f} | "
+                f"Regime: {strike_oi_analysis.get('regime', 'N/A')}"
+            )
+            if strike_oi_analysis.get("call_unwinding"):
+                log_telemetry("OI_SQUEEZE_ALERT", "Call Unwinding detected in ATM±5 strikes — short-squeeze upside pressure active on CE wings.", level="WARN")
+        except Exception as _oic_err:
+            log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
+
     snapshot_dict = {
         "trading_date": current_date_str,
         "interval_id": interval_num,
@@ -1076,9 +1131,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "banknifty_fut": bn_fut_val,
         "banknifty_basis": bn_basis,
         "banknifty_coc": bn_coc,
-        "pcr_oi": strike_oi_analysis.get("pcr_oi", 1.15) if isinstance(strike_oi_analysis, dict) else 1.15,
-        "pcr_vol": 1.08,
-        "max_pain_strike": round(nifty_spot / 50.0) * 50.0,
+        "pcr_oi": live_pcr_oi,
+        "pcr_vol": live_pcr_vol,
+        "max_pain_strike": live_max_pain,
         "iv_skew_25d": 1.20,
         "net_gex": 18.50,
         "roll_pace_pct": 68.40
