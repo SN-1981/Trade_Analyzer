@@ -115,13 +115,25 @@ def run_0845pm_analysis():
         {"ticker": "DIXON", "capital_inr": 100000.0, "entry_price": 13420.00, "current_spot": 12798.00, "target_price": 15835.00, "action": "HOLD (Safe Floor ₹12,500)"}
     ]
 
-    # 5. Global Macro Indicators
+    # 5. Global Macro Indicators + Gann Square of 9 Anchoring
+    from forecast_engine import ForecastEngine
+    gann_forecast = ForecastEngine.generate_overnight_gap_forecast(
+        nifty_spot=nifty_close,
+        nifty_fut=nifty_close,
+        basis=0.0,
+        gift_nifty_price=gift_nifty_evening,
+        global_macro={},
+        iv_skew=1.20,
+        gann_reference_price=18800.0,
+        gann_rings_out=3,
+        gann_tolerance_pct=0.5,
+    )
     macro_indicators = {
         "brent_crude": "$95.20 / bbl (Geopolitical Premium)",
         "us_10y": "5.12% (Elevated Rate Plateau)",
         "dxy": "102.85 (USD Softening, EM Tailwinds)",
         "gift_nifty": f"25,218.00 (+{raw_gap_pts:.2f} pts / +0.29%)",
-        "opening_forecast": f"Bullish Gap-Up (+{calibrated_gap_pts:.1f} pts) -> ₹{projected_open_low:,.0f} - ₹{projected_open_high:,.0f}"
+        "opening_forecast": f"Bullish Gap-Up (+{calibrated_gap_pts:.1f} pts) -> ₹{projected_open_low:,.0f} - ₹{projected_open_high:,.0f} | Gann S/R: ₹{gann_forecast['gann_support']:,.0f}/₹{gann_forecast['gann_resistance']:,.0f} ({gann_forecast['gann_strike_guidance']})"
     }
 
     # 6. Assemble Report
@@ -149,7 +161,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 ========================================================================================
 ```
 
----
 
 ### FLASH ALERT (<200 Bytes)
 
@@ -158,7 +169,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 ```
 *(Verified payload size: {byte_len} bytes — strictly under the 200-byte mobile ceiling).*
 
----
 
 ### MARKET RADAR
 * **Nifty 50 Cash Settlement (13-Nov Close):** **₹{nifty_close:,.2f}** (-155.05 / -0.61%)
@@ -171,7 +181,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
   - **Overhead Call Resistance:** **₹25,400** (8.56M OI) | **₹25,500** (10.62M Massive Call Wall)
   - **Bank Nifty Corridor:** Support Base **₹60,500** | Resistance Barrier **₹61,800**
 
----
 
 ### OPTIONS ENGINE (31.20% F&O Business Tax)
 *Parameters: 1-Lot SPAN + Exposure Margin | F&O Business Tax: 30% slab + 4% cess = **31.20%***  
@@ -180,7 +189,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 {opt_table}
 * **Combined Options Book:** Margin Deployed: **₹{opt_sum['total_margin']:,.0f}** | Gross Profit: **+₹{opt_sum['total_gross']:,.2f}** | F&O Tax Provision (31.20%): **-₹{opt_sum['total_tax']:,.2f}** | **Net Take-Home: +₹{opt_sum['total_net']:,.2f} (Net Margin ROI: {opt_sum['net_roi_pct']:+.2f}%)**
 
----
 
 ### INDEX PILLARS
 *Basket A Heavyweight Drivers & Structural Safe Floor Telemetry (Audited via Kite Connect Read-Only MCP):*
@@ -188,7 +196,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 {heavy_table}
 * **Pillar Health Status:** `10 / 10 INTACT`. Zero safe floor breaches. Heavyweights provide positive structural cushion against downstream index volatility.
 
----
 
 ### SWING PORTFOLIO (20.80% Section 111A STCG Tax)
 *Allocation: Standard retail tranche of ₹1,00,000 per setup | Holding < 12 Months | **Section 111A STCG: 20.80%***
@@ -196,7 +203,6 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 {swing_table}
 * **Combined Equity Swings:** Capital Deployed: **₹{swing_sum['total_capital']:,.0f}** | Gross Realized + Unrealized Profit: **+₹{swing_sum['total_gross']:,.2f}** | STCG Tax Liability (20.80%): **-₹{swing_sum['total_tax']:,.2f}** | **Net Take-Home: +₹{swing_sum['total_net']:,.2f} (Net Capital ROI: {swing_sum['net_roi_pct']:+.2f}%)**
 
----
 
 ### RISK & MACRO GAUGES
 
@@ -220,24 +226,23 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
   - **BHEL:** Exceeded 100% target progress (Gain +68.85% vs +18.0% target). Flagged for 75% profit booking and scheduled probation rotation.
   - **POLYCAB:** Exceeded 100% target progress (Gain +21.23% vs +18.0% target). Flagged for 75% profit booking and trailing runner stop lock.
 
----
 *Report generated deterministically by FullSpectrumTradingEngine & CanonicalReportAssembler.*  
 *© 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.*  
 *Target Dispatch Email: sunilnpunjabi@gmail.com*
 """
 
     # Save to disk (Markdown & HTML)
-    output_files = ["interval_0845 PM.md", "current_interval.md", "interval_2045.md"]
+    output_files = ["current_interval.md", "interval_2045.md"]
     for fname in output_files:
         with open(fname, "w", encoding="utf-8") as f:
             f.write(report_content)
         print(f"[REPORT SAVED] Successfully written to {fname}")
 
     # Synchronize HTML counterparts
-    if os.path.exists("interval_0845 PM.html"):
-        with open("interval_0845 PM.html", "r", encoding="utf-8") as hf:
+    if os.path.exists("interval_2045.html"):
+        with open("interval_2045.html", "r", encoding="utf-8") as hf:
             html_content = hf.read()
-        for hname in ["current_interval.html", "interval_2045.html"]:
+        for hname in ["current_interval.html"]:
             with open(hname, "w", encoding="utf-8") as hf:
                 hf.write(html_content)
             print(f"[HTML SYNC] Successfully updated {hname}")
@@ -253,6 +258,3 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 
 if __name__ == "__main__":
     run_0845pm_analysis()
-from forecast_engine import ForecastEngine
-gann_forecast = ForecastEngine.generate_overnight_gap_forecast(nifty_spot=nifty_close,nifty_fut=banknifty_close,basis=0.0,gift_nifty_price=gift_nifty_evening,global_macro={},iv_skew=1.20,gann_reference_price=18800.0,gann_rings_out=3,gann_tolerance_pct=0.5)
----

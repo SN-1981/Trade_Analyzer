@@ -1,4 +1,4 @@
-﻿# SuTrAna — Forecasting Enhancement Analysis: Cycle / Time-Based Methods (2026-11-25)
+# SuTrAna — Forecasting Enhancement Analysis: Cycle / Time-Based Methods (2026-11-25)
 
 
 ## Executive Summary
@@ -40,15 +40,21 @@ Current deterministic engine: GIFT spread, basis, macro, heavyweights, futures, 
 
 
 ## Implementation Roadmap
-- Phase 1 (Week 1): Gann Square of 9 integration (forecast_engine.py + execute_0845pm_analysis.py; add gann_reference_price, gann_rings_out, gann_tolerance_pct, gann_* output fields, GannSquare9 class, gap_modifier_from_gann).
-- Phase 2 (Weeks 2–3): Hurst + FLD via new cycle_regime_analyzer.py module; band adjuster / opening bias.
-- Phase 3 (Month 2): Pring Special K via interval_feedback_loop.py composite regime.
-- Phase 4: Lunar — skip (decided).
+- Phase 1 (Week 1): **COMPLETE** — Gann Square of 9 integration (`forecast_engine.py`, `execute_0845pm_analysis.py`, `report_html_renderer.py`; `GannSquare9` class, `gann_reference_price`, `gann_rings_out`, `gann_tolerance_pct`, `gann_*` output fields, `gap_modifier_from_gann`, bounded +-8 pts proximity guard preserving core VWAP/OI/Macro weights undiluted).
+- Phase 2 (Weeks 2-3): **COMPLETE** — Hurst + FLD via `cycle_regime_analyzer.py` (`CycleRegimeAnalyzer`, `compute_hurst_exponent`, `compute_fld_indicator`; `band_width_factor` 0.90x–1.10x and `fld_opening_bias` integrated into `forecast_engine.py` and `mobile_desktop_runner.py` with zero dilution to `predicted_gap_pts` or VWAP/OI/RSI/BB).
+- Phase 3 (Month 2): **COMPLETE** — Pring Special K via `interval_feedback_loop.py` (`compute_pring_special_k`, `mobile_desktop_runner.py` historical close series feed, rendered in Adaptive Desk Feedback section).
+- Phase 4: Lunar — **SKIPPED** (decided).
+- Phase 5 (Week 4 — 2026-11-25): **COMPLETE** — Five data-quality and model-activation improvements:
+  - ENH-05: Fix forecast ledger pollution (`is_overnight_prod` guard) & `prev_close` reconstruction from DB (`get_snapshot_close_for_date`).
+  - ENH-06: Wire live GIFT Nifty via NSE cmmkt MCP (`query_nse_gift_nifty_mcp`) + source `macro_shifts` from `mcp_live_feed.json` (not hardcoded).
+  - ENH-07: Seed 6-month NIFTY 50 daily closes from bhavcopy MCP `get_index_history` (`query_nse_index_history`) → unlock Hurst/Pring with 60–120 bars.
+  - ENH-08: Context-aware Gann Square of 9 — suppress resistance/support fade when `FLD_BULLISH_GO` + bullish VWAP (or `FLD_BEARISH_GO` + bearish VWAP) align.
+  - ENH-09: Activate walk-forward OLS regression (`estimate_coefficients_from_history`) once 5+ clean eval pairs exist + audit row + Pring K HTML badge.
 
 
 ## Testing Checklist
-- Unit Gann levels: GannSquare9.key_levels_from_reference(18800, 3).
-- Unit Gann nearest: GannSquare9.nearest_gann_levels(25144, 18800).
-- Unit Gann modifier: GannSquare9.gap_modifier_from_gann(state, +100).
-- Integration forecast output includes gann_* fields; predicted_gap adjusted near S/R.
-- Report rendering: Gann section in execute_0845pm report.
+- [x] Unit Gann levels: `GannSquare9.key_levels_from_reference(18800, 3)` (`test_27_gann_square9_and_pring_special_k`).
+- [x] Unit Gann nearest: `GannSquare9.nearest_gann_levels(25144, 18800)`.
+- [x] Unit Gann modifier: `GannSquare9.gap_modifier_from_gann(state, +100)`.
+- [x] Integration forecast output includes `gann_*` fields; predicted gap bounded near S/R without diluting VWAP/HW/Futures/PCR.
+- [x] Report rendering: Gann section in `render_markdown_forecast_audit`, `execute_0845pm_analysis.py`, and `report_html_renderer.py`, plus Pring Special K in `interval_feedback_loop.py`.

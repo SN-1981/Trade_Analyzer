@@ -194,6 +194,7 @@ def refresh_mcp_bridge() -> bool:
         bnifty = remote_quotes.get("NSE:NIFTY BANK")
         nifty_ohlc = None
         bnifty_ohlc = None
+        gift_nifty = existing_data.get("gift_nifty")
 
         stocks_ltp = {}
         for t in stock_tickers:
@@ -215,7 +216,36 @@ def refresh_mcp_bridge() -> bool:
                     "source": "KITE_REMOTE_MCP"
                 }
 
-        # 3. Secondary Fallback for Indices if Kite Remote MCP was missed
+        # 3. Secondary Fallback for Indices & Stocks via Official NSE MCP Servers + HTTP
+        if nifty is None or bnifty is None or gift_nifty is None:
+            try:
+                from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
+                if nifty is None or bnifty is None:
+                    cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
+                    if nifty is None and cmmkt_res.get("nifty_50") is not None:
+                        nifty = float(cmmkt_res["nifty_50"])
+                        nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+                    if bnifty is None and cmmkt_res.get("bank_nifty") is not None:
+                        bnifty = float(cmmkt_res["bank_nifty"])
+                        bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
+                    if cmmkt_res.get("gift_nifty") is not None:
+                        gift_nifty = float(cmmkt_res["gift_nifty"])
+                if gift_nifty is None:
+                    gift_nifty = query_nse_gift_nifty_mcp(timeout=5)
+            except Exception:
+                pass
+
+        missing_stocks = [t for t in sorted(stock_tickers) if t not in stocks_ltp or f"NSE:{t}" not in remote_quotes]
+        if missing_stocks:
+            try:
+                from kite_mcp_server import query_nse_bhavcopy_mcp
+                bhav_quotes = query_nse_bhavcopy_mcp(missing_stocks, timeout=8)
+                for sym, close_px in bhav_quotes.items():
+                    if sym not in remote_quotes and close_px > 0:
+                        stocks_ltp[sym] = close_px
+            except Exception:
+                pass
+
         if nifty is None or bnifty is None:
             cookie_jar = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
@@ -319,6 +349,11 @@ def refresh_mcp_bridge() -> bool:
         }
         if "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
+        if gift_nifty is not None:
+            payload["gift_nifty"] = gift_nifty
+        for _mk in ("us_10y_change_bp", "brent_pct", "dxy_pct"):
+            if _mk in existing_data:
+                payload[_mk] = existing_data[_mk]
 
         with open(MCP_BRIDGE_PATH, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
@@ -913,6 +948,23 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     _, opt_sum_pre = CanonicalReportAssembler.build_options_matrix_table(options_legs)
     _, swing_sum_pre = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
+    # ENH-07: Seed 6-month Nifty 50 closes from bhavcopy MCP when DB has <60 daily bars
+    hist_closes = []
+    try:
+        hist_closes = portfolio.get_historical_nifty_closes(limit=180)
+    except Exception:
+        hist_closes = []
+    if len(hist_closes) < 60:
+        try:
+            from kite_mcp_server import query_nse_index_history
+            bhav_hist = query_nse_index_history(index_name="Nifty 50", months=6, timeout=8)
+            if bhav_hist and len(bhav_hist) > len(hist_closes):
+                hist_closes = bhav_hist
+        except Exception:
+            pass
+    if not hist_closes or hist_closes[-1] != nifty_spot:
+        hist_closes.append(float(nifty_spot))
+
     feedback = feedback_loop.compute_feedback(
         curr_timestamp=timestamp_str,
         curr_nifty=nifty_spot,
@@ -925,7 +977,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         prior_state=prior_state,
         technical_indicators=tech_bundle,
         options_greeks=portfolio_greeks,
-        derivatives_data=deriv_bundle
+        derivatives_data=deriv_bundle,
+        close_series=hist_closes
     )
     feedback_md = feedback_loop.render_markdown_section(feedback)
     feedback_loop.append_journal(feedback)
@@ -1053,7 +1106,17 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         if not pending and interval_num in (0, 1):
             pending = portfolio.get_pending_forecasts(target_date=current_date_str, target_interval=0)
         for p_fcst in pending:
-            prev_close = p_fcst.get("predicted_band_low", nifty_spot) + 60.0 - p_fcst.get("predicted_gap_pts", 0.0)
+            # ENH-05: Date guard — only evaluate prior-day / due overnight forecasts
+            gen_date = str(p_fcst.get("generation_date", "") or "")
+            tgt_date = str(p_fcst.get("target_date", "") or "")
+            if tgt_date and tgt_date > current_date_str:
+                continue
+            if gen_date and gen_date > current_date_str:
+                continue
+            # ENH-05: Reconstruct prev_close from actual DB snapshot (never band_low + 60 - gap)
+            prev_close = portfolio.get_snapshot_close_for_date(gen_date or current_date_str)
+            if not prev_close:
+                prev_close = float((nifty_ohlc or {}).get("previousClose") or nifty_spot)
             eval_res = forecast_engine.evaluate_realized_forecast(
                 forecast=p_fcst,
                 realized_spot=nifty_spot,
@@ -1092,17 +1155,27 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     if bias_offset is None:
         bias_offset = float(rolling_metrics.get("current_bias_offset", 0.0)) if rolling_metrics else 0.0
 
-    if "08:45" in timestamp_str or "20:45" in timestamp_str or interval_num == 25 or "--test" in sys.argv:
+    is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str or interval_num == 25) and ("--test" not in sys.argv)
+    if is_overnight_prod or "--test" in sys.argv:
+        # ENH-06: Source macro_shifts & GIFT Nifty from live feed (no hardcoded positive bias)
         macro_shifts = {
-            "us_10y_change_bp": 1.5,
-            "brent_pct": 0.4,
-            "dxy_pct": 0.1
+            "us_10y_change_bp": float(mcp_data.get("us_10y_change_bp", 0.0) or 0.0),
+            "brent_pct": float(mcp_data.get("brent_pct", 0.0) or 0.0),
+            "dxy_pct": float(mcp_data.get("dxy_pct", 0.0) or 0.0),
         }
+        gift_nifty_live = mcp_data.get("gift_nifty")
+        if not gift_nifty_live:
+            try:
+                from kite_mcp_server import query_nse_gift_nifty_mcp
+                gift_nifty_live = query_nse_gift_nifty_mcp(timeout=5)
+            except Exception:
+                gift_nifty_live = None
+
         latest_forecast = forecast_engine.generate_overnight_gap_forecast(
             nifty_spot=nifty_spot,
             nifty_fut=nifty_fut_val,
             basis=n_basis,
-            gift_nifty_price=mcp_data.get("gift_nifty"),
+            gift_nifty_price=gift_nifty_live,
             global_macro=macro_shifts,
             iv_skew=1.20,
             rolling_bias_offset=bias_offset,
@@ -1110,13 +1183,25 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             heavyweights_confluence=heavyweights_confluence,
             futures_buildup=fut_buildup,
             vwap_spread_pct=n_vwap_spread,
-            pcr_oi=snapshot_dict.get("pcr_oi", 1.05)
+            pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
+            close_series=hist_closes
         )
+        # ENH-09: Activate Walk-Forward OLS audit when >=5 clean eval pairs exist
         try:
-            portfolio.record_forecast(latest_forecast)
-            log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
-        except Exception as _fge:
-            log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
+            clean_pairs = portfolio.get_clean_eval_pairs(limit=30)
+            ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
+            if ols_cal:
+                latest_forecast["ols_calibration"] = ols_cal
+        except Exception:
+            pass
+
+        # ENH-05: Only persist to forecast_ledger on clean 20:45 production runs (never --test)
+        if is_overnight_prod:
+            try:
+                portfolio.record_forecast(latest_forecast)
+                log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
+            except Exception as _fge:
+                log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
 
     # FIX H9 — Wrap assemble_report in try/except AssertionError for push size overflow.
     # On failure, truncate push_summary_note and retry once.
