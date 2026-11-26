@@ -722,9 +722,6 @@ class MultiMCPConnector:
         Distinguishes active market hours from closed/holiday states, and validates
         whether local feed files or API endpoints are genuinely active, in standby, or stale.
         """
-        # 1. Kite status
-        kite_status = "Active (STRICT READ-ONLY)" if self.is_kite_connected() else "Standby (No Active Token, READ-ONLY GUARD ACTIVE)"
-
         # Check market calendar status
         is_trading_day = True
         try:
@@ -734,16 +731,30 @@ class MultiMCPConnector:
         except Exception:
             pass
 
+        # Read bridge feed once for both Kite Remote MCP and NSE MCP #1 status
+        bridge_data = read_mcp_bridge_data(max_age_sec=None)
+        script_dir = os.path.dirname(__file__)
+        feed_path = os.path.join(script_dir, "mcp_live_feed.json") if script_dir else "mcp_live_feed.json"
+        file_age = time.time() - os.path.getmtime(feed_path) if os.path.exists(feed_path) else 999999
+
+        # 1. Kite status (Direct KiteConnect SDK OR Kite Remote MCP via bridge)
+        if self.is_kite_connected():
+            kite_status = "Active (STRICT READ-ONLY)"
+        elif bridge_data and (bridge_data.get("source") == "MCP_BRIDGE" or bridge_data.get("nifty_50")):
+            if not is_trading_day:
+                kite_status = "Standby (Remote MCP / Exchange Closed, READ-ONLY GUARD ACTIVE)"
+            elif file_age <= 5400:
+                kite_status = "Active (Remote MCP, READ-ONLY GUARD ACTIVE)"
+            else:
+                kite_status = f"Standby (Remote MCP Cached {int(file_age // 60)}m ago, READ-ONLY GUARD ACTIVE)"
+        else:
+            kite_status = "Standby (No Active Token, READ-ONLY GUARD ACTIVE)"
+
         # 2. NSE MCP #1 (Bridge Feed: mcp_live_feed.json)
         if not self.nse_mcp_1_enabled:
             nse1_status = "Disabled"
         else:
-            bridge_data = read_mcp_bridge_data(max_age_sec=None)
             if bridge_data:
-                script_dir = os.path.dirname(__file__)
-                feed_path = os.path.join(script_dir, "mcp_live_feed.json") if script_dir else "mcp_live_feed.json"
-                file_age = time.time() - os.path.getmtime(feed_path) if os.path.exists(feed_path) else 999999
-                
                 if not is_trading_day:
                     nse1_status = "Standby (Preserved Settlement Tape)"
                 elif file_age <= 300:

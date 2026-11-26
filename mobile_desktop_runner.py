@@ -769,6 +769,17 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     # Phase D: Update option legs using Live Kite Option Quotes (if available in MCP data)
     # Phase D: Update option legs using Live Kite Option Quotes or Dynamic Fallback
+    #
+    # SESSION GUARD: NSE options are NOT traded during pre-open (09:02–09:14 AM).
+    # Kite returns indicative/pre-open prices and BSM would use pre-open spot —
+    # neither is an authentic, exchange-cleared option price.
+    # We only mark options to market from 09:15 AM onwards (continuous session).
+    # Before that, prev_prem/curr_prem remain at the prior session's official close.
+    _ist_now = get_ist_now()
+    _now_hhmm = _ist_now.hour * 60 + _ist_now.minute  # minutes since midnight IST
+    _OPTIONS_SESSION_OPEN_MINS = 9 * 60 + 15           # 09:15 AM IST
+    _options_market_live = (_now_hhmm >= _OPTIONS_SESSION_OPEN_MINS)
+
     mcp_options = mcp_data.get("options_data", {})
     import sqlite3 as _sqlite3
     _db_path = getattr(portfolio, "db_path", None) or os.path.join(
@@ -779,84 +790,94 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     except ImportError:
         OptionGreeksEngine = None
 
-    try:
-        with _sqlite3.connect(_db_path) as _conn:
-            _conn.row_factory = _sqlite3.Row
-            _now_str = get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
-            cur = _conn.cursor()
-            cur.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'")
-            active_rows = [dict(r) for r in cur.fetchall()]
+    if not _options_market_live:
+        # Pre-open: do NOT update curr_prem — log and preserve prior-close settlement values
+        log_telemetry(
+            "OPTIONS_LIVE_QUOTE",
+            f"Pre-open session ({_ist_now.strftime('%H:%M')} IST < 09:15). "
+            "Options MTM skipped — displaying prior-session official close premiums. "
+            "Live mark-to-market begins at 09:15 AM.",
+            level="INFO"
+        )
+    else:
+        try:
+            with _sqlite3.connect(_db_path) as _conn:
+                _conn.row_factory = _sqlite3.Row
+                _now_str = _ist_now.strftime("%Y-%m-%d %H:%M:%S")
+                cur = _conn.cursor()
+                cur.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'")
+                active_rows = [dict(r) for r in cur.fetchall()]
 
-            missing_legs = []
-            updated_count = 0
+                missing_legs = []
+                updated_count = 0
 
-            for leg in active_rows:
-                l_name = leg.get("name", "")
-                l_inst = leg.get("instrument_id", "")
-                found_quote = None
-
-                # 1. Match from mcp_options by exact name or instrument_id
-                for m_k, m_v in mcp_options.items():
-                    if m_k == l_name or (isinstance(m_v, dict) and m_v.get("instrument") and m_v.get("instrument") == l_inst):
-                        found_quote = m_v
-                        break
-
-                if found_quote is not None:
-                    c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
-                    p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
-                    if c_prem is not None:
-                        _conn.execute(
-                            "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                            (float(p_prem), float(c_prem), _now_str, l_name)
-                        )
-                        updated_count += 1
-                else:
-                    missing_legs.append(leg)
-
-            # 2. For legs missing in mcp_options, query Kite Remote MCP directly or compute BSM price
-            if missing_legs:
-                inst_list = [leg.get("instrument_id") for leg in missing_legs if leg.get("instrument_id")]
-                direct_quotes = {}
-                if inst_list:
-                    try:
-                        direct_quotes = query_kite_remote_mcp(inst_list, timeout=6)
-                    except Exception:
-                        direct_quotes = {}
-
-                for leg in missing_legs:
+                for leg in active_rows:
                     l_name = leg.get("name", "")
                     l_inst = leg.get("instrument_id", "")
-                    c_prem = direct_quotes.get(l_inst) if l_inst else None
+                    found_quote = None
 
-                    if c_prem is not None:
-                        p_prem = float(leg.get("curr_prem") or c_prem)
-                        _conn.execute(
-                            "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                            (p_prem, float(c_prem), _now_str, l_name)
-                        )
-                        updated_count += 1
-                    elif OptionGreeksEngine is not None:
-                        # Dynamic Black-Scholes pricing fallback for the missing active leg
-                        u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
-                        stk = float(leg.get("strike_price", 0.0))
-                        opt_t = str(leg.get("option_type", "CE")).upper()
-                        exp_s = str(leg.get("expiry_date") or "")[:10]
+                    # 1. Match from mcp_options by exact name or instrument_id
+                    for m_k, m_v in mcp_options.items():
+                        if m_k == l_name or (isinstance(m_v, dict) and m_v.get("instrument") and m_v.get("instrument") == l_inst):
+                            found_quote = m_v
+                            break
+
+                    if found_quote is not None:
+                        c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
+                        p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
+                        if c_prem is not None:
+                            _conn.execute(
+                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
+                                (float(p_prem), float(c_prem), _now_str, l_name)
+                            )
+                            updated_count += 1
+                    else:
+                        missing_legs.append(leg)
+
+                # 2. For legs missing in mcp_options, query Kite Remote MCP directly or compute BSM price
+                if missing_legs:
+                    inst_list = [leg.get("instrument_id") for leg in missing_legs if leg.get("instrument_id")]
+                    direct_quotes = {}
+                    if inst_list:
                         try:
-                            days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - get_ist_now().date()).days)
+                            direct_quotes = query_kite_remote_mcp(inst_list, timeout=6)
                         except Exception:
-                            days = 5.0
-                        bs_prem = round(OptionGreeksEngine.black_scholes_price(u_spot, stk, days / 365.0, 0.07, 0.14, opt_t), 2)
-                        p_prem = float(leg.get("curr_prem") or bs_prem)
-                        _conn.execute(
-                            "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                            (p_prem, float(bs_prem), _now_str, l_name)
-                        )
-                        updated_count += 1
+                            direct_quotes = {}
 
-            _conn.commit()
-            log_telemetry("OPTIONS_LIVE_QUOTE", f"Updated {updated_count} active option legs from live Kite MCP feed / BSM pricing.", level="INFO")
-    except Exception as _oe:
-        log_telemetry("OPTIONS_LIVE_QUOTE", f"Could not update option premiums: {_oe}", level="WARN")
+                    for leg in missing_legs:
+                        l_name = leg.get("name", "")
+                        l_inst = leg.get("instrument_id", "")
+                        c_prem = direct_quotes.get(l_inst) if l_inst else None
+
+                        if c_prem is not None:
+                            p_prem = float(leg.get("curr_prem") or c_prem)
+                            _conn.execute(
+                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
+                                (p_prem, float(c_prem), _now_str, l_name)
+                            )
+                            updated_count += 1
+                        elif OptionGreeksEngine is not None:
+                            # Dynamic Black-Scholes pricing fallback (continuous session only — guard above ensures this)
+                            u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
+                            stk = float(leg.get("strike_price", 0.0))
+                            opt_t = str(leg.get("option_type", "CE")).upper()
+                            exp_s = str(leg.get("expiry_date") or "")[:10]
+                            try:
+                                days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - _ist_now.date()).days)
+                            except Exception:
+                                days = 5.0
+                            bs_prem = round(OptionGreeksEngine.black_scholes_price(u_spot, stk, days / 365.0, 0.07, 0.14, opt_t), 2)
+                            p_prem = float(leg.get("curr_prem") or bs_prem)
+                            _conn.execute(
+                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
+                                (p_prem, float(bs_prem), _now_str, l_name)
+                            )
+                            updated_count += 1
+
+                _conn.commit()
+                log_telemetry("OPTIONS_LIVE_QUOTE", f"Updated {updated_count} active option legs from live Kite MCP feed / BSM pricing.", level="INFO")
+        except Exception as _oe:
+            log_telemetry("OPTIONS_LIVE_QUOTE", f"Could not update option premiums: {_oe}", level="WARN")
 
     # Re-fetch options legs after mark-to-market so report reflects updated values
     options_legs = portfolio.get_options_legs()
@@ -1718,7 +1739,18 @@ def run_scheduler_loop():
         status_tag = "OPEN_REGULAR" if is_trading_day else "CLOSED_STANDBY"
 
         if seconds_until_next > 120:
-            # More than 120 seconds away: sleep 30 seconds, NO heartbeat log
+            # More than 120 seconds away: sleep 30 seconds, NO heartbeat log.
+            # Periodic stale-data refresh: if mcp_live_feed.json is older than
+            # 90 minutes during a trading day, re-refresh proactively so the
+            # forecast engine never starts from an overnight-stale snapshot.
+            if is_trading_day:
+                try:
+                    bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
+                    if bridge_data is None:
+                        log_telemetry("MCP_BRIDGE", "mcp_live_feed.json stale (>90 min) — proactive background refresh...", level="INFO")
+                        refresh_mcp_bridge()
+                except Exception:
+                    pass
             time.sleep(30)
 
         elif seconds_until_next >= 60:
@@ -1777,11 +1809,12 @@ if __name__ == "__main__":
     next_dt, next_desc, next_delta = get_next_scheduled_event(ist_now)
 
     # 4. Refresh MCP Connections & Pre-Load Market Data on Process Launch
+    # Always attempt refresh unconditionally — exchange-closed runs return None gracefully
+    # and the stale-data path in get_spot_indices_impl() already handles that correctly.
     mcp_connector.refresh_connections(logger=log_telemetry)
-    if is_trading_day:
-        refresh_mcp_bridge()
-    else:
-        log_telemetry("HOLIDAY_STANDBY", f"Market Closed: {session_desc}. Live tick ingestion skipped; prior session closing tape preserved.", level="INFO")
+    refresh_mcp_bridge()
+    if not is_trading_day:
+        log_telemetry("HOLIDAY_STANDBY", f"Market Closed: {session_desc}. MCP refreshed (may return prior-close data); live tick ingestion paused.", level="INFO")
 
     # Print Cockpit Banner
     print_cockpit_banner(pid, ist_now, session_desc, next_dt, next_desc, next_delta)
