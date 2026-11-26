@@ -104,7 +104,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
 
         self.assertGreaterEqual(len(heavyweights), 10, "Top 10 Heavyweights must be present")
         self.assertGreaterEqual(len(swings), 10, "Top 10 Swing assets must be present")
-        self.assertGreaterEqual(len(options), 4, "Strangle wings must be present")
+        realized = portfolio.get_realized_options_trades()
+        self.assertTrue(
+            len(options) >= 4 or len(realized) >= 4,
+            "Either active strangle wings or settled realized trades must be present"
+        )
 
         # Verify HDFCBANK post-split floor
         hdfc = next((h for h in heavyweights if h["ticker"] == "HDFCBANK"), None)
@@ -444,7 +448,10 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertGreater(pe_greeks["pos_theta_daily"], 0.0)
 
         # 3. Portfolio Greeks Aggregation
-        active_legs = portfolio.get_options_legs()
+        active_legs = portfolio.get_options_legs() or [
+            {"name": "Nifty 26,000 CE", "underlying": "NIFTY", "option_type": "CE", "strike_price": 26000.0, "curr_prem": 55.0, "lot_qty": 75, "expiry_date": "2026-12-01"},
+            {"name": "Nifty 25,000 PE", "underlying": "NIFTY", "option_type": "PE", "strike_price": 25000.0, "curr_prem": 50.0, "lot_qty": 75, "expiry_date": "2026-12-01"},
+        ]
         p_greeks = options_greeks_engine.evaluate_portfolio_greeks(
             options_legs=active_legs,
             nifty_spot=25514.30,
@@ -1147,6 +1154,118 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(oi_res["put_wall_strike"], 25900.0)
         self.assertEqual(oi_res["tot_ce_oi"], 7700000.0)
         self.assertEqual(oi_res["tot_pe_oi"], 7200000.0)
+
+    def test_35_expiry_day_settlement(self):
+        """Verifies settle_expiring_options settles expiring legs at intrinsic value and archives them."""
+        import tempfile, os, shutil
+        from portfolio_manager import PortfolioManager
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            db_copy = os.path.join(tmp_dir, "test_exp.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as conn:
+                # Ensure a clean slate with a known expiring leg for 2026-11-26
+                conn.execute("DELETE FROM options_legs")
+                conn.execute(
+                    "INSERT INTO options_legs (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at, underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("Nifty 26,050 CE", 75, 8.0, 9.0, 8.96, 150000.0, "ACTIVE", "ACTIVE", "2026-11-26 15:30:00", "NIFTY", "2026-11-26", 26050.0, "CE", 1, 75, "NFO:NIFTY26N2626050CE")
+                )
+                conn.commit()
+            settled = pm.settle_expiring_options(nifty_spot=25950.0, banknifty_spot=63800.0, session_date="2026-11-26", is_post_close=True)
+            self.assertEqual(len(settled), 1)
+            self.assertEqual(settled[0]["exit_prem"], 0.0)  # OTM CE expires worthless
+            self.assertEqual(settled[0]["gross_pnl"], 600.0)
+            self.assertEqual(settled[0]["close_reason"], "EXPIRED_SETTLED")
+            self.assertEqual(len(pm.get_options_legs()), 0)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_36_forward_strike_forecast_and_learning_loop(self):
+        """Verifies live forward strike forecasting, M2/M3 walls, and closed-loop containment learning."""
+        import tempfile, os, shutil
+        from forecast_engine import ForecastEngine
+        from portfolio_manager import PortfolioManager
+
+        # 1. Fact-only check: empty horizons -> available=False (no assumed callouts)
+        empty_res = ForecastEngine.build_forward_horizon_analysis(25900.0, {})
+        self.assertFalse(empty_res["available"])
+
+        # 2. Real chain rows -> WK1 strike forecast + M2 far wall
+        horizons = {
+            "WK1_NEXT": {
+                "expiry": "2026-12-01",
+                "dte": 5,
+                "chain": [
+                    {"strike": 25500.0, "option_type": "PE", "oi": 3000000, "ltp": 42.0},
+                    {"strike": 25600.0, "option_type": "PE", "oi": 1800000, "ltp": 58.0},
+                    {"strike": 26200.0, "option_type": "CE", "oi": 1900000, "ltp": 52.0},
+                    {"strike": 26300.0, "option_type": "CE", "oi": 3400000, "ltp": 36.0},
+                ],
+            },
+            "M2_FAR": {
+                "expiry": "2027-01-25",
+                "dte": 60,
+                "chain": [
+                    {"strike": 25000.0, "option_type": "PE", "oi": 2200000, "ltp": 210.0},
+                    {"strike": 27000.0, "option_type": "CE", "oi": 2600000, "ltp": 195.0},
+                ],
+            },
+        }
+        res = ForecastEngine.build_forward_horizon_analysis(25900.0, horizons, hurst_h=0.5, daily_sigma=0.008)
+        self.assertTrue(res["available"])
+        self.assertEqual(len(res["strike_forecasts"]), 1)
+        self.assertEqual(len(res["far_walls"]), 1)
+        self.assertEqual(res["far_walls"][0]["call_wall_strike"], 27000.0)
+        self.assertEqual(res["far_walls"][0]["put_wall_strike"], 25000.0)
+
+        # 3. Learning loop persistence + evaluation
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            db_copy = os.path.join(tmp_dir, "test_fwd.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            sf = res["strike_forecasts"][0]
+            pm.record_forward_strike_forecast({"created_date": "2026-11-26", **sf})
+            evals = pm.evaluate_due_forward_strike_forecasts("2026-12-01", 25920.0)
+            self.assertEqual(len(evals), 1)
+            self.assertTrue(evals[0]["contained"])
+            stats = pm.get_forward_strike_learning_stats()
+            self.assertEqual(stats["total_evaluated"], 1)
+            self.assertEqual(stats["win_rate_pct"], 100.0)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_37_stock_specific_fno_derivatives(self):
+        """Verifies F&O stocks use their own futures basis/CoC/OI buildup rather than index fallback."""
+        from stock_action_engine import StockActionEngine
+
+        dixon = {
+            "ticker": "DIXON",
+            "asset_type": "SWING",
+            "entry_price": 13420.0,
+            "current_spot": 12950.0,
+            "safe_floor": 12800.0,
+            "target_price": 15835.0,
+            "days_active": 20,
+            "status": "ACTIVE",
+        }
+        thresholds = {"entry_threshold": 63.3, "accumulate_threshold": 39.1, "trim_threshold": -39.1, "exit_threshold": -63.3}
+        stock_derivs = {
+            "DIXON": {"fut_ltp": 12910.0, "basis": -40.0, "coc_pct": -3.5, "fut_oi": 1500000, "fut_oi_delta": 85000.0}
+        }
+        # Even with bullish Nifty index basis (+35) & CoC (+7.0%), DIXON uses its own bearish F&O
+        res = StockActionEngine.evaluate_portfolio(
+            assets=[dixon],
+            thresholds=thresholds,
+            market_basis=35.0,
+            market_coc=7.0,
+            market_direction="BULLISH",
+            stock_derivatives=stock_derivs,
+        )[0]
+        self.assertEqual(res["deriv_source"], "STOCK_FNO")
+        self.assertLess(res["deriv_score"], 0.0)
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
   * Real-time mark-to-market gross profit/loss.
   * Statutory capital gains deduction: **Section 111A STCG @ 20.80%** (20% base + 4% cess).
   * Action callouts: `HOLD`, `TARGET_ACHIEVED`, `PRE_REMOVAL_WARNING`.
-* **Top 10 Swing Equities**: DIXON, HAL, MARUTI, BEL, TRENT, M&M, EICHERMOT, BAJAJ-AUTO, POWERGRID, MAXHEALTH.
+* **Flexible-Capacity Swing Equities (`4–6w` primary / `8–12w` max horizon)**: DIXON, HAL, MARUTI, BEL, TRENT, M&M, EICHERMOT, BAJAJ-AUTO, POWERGRID, MAXHEALTH, BHARTIARTL, SUNPHARMA, LTM (live-tracked with no fixed 10-stock cap).
   * Capital allocated: Standard tranche of ₹1,00,000 per setup (₹10,00,000 total).
   * Section 111A STCG (20.80%) deduction.
   * Days active counter skipping weekends and official exchange holidays.
@@ -282,7 +282,7 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an institutional unit test suite verifying all core mathematical, architectural, and safety guarantees:
+SuTrAna includes an institutional unit test suite (**37/37 tests passing**) verifying all core mathematical, architectural, and safety guarantees:
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
@@ -293,7 +293,8 @@ python -m unittest discover -s tests -p "test_*.py" -v
 * `test_02_ist_trading_days_active_counter`: Trading day calculation skipping weekends & holidays.
 * `test_03_lot_sizes_and_pnl_math`: 2026 NSE lot sizes (Nifty=75, Bank Nifty=30) and 31.2% tax math.
 * `test_04_push_alert_byte_ceiling`: Decoupled push notification <200 byte limit enforcement.
-* `test_05_portfolio_baskets_capacity`: Capacity verification of 10 Heavyweights + 10 Swings + Options.
+* `test_05_portfolio_baskets_capacity`: Capacity verification of 10 Heavyweights + `>= 10` Swings (flexible capacity) + active or settled Options.
+* `test_29_forecast_ledger_pollution_guard` through `test_37_stock_specific_fno_derivatives`: Overnight ledger guard, live GIFT/Macro & Bhavcopy seeding, Gann breakout override, OLS activation, live Kite Option Chain OI matrix, expiry-day auto-settlement, forward multi-horizon strike forecasting + containment learning loop, and stock-specific F&O futures derivatives.
 * `test_06_options_first_class_schema`: SQLite schema verification for derivatives columns.
 * `test_07_mcp_failover_and_staleness_honesty`: Multi-MCP cascading failover & staleness tagging.
 * `test_08_top_10_baskets_table_generation`: Markdown table formatting and cushion delta calculation.

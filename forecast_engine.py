@@ -694,6 +694,188 @@ class ForecastEngine:
 
         return "\n".join(md)
 
+    @staticmethod
+    def build_forward_horizon_analysis(
+        spot_price: float,
+        horizons_data: Dict[str, Any],
+        hurst_h: float = 0.5,
+        daily_sigma: float = 0.008,
+        safety_multiplier: float = 1.0,
+        india_vix: float = 15.0,
+    ) -> Dict[str, Any]:
+        """
+        Builds strictly factual multi-horizon strike forecasts (WK1_NEXT, WK2_MID, M1_MONTHLY)
+        and 2-3M institutional OI wall summaries (M2_FAR, M3_FAR) from live Kite Option Chain quotes.
+        Zero assumed/synthetic callouts: horizons without live chain quotes are omitted.
+        """
+        if not spot_price or spot_price <= 0 or not horizons_data:
+            return {"strike_forecasts": [], "far_walls": [], "available": False}
+
+        try:
+            from options_greeks import OptionGreeksEngine
+        except ImportError:
+            OptionGreeksEngine = None
+
+        sigma = max(0.003, min(0.035, float(daily_sigma or 0.008)))
+        h_exp = max(0.35, min(0.75, float(hurst_h or 0.5)))
+        mult = max(0.85, min(1.30, float(safety_multiplier or 1.0)))
+        vix_iv = max(0.08, min(0.45, float(india_vix or 15.0) / 100.0))
+
+        strike_forecasts: List[Dict[str, Any]] = []
+        far_walls: List[Dict[str, Any]] = []
+
+        for label in ("WK1_NEXT", "WK2_MID", "M1_MONTHLY", "M2_FAR", "M3_FAR"):
+            h_obj = horizons_data.get(label)
+            if not isinstance(h_obj, dict) or not h_obj.get("chain"):
+                continue
+            chain = [r for r in h_obj["chain"] if float(r.get("ltp") or 0) > 0 and float(r.get("oi") or 0) > 0]
+            if not chain:
+                continue
+            exp_s = str(h_obj.get("expiry", ""))[:10]
+            dte = max(1, int(h_obj.get("dte", 7)))
+
+            ce_rows = [r for r in chain if str(r.get("option_type", "")).upper() == "CE"]
+            pe_rows = [r for r in chain if str(r.get("option_type", "")).upper() == "PE"]
+            if not ce_rows or not pe_rows:
+                continue
+
+            tot_ce_oi = sum(float(r["oi"]) for r in ce_rows)
+            tot_pe_oi = sum(float(r["oi"]) for r in pe_rows)
+            pcr_oi = round(tot_pe_oi / tot_ce_oi, 2) if tot_ce_oi > 0 else 0.0
+            call_wall = max(ce_rows, key=lambda r: float(r["oi"]))
+            put_wall = max(pe_rows, key=lambda r: float(r["oi"]))
+
+            if label in ("M2_FAR", "M3_FAR"):
+                far_walls.append({
+                    "horizon_label": label,
+                    "expiry": exp_s,
+                    "dte": dte,
+                    "call_wall_strike": float(call_wall["strike"]),
+                    "call_wall_oi": float(call_wall["oi"]),
+                    "call_wall_ltp": float(call_wall["ltp"]),
+                    "put_wall_strike": float(put_wall["strike"]),
+                    "put_wall_oi": float(put_wall["oi"]),
+                    "put_wall_ltp": float(put_wall["ltp"]),
+                    "pcr_oi": pcr_oi,
+                })
+                continue
+
+            # Hurst-scaled expected range for WK1 / WK2 / M1
+            expected_move = float(spot_price) * sigma * (dte ** h_exp) * 1.45 * mult
+            target_ce = float(spot_price) + expected_move
+            target_pe = float(spot_price) - expected_move
+
+            otm_ces = [r for r in ce_rows if float(r["strike"]) > float(spot_price)] or ce_rows
+            otm_pes = [r for r in pe_rows if float(r["strike"]) < float(spot_price)] or pe_rows
+
+            best_ce = min(otm_ces, key=lambda r: abs(float(r["strike"]) - target_ce))
+            best_pe = min(otm_pes, key=lambda r: abs(float(r["strike"]) - target_pe))
+
+            ce_theta = 0.0
+            pe_theta = 0.0
+            ce_delta = 0.0
+            pe_delta = 0.0
+            if OptionGreeksEngine is not None:
+                g_ce = OptionGreeksEngine.calculate_leg_greeks(
+                    spot_price, float(best_ce["strike"]), dte, "CE", float(best_ce["ltp"]), lot_qty=75, default_vix=india_vix
+                )
+                g_pe = OptionGreeksEngine.calculate_leg_greeks(
+                    spot_price, float(best_pe["strike"]), dte, "PE", float(best_pe["ltp"]), lot_qty=75, default_vix=india_vix
+                )
+                ce_theta = abs(float(g_ce.get("contract_theta_daily", 0.0)))
+                pe_theta = abs(float(g_pe.get("contract_theta_daily", 0.0)))
+                ce_delta = abs(float(g_ce.get("contract_delta", 0.0)))
+                pe_delta = abs(float(g_pe.get("contract_delta", 0.0)))
+
+            total_credit = round(float(best_ce["ltp"]) + float(best_pe["ltp"]), 2)
+            daily_decay_pts = round(total_credit / dte, 2)
+            strike_forecasts.append({
+                "horizon_label": label,
+                "target_expiry": exp_s,
+                "dte": dte,
+                "spot_at_forecast": round(float(spot_price), 2),
+                "hurst_h": round(h_exp, 3),
+                "daily_sigma": round(sigma, 5),
+                "safety_multiplier": round(mult, 2),
+                "ce_strike": float(best_ce["strike"]),
+                "pe_strike": float(best_pe["strike"]),
+                "ce_entry_prem": round(float(best_ce["ltp"]), 2),
+                "pe_entry_prem": round(float(best_pe["ltp"]), 2),
+                "total_credit_pts": total_credit,
+                "daily_decay_pts": daily_decay_pts,
+                "ce_theta_day": round(ce_theta, 2),
+                "pe_theta_day": round(pe_theta, 2),
+                "ce_delta": round(ce_delta, 2),
+                "pe_delta": round(pe_delta, 2),
+                "call_wall_strike": float(call_wall["strike"]),
+                "put_wall_strike": float(put_wall["strike"]),
+                "pcr_oi": pcr_oi,
+            })
+
+        return {
+            "available": bool(strike_forecasts or far_walls),
+            "strike_forecasts": strike_forecasts,
+            "far_walls": far_walls,
+        }
+
+    @staticmethod
+    def render_markdown_forward_strikes(
+        fwd_analysis: Optional[Dict[str, Any]],
+        learning_stats: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Renders factual multi-horizon strike forecast & 2-3M institutional OI walls."""
+        lines = ["\n#### 📅 FORWARD MULTI-HORIZON STRIKE FORECAST & 2–3M INSTITUTIONAL WALLS"]
+        stats = learning_stats or {}
+        n_eval = int(stats.get("total_evaluated", 0) or 0)
+        pending_n = int(stats.get("pending_count", 0) or 0)
+        mult = float(stats.get("safety_multiplier", 1.0) or 1.0)
+        if n_eval > 0:
+            lines.append(
+                f"> 🧠 **Forward Strike Learning Loop:** Evaluated: **{n_eval}** | "
+                f"Containment Win Rate: **{stats.get('win_rate_pct', 0.0):.1f}%** | "
+                f"Avg Net Credit: **{stats.get('avg_net_pts', 0.0):+.1f} pts** | "
+                f"Adaptive Width Multiplier: `{mult:.2f}x` *(Pending: {pending_n})*\n"
+            )
+        else:
+            lines.append(
+                f"> 🧠 **Forward Strike Learning Loop:** Evaluated: `0` *(Collecting forward expiries — Pending: {pending_n})* | "
+                f"Width Multiplier: `{mult:.2f}x` *(Fact-only mode: zero assumed strikes)*\n"
+            )
+
+        if not fwd_analysis or not fwd_analysis.get("available"):
+            lines.append("*Live forward Kite option chain quotes unavailable for this run — no assumed strike callouts generated.*\n")
+            return "\n".join(lines)
+
+        sf = fwd_analysis.get("strike_forecasts") or []
+        if sf:
+            lines.append("| Horizon | Expiry (DTE) | Forecast PE / CE Strikes | Live Credit (PE + CE) | Avg Decay / Day | Est. Δ (PE / CE) | Live OI Walls (Put / Call) | PCR |")
+            lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+            for r in sf:
+                lines.append(
+                    f"| **{r['horizon_label']}** | {r['target_expiry']} ({r['dte']}d) | "
+                    f"**{int(r['pe_strike']):,} PE** / **{int(r['ce_strike']):,} CE** | "
+                    f"₹{r['total_credit_pts']:.1f} (₹{r['pe_entry_prem']:.1f} + ₹{r['ce_entry_prem']:.1f}) | "
+                    f"**₹{r['daily_decay_pts']:.2f}/d** | {r['pe_delta']:.2f} / {r['ce_delta']:.2f} | "
+                    f"{int(r['put_wall_strike']):,} / {int(r['call_wall_strike']):,} | {r['pcr_oi']:.2f} |"
+                )
+            lines.append("")
+
+        fw = fwd_analysis.get("far_walls") or []
+        if fw:
+            lines.append("**2–3 Month Institutional Contracts (Live Kite OI Walls — Facts Only):**\n")
+            lines.append("| Horizon | Contract Expiry (DTE) | Put Wall Strike (OI / LTP) | Call Wall Strike (OI / LTP) | Term PCR |")
+            lines.append("| :--- | :---: | :---: | :---: | :---: |")
+            for w in fw:
+                lines.append(
+                    f"| **{w['horizon_label']}** | {w['expiry']} ({w['dte']}d) | "
+                    f"**{int(w['put_wall_strike']):,} PE** ({int(w['put_wall_oi']):,} OI / ₹{w['put_wall_ltp']:.1f}) | "
+                    f"**{int(w['call_wall_strike']):,} CE** ({int(w['call_wall_oi']):,} OI / ₹{w['call_wall_ltp']:.1f}) | "
+                    f"**{w['pcr_oi']:.2f}** |"
+                )
+            lines.append("")
+
+        return "\n".join(lines)
+
 
 # Singleton instance
 forecast_engine = ForecastEngine()

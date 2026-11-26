@@ -540,6 +540,10 @@ class CanonicalReportAssembler:
         
         has_harvest_ready = False
         import re
+        expiring_today_legs = []
+        today_iso = now_dt.strftime("%Y-%m-%d")
+        is_expiry_window = (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 0))
+
         for leg in options_legs:
             name = leg.get("name", "Unknown")
             entry_p = float(leg.get("entry_prem", leg.get("entry_premium", 0.0)))
@@ -555,6 +559,8 @@ class CanonicalReportAssembler:
             underlying = "BANKNIFTY" if "BANK" in name.upper() else "NIFTY"
             buffer_pts = 75.0 if underlying == "BANKNIFTY" else 25.0
             exp_raw = str(leg.get("expiry_date") or "2026-11-26")[:10]
+            if exp_raw <= today_iso and is_expiry_window:
+                expiring_today_legs.append(f"{name} (LTP ₹{curr_p:.2f})")
             try:
                 exp_date_fmt = datetime.strptime(exp_raw, "%Y-%m-%d").strftime("%d-%b-%Y")
             except Exception:
@@ -568,7 +574,9 @@ class CanonicalReportAssembler:
                 
             profit_exit_str = f"Decay ≥ 85% (LTP ≤ ₹{entry_p * 0.15:.2f})"
             
-            if decay_pct >= 80.0:
+            if exp_raw <= today_iso and is_expiry_window:
+                leg_action = "⏰ **EXPIRY SETTLEMENT**"
+            elif decay_pct >= 80.0:
                 leg_action = "🟠 **HARVEST PROFIT**"
                 has_harvest_ready = True
             elif decay_pct >= 0.0:
@@ -583,7 +591,13 @@ class CanonicalReportAssembler:
                 f"🎯 {profit_exit_str} | 🛡️ {roll_trigger_str} |\n"
             )
 
-        if has_harvest_ready:
+        if expiring_today_legs:
+            desk_advice = (
+                f"⏰ **EXPIRY SETTLEMENT WINDOW (≥ 15:00 IST)**: {len(expiring_today_legs)} contract(s) expiring today "
+                f"({', '.join(expiring_today_legs)}) — trending toward 15:15–15:30 PM settlement/square-off. "
+                "OTM wings settle at ₹0.00; watch any near-ATM leg for intrinsic settlement."
+            )
+        elif has_harvest_ready:
             desk_advice = "One or more legs have achieved >= 80% theta decay. Consider locking profit or trailing runner stop."
         else:
             desk_advice = "**DO NOT EXIT ACTIVE STRIKES**. All live wings are safely within target delta bounds (0.12–0.18 Delta). Let theta decay work to harvest maximum time value."
@@ -1095,7 +1109,9 @@ class CanonicalReportAssembler:
         forecast_data: Optional[Dict[str, Any]] = None,
         forecast_eval: Optional[Dict[str, Any]] = None,
         rolling_forecast_metrics: Optional[Dict[str, Any]] = None,
-        stock_decisions: Optional[List[Dict[str, Any]]] = None
+        stock_decisions: Optional[List[Dict[str, Any]]] = None,
+        forward_strikes_data: Optional[Dict[str, Any]] = None,
+        forward_learning_stats: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1174,8 +1190,13 @@ class CanonicalReportAssembler:
                 latest_eval=forecast_eval,
                 rolling_metrics=rolling_forecast_metrics
             )
+            forward_strikes_md = forecast_engine.render_markdown_forward_strikes(
+                fwd_analysis=forward_strikes_data,
+                learning_stats=forward_learning_stats
+            )
         except Exception as e:
             forecast_audit_md = f"*(Forecast Accuracy & Learning Audit unavailable: {e})*\n"
+            forward_strikes_md = ""
 
         # 0. Multi-Factor Stock Decision Table
         stock_decisions_section = ""
@@ -1369,6 +1390,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 #### 6. FORECAST ACCURACY, PREDICTION ERROR & CONTINUOUS LEARNING AUDIT
 {forecast_audit_md}
+{forward_strikes_md}
 
 ---
 *Report generated deterministically by FullSpectrumTradingEngine & CanonicalReportAssembler.*  

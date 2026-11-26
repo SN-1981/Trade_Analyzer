@@ -54,17 +54,30 @@ class StockActionEngine:
         return round(max(-100.0, min(100.0, score)), 1)
 
     @staticmethod
-    def compute_derivatives_score(basis: float, coc_pct: float) -> float:
+    def compute_derivatives_score(
+        basis: float,
+        coc_pct: float,
+        fut_oi_delta: float = 0.0,
+        price_chg_pct: float = 0.0
+    ) -> float:
         """
         Computes derivatives institutional positioning score [-100 to +100].
-        CoC > +5% is bullish (+40); CoC < -2% is bearish (-40).
-        Positive basis is bullish (+20); negative basis is bearish (-20).
+        Uses stock-specific Cost of Carry, Basis, and Futures OI Buildup quadrant when available.
         """
         score = 0.0
         # Cost of Carry
         score += max(-60.0, min(60.0, coc_pct * 8.0))
         # Basis
         score += 20.0 if basis > 0 else (-20.0 if basis < 0 else 0.0)
+        # Futures OI Buildup Quadrant overlay (when stock-specific OI delta is known)
+        if fut_oi_delta > 0 and price_chg_pct > 0:
+            score += 15.0   # Long Buildup
+        elif fut_oi_delta > 0 and price_chg_pct < 0:
+            score -= 20.0   # Short Buildup
+        elif fut_oi_delta < 0 and price_chg_pct < 0:
+            score -= 10.0   # Long Unwinding
+        elif fut_oi_delta < 0 and price_chg_pct > 0:
+            score += 10.0   # Short Covering
         return round(max(-100.0, min(100.0, score)), 1)
 
     @staticmethod
@@ -93,10 +106,13 @@ class StockActionEngine:
         market_basis: float = 0.0,
         market_coc: float = 0.0,
         market_direction: str = "NEUTRAL",
-        vwap_pts: float = 0.0
+        vwap_pts: float = 0.0,
+        stock_deriv: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Computes composite score and discrete action for a single asset.
+        Prefers stock-specific F&O derivatives (`stock_deriv`) when available;
+        only falls back to index-level basis/CoC for non-F&O or unquoted stocks.
         """
         ticker = asset.get("ticker", "UNKNOWN")
         asset_type = asset.get("asset_type", "SWING")
@@ -108,10 +124,19 @@ class StockActionEngine:
         # Target progress %
         target_span = target - entry
         target_progress = ((spot - entry) / target_span * 100.0) if target_span > 0 else 0.0
+        pnl_pct = ((spot - entry) / entry * 100.0) if entry > 0 else 0.0
 
         # Sub-scores
         tech_score = cls.compute_technical_score(asset, vwap_pts)
-        deriv_score = cls.compute_derivatives_score(market_basis, market_coc)
+        if stock_deriv and stock_deriv.get("fut_ltp"):
+            s_basis = float(stock_deriv.get("basis", 0.0))
+            s_coc = float(stock_deriv.get("coc_pct", 0.0))
+            s_oi_delta = float(stock_deriv.get("fut_oi_delta", 0.0))
+            deriv_score = cls.compute_derivatives_score(s_basis, s_coc, fut_oi_delta=s_oi_delta, price_chg_pct=pnl_pct)
+            deriv_source = "STOCK_FNO"
+        else:
+            deriv_score = cls.compute_derivatives_score(market_basis, market_coc)
+            deriv_source = "INDEX_FALLBACK"
         floor_score, cushion_pct, breached = cls.compute_floor_score(spot, floor)
 
         # Macro & market regime score
@@ -164,6 +189,7 @@ class StockActionEngine:
             "target_progress_pct": round(target_progress, 1),
             "tech_score": tech_score,
             "deriv_score": deriv_score,
+            "deriv_source": deriv_source,
             "floor_score": floor_score,
             "composite_score": composite,
             "action_directive": action,
@@ -178,9 +204,11 @@ class StockActionEngine:
         market_basis: float = 0.0,
         market_coc: float = 0.0,
         market_direction: str = "NEUTRAL",
-        vwap_pts: float = 0.0
+        vwap_pts: float = 0.0,
+        stock_derivatives: Optional[Dict[str, Dict[str, Any]]] = None
     ) -> List[Dict[str, Any]]:
         """Evaluates a batch of assets and returns structured decision records."""
+        s_deriv_map = stock_derivatives or {}
         return [
             cls.evaluate_asset(
                 asset=a,
@@ -188,7 +216,8 @@ class StockActionEngine:
                 market_basis=market_basis,
                 market_coc=market_coc,
                 market_direction=market_direction,
-                vwap_pts=vwap_pts
+                vwap_pts=vwap_pts,
+                stock_deriv=s_deriv_map.get(a.get("ticker", ""))
             )
             for a in assets
         ]
