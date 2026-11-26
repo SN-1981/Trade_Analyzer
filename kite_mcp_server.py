@@ -253,6 +253,265 @@ def build_option_symbol(underlying: str, expiry_date: Optional[str], strike_pric
     res = resolve_dynamic_option_contract(underlying, strike_price, option_type, expiry=expiry_date)
     return res.get("instrument_id", "")
 
+def _call_remote_mcp_tool(
+    url: str,
+    tool_name: str,
+    arguments: Dict[str, Any],
+    client_name: str = "sutrana-mcp-bridge",
+    timeout: int = 8
+) -> Optional[Dict[str, Any]]:
+    """
+    Shared JSON-RPC stdio helper to call a tool on a remote MCP endpoint via npx mcp-remote.
+    Returns parsed JSON dict from content[0].text, or None on failure/timeout.
+    """
+    import subprocess
+    import shutil
+    import threading
+
+    if not shutil.which("npx") and not shutil.which("npx.cmd"):
+        return None
+
+    result_box: List[Optional[Dict[str, Any]]] = [None]
+
+    def _worker():
+        proc = None
+        try:
+            cmd = f"cmd.exe /c npx.cmd -y mcp-remote {url}" if os.name == "nt" else f"npx -y mcp-remote {url}"
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                shell=True
+            )
+            init_req = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": client_name, "version": "1.0.0"}
+                }
+            }
+            proc.stdin.write(json.dumps(init_req) + "\n")
+            proc.stdin.flush()
+            if not proc.stdout.readline():
+                return
+
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+            call_req = {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": arguments}
+            }
+            proc.stdin.write(json.dumps(call_req) + "\n")
+            proc.stdin.flush()
+
+            line2 = proc.stdout.readline()
+            if not line2:
+                return
+            raw = json.loads(line2)
+            content = raw.get("result", {}).get("content", [])
+            if content:
+                text_val = content[0].get("text", "")
+                if text_val:
+                    result_box[0] = json.loads(text_val)
+        except Exception:
+            pass
+        finally:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    return result_box[0]
+
+
+def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
+    """
+    Queries the official NSE Capital Market MCP server (https://mcp.nseindia.in/cmmkt/mcp)
+    using `cm_get_live_indices` to fetch NIFTY 50, NIFTY BANK, and GIFT NIFTY (if present) quotes + OHLC.
+    Returns {} if unreachable or timed out.
+    """
+    payload = _call_remote_mcp_tool(
+        "https://mcp.nseindia.in/cmmkt/mcp",
+        "cm_get_live_indices",
+        {"group": "all", "nameFilter": "NIFTY"},
+        client_name="sutrana-nse-cmmkt",
+        timeout=timeout
+    )
+    if not isinstance(payload, dict):
+        return {}
+
+    out: Dict[str, Any] = {}
+    if payload.get("nseTimestamp"):
+        out["nse_timestamp"] = payload["nseTimestamp"]
+
+    indices_groups = payload.get("indices", {})
+    if not isinstance(indices_groups, dict):
+        return out
+
+    for items in indices_groups.values():
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("indexName", "")).strip().upper()
+            last = item.get("last")
+            if last is None:
+                continue
+            try:
+                f_val = float(last)
+            except (TypeError, ValueError):
+                continue
+            ohlc = {
+                "open": float(item.get("open", f_val)),
+                "high": float(item.get("high", f_val)),
+                "low": float(item.get("low", f_val)),
+                "close": f_val,
+                "previousClose": float(item.get("previousClose", f_val)),
+            }
+            if "GIFT" in name and "gift_nifty" not in out:
+                out["gift_nifty"] = f_val
+            elif name in ("NIFTY 50", "NIFTY50") and "nifty_50" not in out:
+                out["nifty_50"] = f_val
+                out["nifty_ohlc"] = ohlc
+            elif name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and "bank_nifty" not in out:
+                out["bank_nifty"] = f_val
+                out["banknifty_ohlc"] = ohlc
+    return out
+
+
+def query_nse_gift_nifty_mcp(timeout: int = 6) -> Optional[float]:
+    """
+    ENH-06: Queries NSE Capital Market MCP for GIFT NIFTY quote, falling back to
+    mcp_live_feed.json if present. Returns float price or None.
+    """
+    try:
+        payload = _call_remote_mcp_tool(
+            "https://mcp.nseindia.in/cmmkt/mcp",
+            "cm_get_live_indices",
+            {"group": "all", "nameFilter": "GIFT"},
+            client_name="sutrana-nse-gift",
+            timeout=timeout
+        )
+        if isinstance(payload, dict):
+            indices_groups = payload.get("indices", {})
+            if isinstance(indices_groups, dict):
+                for items in indices_groups.values():
+                    if not isinstance(items, list):
+                        continue
+                    for item in items:
+                        if isinstance(item, dict) and "GIFT" in str(item.get("indexName", "")).upper():
+                            last = item.get("last")
+                            if last is not None:
+                                return float(last)
+    except Exception:
+        pass
+
+    bridge = read_mcp_bridge_data(max_age_sec=None)
+    if isinstance(bridge, dict) and bridge.get("gift_nifty") is not None:
+        try:
+            val = float(bridge["gift_nifty"])
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeout: int = 10) -> List[float]:
+    """
+    ENH-07: Queries the official NSE Bhavcopy MCP server (https://mcp.nseindia.in/bhavcopy/cm/mcp)
+    using `get_index_history` to fetch daily closing prices (60-120+ bars) for Hurst / Pring / sigma_gap.
+    Returns ascending list of daily close floats, or [] gracefully on failure.
+    """
+    try:
+        payload = _call_remote_mcp_tool(
+            "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+            "get_index_history",
+            {"indexName": index_name, "months": int(months), "endDate": "today"},
+            client_name="sutrana-nse-bhavcopy-hist",
+            timeout=timeout
+        )
+        if not isinstance(payload, dict):
+            return []
+
+        rows = (
+            payload.get("history")
+            or payload.get("data")
+            or payload.get("records")
+            or payload.get("rows")
+            or []
+        )
+        if not isinstance(rows, list):
+            return []
+
+        dated_closes: List[tuple] = []
+        raw_closes: List[float] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            close_raw = item.get("close") if item.get("close") is not None else (
+                item.get("Close") if item.get("Close") is not None else item.get("closingValue")
+            )
+            if close_raw is None:
+                continue
+            try:
+                c_val = float(str(close_raw).replace(",", "").strip())
+            except (TypeError, ValueError):
+                continue
+            if c_val <= 0:
+                continue
+            dt_str = str(item.get("date") or item.get("Date") or item.get("historicalDate") or "").strip()
+            if dt_str:
+                dated_closes.append((dt_str, c_val))
+            else:
+                raw_closes.append(c_val)
+
+        if dated_closes:
+            dated_closes.sort(key=lambda x: x[0])
+            return [c for _, c in dated_closes]
+        return raw_closes
+    except Exception:
+        return []
+
+
+def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, float]:
+    """
+    Queries the official NSE Bhavcopy MCP server (https://mcp.nseindia.in/bhavcopy/cm/mcp)
+    using `get_bulk_quote` to fetch latest EOD closing prices for equity symbols.
+    Returns {} if unreachable or timed out.
+    """
+    if not symbols:
+        return {}
+    payload = _call_remote_mcp_tool(
+        "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+        "get_bulk_quote",
+        {"symbols": [str(s).upper().strip() for s in symbols]},
+        client_name="sutrana-nse-bhavcopy",
+        timeout=timeout
+    )
+    if not isinstance(payload, dict):
+        return {}
+    prices: Dict[str, float] = {}
+    for q in payload.get("quotes", []):
+        if isinstance(q, dict) and q.get("symbol") and q.get("close") is not None:
+            try:
+                prices[str(q["symbol"]).upper().strip()] = float(q["close"])
+            except (TypeError, ValueError):
+                pass
+    return prices
+
+
 def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str, float]:
     """
     Directly queries the authenticated local Kite MCP server (via npx mcp-remote)
@@ -618,39 +877,52 @@ def get_spot_indices_impl(logger: Optional[Callable[[str, str, str], None]] = No
             nifty_ohlc = None
             bnifty_ohlc = None
 
-            # Strategy 1: Unified allIndices endpoint
+            # Strategy 0: Official NSE CM-Market Remote MCP (https://mcp.nseindia.in/cmmkt/mcp)
             try:
-                req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_nse_headers)
-                with opener.open(req_all, timeout=8) as resp_all:
-                    payload_all = json.loads(resp_all.read().decode("utf-8"))
-                for item in payload_all.get("data", []):
-                    idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
-                    raw_val = item.get("last", item.get("lastPrice"))
-                    if raw_val is not None:
-                        try:
-                            f_val = float(str(raw_val).replace(",", "").strip())
-                            if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
-                                nifty = f_val
-                                nifty_ohlc = {
-                                    "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                    "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                    "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                    "close": f_val,
-                                    "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                }
-                            elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
-                                bnifty = f_val
-                                bnifty_ohlc = {
-                                    "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                    "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                    "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                    "close": f_val,
-                                    "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                }
-                        except ValueError:
-                            pass
+                cmmkt_res = query_nse_cmmkt_mcp(timeout=6)
+                if cmmkt_res.get("nifty_50") is not None:
+                    nifty = float(cmmkt_res["nifty_50"])
+                    nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+                if cmmkt_res.get("bank_nifty") is not None:
+                    bnifty = float(cmmkt_res["bank_nifty"])
+                    bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
             except Exception:
                 pass
+
+            # Strategy 1: Unified allIndices endpoint (fallback if cmmkt MCP missed)
+            if nifty is None or bnifty is None:
+                try:
+                    req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_nse_headers)
+                    with opener.open(req_all, timeout=8) as resp_all:
+                        payload_all = json.loads(resp_all.read().decode("utf-8"))
+                    for item in payload_all.get("data", []):
+                        idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
+                        raw_val = item.get("last", item.get("lastPrice"))
+                        if raw_val is not None:
+                            try:
+                                f_val = float(str(raw_val).replace(",", "").strip())
+                                if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
+                                    nifty = f_val
+                                    nifty_ohlc = {
+                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
+                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
+                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
+                                        "close": f_val,
+                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
+                                    }
+                                elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
+                                    bnifty = f_val
+                                    bnifty_ohlc = {
+                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
+                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
+                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
+                                        "close": f_val,
+                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
+                                    }
+                            except ValueError:
+                                pass
+                except Exception:
+                    pass
 
             # Strategy 2: equity-stockIndices fallback if either missing
             if nifty is None or bnifty is None:

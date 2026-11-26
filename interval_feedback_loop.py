@@ -21,7 +21,7 @@ import os
 import json
 import time
 from datetime import datetime
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 
 class InterIntervalFeedbackLoop:
@@ -150,6 +150,55 @@ class InterIntervalFeedbackLoop:
             }
         }
 
+    @staticmethod
+    def compute_pring_special_k(close_series: Optional[List[float]]) -> Optional[Dict[str, Any]]:
+        """
+        Phase 3 (Pring Special K): Multi-day positional regime oscillator using weighted
+        Rate-of-Change (ROC) across long/intermediate/short horizons (252, 126, 63, 21 bars).
+        Used purely as an additive multi-day regime context in the feedback loop — does NOT
+        alter or dilute intraday VWAP, RSI(14), Bollinger Bands, or Options Derivatives weights.
+        """
+        if not close_series or len(close_series) < 5:
+            return None
+
+        vals = [float(x) for x in close_series if x is not None and float(x) > 0]
+        n = len(vals)
+        if n < 5:
+            return None
+
+        curr = vals[-1]
+        horizons = [(252, 0.40), (126, 0.30), (63, 0.20), (21, 0.10)]
+        weighted_sum = 0.0
+        total_w = 0.0
+        roc_breakdown: Dict[str, float] = {}
+        is_partial = n <= 252
+
+        for period, weight in horizons:
+            lookback = min(period, n - 1)
+            if lookback <= 0:
+                continue
+            prev = vals[-1 - lookback]
+            roc_pct = ((curr - prev) / prev) * 100.0 if prev > 0 else 0.0
+            roc_breakdown[f"roc_{period}d"] = round(roc_pct, 2)
+            weighted_sum += roc_pct * weight
+            total_w += weight
+
+        special_k = round(weighted_sum / total_w, 2) if total_w > 0 else 0.0
+        if special_k > 1.5:
+            regime = "BULLISH_EXPANSION"
+        elif special_k < -1.5:
+            regime = "BEARISH_CONTRACTION"
+        else:
+            regime = "NEUTRAL_CONSOLIDATION"
+
+        return {
+            "special_k": special_k,
+            "regime": regime,
+            "bars_used": n,
+            "is_partial_window": is_partial,
+            "roc_breakdown": roc_breakdown,
+        }
+
     @classmethod
     def compute_feedback(
         cls,
@@ -164,11 +213,15 @@ class InterIntervalFeedbackLoop:
         prior_state: Optional[Dict[str, Any]] = None,
         technical_indicators: Optional[Dict[str, Any]] = None,
         options_greeks: Optional[Dict[str, Any]] = None,
-        derivatives_data: Optional[Dict[str, Any]] = None
+        derivatives_data: Optional[Dict[str, Any]] = None,
+        close_series: Optional[List[float]] = None
     ) -> Dict[str, Any]:
         """
         Calculates inter-interval deltas and derives adaptive feedback insights.
         """
+        pring_k = cls.compute_pring_special_k(
+            close_series if close_series is not None else (derivatives_data or {}).get("close_series")
+        )
         if not prior_state:
             comp_regime = None
             if derivatives_data:
@@ -181,6 +234,7 @@ class InterIntervalFeedbackLoop:
             return {
                 "has_prior": False,
                 "composite_regime": comp_regime,
+                "pring_special_k": pring_k,
                 "note": "Initial baseline interval. Learning feedback loop initialized.",
                 "summary": "Baseline slice established; inter-interval deltas will track from the next slice."
             }
@@ -457,6 +511,7 @@ class InterIntervalFeedbackLoop:
             "technical_signals": tech_signals,
             "greeks_summary": greeks_summary_str,
             "composite_regime": comp_regime,
+            "pring_special_k": pring_k,
             "summary": summary
         }
 
@@ -546,12 +601,20 @@ class InterIntervalFeedbackLoop:
                 f"  * **Flow Confluence Breakdown:** Strike OI Matrix: `{s_oi:+.1f}` | Futures Buildup: `{f_quad}` ({s_fut:+.1f}) | Heavyweights Flow: `{h_reg}` ({s_hvy:+.1f}) | Technical Bias: `{s_tech:+.1f}`"
             )
 
+        pring_k = feedback.get("pring_special_k")
+        pring_md = ""
+        if pring_k:
+            pk_val = pring_k.get("special_k", 0.0)
+            pk_reg = pring_k.get("regime", "NEUTRAL_CONSOLIDATION")
+            pk_bars = pring_k.get("bars_used", 0)
+            pring_md = f"\n* **Pring Special K (Multi-Day Positional Regime):** **{pk_val:+.2f}%** | Regime: `{pk_reg}` *(Window: {pk_bars} bars)*"
+
         return f"""### ADAPTIVE DESK FEEDBACK & INTER-INTERVAL LEARNING
 * **Prior Baseline Interval:** `{prev_t}`
 * **Benchmark Momentum Drift:** Nifty: **{d_nifty:+.2f} pts** ({d_nifty_pct:+.2f}%) | Bank Nifty: **{d_bn:+.2f} pts** ({d_bn_pct:+.2f}%)
 * **Theta Velocity Audit:** Interval Decay: **{decay_val:+.2f}%** (Target Band: 4.0% – 5.0%) | Verdict: `{decay_verdict}`
 * **P&L Momentum Delta:** Options Net: **{opt_sign}** | Swings Net: **{sw_sign}**
-{directives_md}{tech_md}{greeks_md}{deriv_md}
+{directives_md}{tech_md}{greeks_md}{deriv_md}{pring_md}
 * **Desk Learning & Calibration:** {summary}
 """
 

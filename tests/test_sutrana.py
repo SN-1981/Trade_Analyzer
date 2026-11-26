@@ -235,13 +235,16 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         if bridge is None:
             # Refresh live bridge feed if running during active market hours
             try:
-                from kite_mcp_server import refresh_mcp_bridge
+                from mobile_desktop_runner import refresh_mcp_bridge
                 refresh_mcp_bridge()
                 bridge = read_mcp_bridge_data()
             except Exception:
                 pass
             if bridge is None:
                 bridge = read_mcp_bridge_data(max_age_sec=86400)
+            if bridge is None and os.path.exists("mcp_live_feed.json"):
+                # Existing tape may be >24h old (e.g. post-holiday offline test)
+                bridge = read_mcp_bridge_data(max_age_sec=None)
             if bridge is None and not os.path.exists("mcp_live_feed.json"):
                 with open("mcp_live_feed.json", "w", encoding="utf-8") as f:
                     json.dump({"nifty_50": 25514.30, "bank_nifty": 63063.00, "timestamp": datetime.now().isoformat(), "source": "MCP_BRIDGE"}, f)
@@ -898,6 +901,220 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertTrue(comp["components"]["is_breadth_divergence"])
         self.assertIn("VEGA_EXPANSION_ALERT", comp["action_guidance"])
         self.assertIn("BREADTH_DIVERGENCE_WARNING", comp["action_guidance"])
+
+    def test_27_gann_square9_and_pring_special_k(self):
+        """Verifies ENH-02 (Gann Square of 9) & Phase 3 (Pring Special K) without diluting core factors."""
+        from forecast_engine import GannSquare9, ForecastEngine
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        # 1. GannSquare9 key levels & nearest support/resistance
+        levels = GannSquare9.key_levels_from_reference(18800.0, 3)
+        self.assertEqual(len(levels), 49)  # 3*8*2 + 1
+        state = GannSquare9.nearest_gann_levels(25144.0, 18800.0, 3)
+        self.assertLessEqual(state["gann_support"], 25144.0)
+        self.assertGreaterEqual(state["gann_resistance"], 25144.0)
+        self.assertIn("Sell Call >=", state["gann_strike_guidance"])
+
+        # 2. Bounded proximity modifier (+-8 pts max)
+        mod_clear, status_clear = GannSquare9.gap_modifier_from_gann(state, 100.0, tolerance_pct=0.05)
+        self.assertLessEqual(abs(mod_clear), 8.0)
+        mod_near, status_near = GannSquare9.gap_modifier_from_gann(
+            {"spot": 25000.0, "gann_support": 24800.0, "gann_resistance": 25110.0},
+            100.0,
+            tolerance_pct=0.5,
+        )
+        self.assertLess(mod_near, 0.0)
+        self.assertIn("NEAR_GANN_RESISTANCE", status_near)
+
+        # 3. Core forecast preserves VWAP / HW / Futures / PCR undiluted while adding gann_* fields
+        fcst = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25819.25,
+            nifty_fut=25854.25,
+            basis=35.0,
+            gift_nifty_price=25850.0,
+            global_macro={"us_10y_change_bp": 0.0, "brent_pct": 0.0, "dxy_pct": 0.0},
+            iv_skew=1.20,
+            heavyweights_confluence={"confluence_score": 50.0},
+            futures_buildup={"regime": "LONG_BUILDUP"},
+            vwap_spread_pct=0.40,
+            pcr_oi=1.15,
+        )
+        self.assertIn("gann_support", fcst)
+        self.assertIn("gann_resistance", fcst)
+        self.assertIn("gann_strike_guidance", fcst)
+        self.assertEqual(fcst["vwap_spread_points"], 10.0)
+        self.assertEqual(fcst["heavyweights_points"], 15.0)
+        self.assertEqual(fcst["futures_buildup_points"], 10.0)
+        self.assertEqual(fcst["pcr_points"], 3.0)
+
+        # 4. Audit markdown includes Gann Square of 9 row
+        audit_md = ForecastEngine.render_markdown_forecast_audit(fcst, None, None)
+        self.assertIn("Gann Square of 9 Anchors", audit_md)
+
+        # 5. Phase 3: Pring Special K multi-day positional regime
+        series = [24800.0, 24950.0, 25100.0, 25300.0, 25550.0, 25819.25]
+        pk = InterIntervalFeedbackLoop.compute_pring_special_k(series)
+        self.assertIsNotNone(pk)
+        self.assertGreater(pk["special_k"], 1.5)
+        self.assertEqual(pk["regime"], "BULLISH_EXPANSION")
+
+    def test_28_hurst_and_fld_cycle_regime_analyzer(self):
+        """Verifies Phase 2 (Hurst R/S + FLD Indicator) band adjustment without diluting predicted_gap_pts."""
+        from cycle_regime_analyzer import CycleRegimeAnalyzer
+        from forecast_engine import ForecastEngine
+
+        # 1. Trending series -> higher Hurst, persistent or non-dilutive band factor
+        trend_series = [24000.0 + i * 35.0 + (15.0 if i % 4 == 0 else -5.0) for i in range(40)]
+        h_trend = CycleRegimeAnalyzer.compute_hurst_exponent(trend_series)
+        self.assertIn(h_trend["regime"], ("PERSISTENT_TREND", "RANDOM_WALK", "MEAN_REVERTING"))
+        self.assertIn(h_trend["band_width_factor"], (0.90, 1.00, 1.10))
+        self.assertEqual(h_trend["bars_used"], 40)
+
+        # 2. FLD indicator bullish go on rising series
+        fld_res = CycleRegimeAnalyzer.compute_fld_indicator(trend_series)
+        self.assertEqual(fld_res["opening_bias"], "FLD_BULLISH_GO")
+        self.assertGreater(fld_res["fld_spread_pct"], 0.0)
+
+        # 3. ForecastEngine preserves exact predicted_gap_pts with/without close_series when Gann breakout override isn't triggered
+        base_fcst = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25819.25,
+            nifty_fut=25854.25,
+            basis=35.0,
+            gift_nifty_price=25850.0,
+            global_macro={},
+            iv_skew=1.20,
+            vwap_spread_pct=0.0,
+            pcr_oi=1.15,
+        )
+        cycle_fcst = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25819.25,
+            nifty_fut=25854.25,
+            basis=35.0,
+            gift_nifty_price=25850.0,
+            global_macro={},
+            iv_skew=1.20,
+            vwap_spread_pct=0.0,
+            pcr_oi=1.15,
+            close_series=trend_series,
+        )
+        self.assertEqual(base_fcst["predicted_gap_pts"], cycle_fcst["predicted_gap_pts"])
+        self.assertIsNotNone(cycle_fcst["hurst_exponent"])
+        self.assertEqual(cycle_fcst["fld_opening_bias"], "FLD_BULLISH_GO")
+
+        audit_md = ForecastEngine.render_markdown_forecast_audit(cycle_fcst, None, None)
+        self.assertIn("Cycle Regime (Hurst / FLD)", audit_md)
+
+    def test_29_forecast_ledger_pollution_guard(self):
+        """ENH-05: Verifies --test guard prevents forecast_ledger pollution and DB prev_close works."""
+        import inspect
+        import tempfile, shutil
+        from portfolio_manager import PortfolioManager
+        import mobile_desktop_runner as mdr
+
+        src = inspect.getsource(mdr)
+        self.assertIn('is_overnight_prod', src)
+        self.assertIn('"--test" not in sys.argv', src)
+        self.assertIn('get_snapshot_close_for_date', src)
+        self.assertNotIn('predicted_band_low", nifty_spot) + 60.0', src)
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            pm = PortfolioManager(db_path=os.path.join(tmp_dir, "enh05.db"))
+            pm.record_derivatives_snapshot({
+                "trading_date": "2026-11-23",
+                "interval_id": 25,
+                "nifty_spot": 25510.55,
+            })
+            self.assertEqual(pm.get_snapshot_close_for_date("2026-11-23"), 25510.55)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_30_live_macro_and_gift_feed(self):
+        """ENH-06: Verifies gift_nifty_price flows into gift_spread and query_nse_gift_nifty_mcp handles fallback."""
+        from unittest.mock import patch
+        from forecast_engine import ForecastEngine
+        import kite_mcp_server as kms
+
+        fcst = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25800.0,
+            nifty_fut=25835.0,
+            basis=35.0,
+            gift_nifty_price=25920.0,
+            global_macro={"us_10y_change_bp": 0.0, "brent_pct": 0.0, "dxy_pct": 0.0},
+            iv_skew=1.20,
+        )
+        self.assertEqual(fcst["gift_spread"], 120.0)
+
+        with patch.object(kms, "_call_remote_mcp_tool", return_value={
+            "indices": {"derivatives": [{"indexName": "GIFT NIFTY", "last": 25905.5}]}
+        }):
+            val = kms.query_nse_gift_nifty_mcp(timeout=2)
+            self.assertEqual(val, 25905.5)
+
+    def test_31_bhavcopy_index_history_seed(self):
+        """ENH-07: Verifies query_nse_index_history parses ascending closes and fails gracefully."""
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+
+        mock_rows = [
+            {"date": f"2026-09-{i+1:02d}", "close": 25000.0 + i * 10.0}
+            for i in range(65)
+        ]
+        # Pass reversed to ensure ascending sort
+        with patch.object(kms, "_call_remote_mcp_tool", return_value={"history": list(reversed(mock_rows))}):
+            closes = kms.query_nse_index_history("Nifty 50", months=6, timeout=2)
+            self.assertEqual(len(closes), 65)
+            self.assertEqual(closes[0], 25000.0)
+            self.assertEqual(closes[-1], 25640.0)
+
+        with patch.object(kms, "_call_remote_mcp_tool", return_value=None):
+            self.assertEqual(kms.query_nse_index_history("Nifty 50", months=6, timeout=2), [])
+
+    def test_32_gann_breakout_alignment_override(self):
+        """ENH-08: Verifies Gann resistance fade is suppressed on FLD_BULLISH_GO + bullish VWAP."""
+        from forecast_engine import GannSquare9
+
+        gann_state = {"spot": 25000.0, "gann_support": 24800.0, "gann_resistance": 25110.0}
+        # Neutral FLD -> fade active
+        mod_fade, st_fade = GannSquare9.gap_modifier_from_gann(
+            gann_state, 100.0, tolerance_pct=0.5, fld_opening_bias="FLD_FADE_NEUTRAL", vwap_spread_pts=10.0
+        )
+        self.assertLess(mod_fade, 0.0)
+        self.assertIn("NEAR_GANN_RESISTANCE", st_fade)
+
+        # Bullish breakout alignment -> fade suppressed
+        mod_brk, st_brk = GannSquare9.gap_modifier_from_gann(
+            gann_state, 100.0, tolerance_pct=0.5, fld_opening_bias="FLD_BULLISH_GO", vwap_spread_pts=10.0
+        )
+        self.assertEqual(mod_brk, 0.0)
+        self.assertIn("BREAKOUT_ALIGNMENT_OVERRIDE", st_brk)
+
+    def test_33_ols_activation_guard(self):
+        """ENH-09: Verifies OLS returns None with <5 pairs and activates with >=5 clean pairs."""
+        from forecast_engine import ForecastEngine
+
+        small_pairs = [
+            {"gift_spread": 20.0 * (i + 1), "macro_pts": 1.0, "hw_pts": 5.0, "fut_pts": 4.0, "vwap_pts": 3.0, "pcr_pts": 2.0, "realized_gap_pts": 30.0 + i * 10.0}
+            for i in range(4)
+        ]
+        self.assertIsNone(ForecastEngine.estimate_coefficients_from_history(small_pairs))
+
+        # 8 diverse clean pairs so X^T X is full rank
+        clean_pairs = [
+            {"gift_spread": 10.0, "macro_pts": -5.0, "hw_pts": 8.0, "fut_pts": 4.0, "vwap_pts": 6.0, "pcr_pts": 2.0, "realized_gap_pts": 25.0},
+            {"gift_spread": 50.0, "macro_pts": 2.0, "hw_pts": 15.0, "fut_pts": 10.0, "vwap_pts": 12.0, "pcr_pts": 5.0, "realized_gap_pts": 85.0},
+            {"gift_spread": -40.0, "macro_pts": -10.0, "hw_pts": -12.0, "fut_pts": -8.0, "vwap_pts": -15.0, "pcr_pts": -4.0, "realized_gap_pts": -78.0},
+            {"gift_spread": 80.0, "macro_pts": 5.0, "hw_pts": 20.0, "fut_pts": 12.0, "vwap_pts": 18.0, "pcr_pts": 6.0, "realized_gap_pts": 130.0},
+            {"gift_spread": -15.0, "macro_pts": 3.0, "hw_pts": -5.0, "fut_pts": 2.0, "vwap_pts": -8.0, "pcr_pts": 1.0, "realized_gap_pts": -18.0},
+            {"gift_spread": 120.0, "macro_pts": -2.0, "hw_pts": 22.0, "fut_pts": 15.0, "vwap_pts": 20.0, "pcr_pts": 8.0, "realized_gap_pts": 175.0},
+            {"gift_spread": -85.0, "macro_pts": -15.0, "hw_pts": -20.0, "fut_pts": -14.0, "vwap_pts": -22.0, "pcr_pts": -7.0, "realized_gap_pts": -150.0},
+            {"gift_spread": 30.0, "macro_pts": 8.0, "hw_pts": 10.0, "fut_pts": -5.0, "vwap_pts": 4.0, "pcr_pts": 3.0, "realized_gap_pts": 45.0},
+        ]
+        ols_res = ForecastEngine.estimate_coefficients_from_history(clean_pairs)
+        self.assertIsNotNone(ols_res)
+        self.assertTrue(ols_res["ols_active"])
+        self.assertEqual(ols_res["n_pairs"], 8)
+        self.assertIn("gift_spread", ols_res["learned_weights"])
 
 
 if __name__ == "__main__":

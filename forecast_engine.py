@@ -20,7 +20,156 @@ Features:
 ========================================================================================
 """
 
+import math
 from typing import Dict, Any, List, Optional, Tuple
+
+
+GANN_DEFAULT_REFERENCE = 18800.0
+GANN_DEFAULT_RINGS = 3
+GANN_TOLERANCE_PCT = 0.5
+
+
+class GannSquare9:
+    """
+    Deterministic Gann Square of 9 geometric support/resistance & strangle strike anchor.
+    Operates purely on sqrt-price spirals anchored to a structural reference price,
+    providing bounded proximity damping without diluting core VWAP/OI/Macro factors.
+    """
+
+    ANGLE_STEP = 0.25  # 45-degree ordinal/cardinal increment on the Gann wheel (2.0 = full 360 deg ring)
+
+    @classmethod
+    def key_levels_from_reference(
+        cls,
+        ref_price: float = GANN_DEFAULT_REFERENCE,
+        rings_out: int = GANN_DEFAULT_RINGS
+    ) -> List[Dict[str, Any]]:
+        """Generates Gann Square of 9 cardinal/ordinal levels across `rings_out` full 360-deg rings."""
+        safe_ref = max(1.0, float(ref_price))
+        sqrt_ref = math.sqrt(safe_ref)
+        steps_each_side = max(1, int(rings_out)) * 8  # 8 x 45-deg angles per full ring
+        levels: List[Dict[str, Any]] = []
+        for k in range(-steps_each_side, steps_each_side + 1):
+            root_val = sqrt_ref + (k * cls.ANGLE_STEP)
+            if root_val <= 0:
+                continue
+            price = round(root_val * root_val, 2)
+            angle_deg = (k * 45) % 360
+            is_cardinal = (angle_deg % 90 == 0)
+            levels.append({
+                "step": k,
+                "angle_deg": angle_deg,
+                "kind": "CARDINAL" if is_cardinal else "ORDINAL",
+                "price": price,
+            })
+        return levels
+
+    @classmethod
+    def nearest_gann_levels(
+        cls,
+        spot: float,
+        ref_price: float = GANN_DEFAULT_REFERENCE,
+        rings_out: int = GANN_DEFAULT_RINGS
+    ) -> Dict[str, Any]:
+        """
+        Finds the nearest Gann support (<= spot) and resistance (>= spot) on the continuous
+        wheel anchored to `ref_price`, centered around `spot` so arbitrary index levels work.
+        """
+        safe_spot = max(1.0, float(spot))
+        safe_ref = max(1.0, float(ref_price))
+        sqrt_ref = math.sqrt(safe_ref)
+        sqrt_spot = math.sqrt(safe_spot)
+
+        # Center the ring window on the step nearest to current spot on the ref_price wheel
+        center_k = round((sqrt_spot - sqrt_ref) / cls.ANGLE_STEP)
+        half_span = max(8, int(rings_out) * 4)
+
+        candidates: List[Dict[str, Any]] = []
+        for k in range(center_k - half_span, center_k + half_span + 1):
+            root_val = sqrt_ref + (k * cls.ANGLE_STEP)
+            if root_val <= 0:
+                continue
+            px = round(root_val * root_val, 2)
+            angle_deg = (k * 45) % 360
+            candidates.append({
+                "step": k,
+                "angle_deg": angle_deg,
+                "kind": "CARDINAL" if angle_deg % 90 == 0 else "ORDINAL",
+                "price": px,
+            })
+
+        supports = [c for c in candidates if c["price"] <= safe_spot]
+        resistances = [c for c in candidates if c["price"] >= safe_spot]
+
+        sup = max(supports, key=lambda c: c["price"]) if supports else candidates[0]
+        res = min(resistances, key=lambda c: c["price"]) if resistances else candidates[-1]
+
+        dist_sup_pct = round(((safe_spot - sup["price"]) / safe_spot) * 100.0, 2)
+        dist_res_pct = round(((res["price"] - safe_spot) / safe_spot) * 100.0, 2)
+
+        # Nearest 50-pt strike guidance for short strangle wings
+        call_strike_floor = int(math.ceil(res["price"] / 50.0) * 50)
+        put_strike_ceil = int(math.floor(sup["price"] / 50.0) * 50)
+
+        return {
+            "spot": round(safe_spot, 2),
+            "ref_price": safe_ref,
+            "gann_support": sup["price"],
+            "gann_support_angle": sup["angle_deg"],
+            "gann_resistance": res["price"],
+            "gann_resistance_angle": res["angle_deg"],
+            "dist_to_support_pct": dist_sup_pct,
+            "dist_to_resistance_pct": dist_res_pct,
+            "gann_strike_guidance": f"Sell Call >= {call_strike_floor:,} | Sell Put <= {put_strike_ceil:,}",
+        }
+
+    @classmethod
+    def gap_modifier_from_gann(
+        cls,
+        gann_state: Dict[str, Any],
+        raw_predicted_gap: float,
+        tolerance_pct: float = GANN_TOLERANCE_PCT,
+        fld_opening_bias: str = "FLD_FADE_NEUTRAL",
+        vwap_spread_pts: float = 0.0
+    ) -> Tuple[float, str]:
+        """
+        ENH-08: Context-aware Gann proximity damping.
+        Applies a strictly bounded (+-8.0 pts max) proximity damping modifier when the projected
+        opening level approaches a Gann Square of 9 Support/Resistance within `tolerance_pct`.
+        NEW: Suppresses resistance fade when FLD=FLD_BULLISH_GO AND vwap_spread_pts > 0 (breakout alignment).
+             Suppresses support bounce when FLD=FLD_BEARISH_GO AND vwap_spread_pts < 0 (breakdown alignment).
+        Preserves core VWAP / Heavyweights / Futures / PCR / Macro signals undiluted.
+        """
+        spot = float(gann_state.get("spot", 0.0) or 0.0)
+        sup = float(gann_state.get("gann_support", 0.0) or 0.0)
+        res = float(gann_state.get("gann_resistance", 0.0) or 0.0)
+        if spot <= 0 or sup <= 0 or res <= 0:
+            return 0.0, "CLEAR_CORRIDOR"
+
+        projected = spot + float(raw_predicted_gap)
+        tol = max(0.05, float(tolerance_pct))
+
+        res_dist_pct = abs(res - projected) / spot * 100.0
+        sup_dist_pct = abs(projected - sup) / spot * 100.0
+
+        if raw_predicted_gap > 0 and res_dist_pct <= tol:
+            # ENH-08: Suppress fade when cycle/VWAP confirm breakout
+            if str(fld_opening_bias) == "FLD_BULLISH_GO" and float(vwap_spread_pts) > 0:
+                return 0.0, f"BREAKOUT_ALIGNMENT_OVERRIDE (₹{res:,.0f} resistance skipped)"
+            # Approaching Gann Resistance from below: mild upside fade (-5 to -8 pts)
+            strength = max(0.0, 1.0 - (res_dist_pct / tol))
+            mod = round(-(5.0 + 3.0 * strength), 2)
+            return mod, f"NEAR_GANN_RESISTANCE (₹{res:,.0f})"
+        if raw_predicted_gap < 0 and sup_dist_pct <= tol:
+            # ENH-08: Suppress bounce when cycle/VWAP confirm breakdown
+            if str(fld_opening_bias) == "FLD_BEARISH_GO" and float(vwap_spread_pts) < 0:
+                return 0.0, f"BREAKDOWN_ALIGNMENT_OVERRIDE (₹{sup:,.0f} support skipped)"
+            # Approaching Gann Support from above: mild downside cushion (+5 to +8 pts)
+            strength = max(0.0, 1.0 - (sup_dist_pct / tol))
+            mod = round(5.0 + 3.0 * strength, 2)
+            return mod, f"NEAR_GANN_SUPPORT (₹{sup:,.0f})"
+
+        return 0.0, "CLEAR_CORRIDOR"
 
 
 class ForecastEngine:
@@ -45,7 +194,11 @@ class ForecastEngine:
         heavyweights_confluence: Optional[Dict[str, Any]] = None,
         futures_buildup: Optional[Dict[str, Any]] = None,
         vwap_spread_pct: float = 0.0,
-        pcr_oi: float = 1.05
+        pcr_oi: float = 1.05,
+        gann_reference_price: float = GANN_DEFAULT_REFERENCE,
+        gann_rings_out: int = GANN_DEFAULT_RINGS,
+        gann_tolerance_pct: float = GANN_TOLERANCE_PCT,
+        close_series: Optional[List[float]] = None
     ) -> Dict[str, Any]:
         """
         Generates overnight gap forecast at 08:45 PM IST for next-day opening (09:02 AM / 09:15 AM).
@@ -53,6 +206,7 @@ class ForecastEngine:
         Predicted_Gap = 0.30*GIFT_spread + 0.15*Basis + 0.15*Macro_shift + S_Heavyweights + S_Futures + Delta_VWAP + S_PCR - IV_skew + mu_err
         """
         # 1. GIFT Nifty spread vs domestic close
+        gift_source = "LIVE_GIFT" if (gift_nifty_price and float(gift_nifty_price) > 0) else "FUT_BASIS_FALLBACK"
         gift_price = float(gift_nifty_price) if gift_nifty_price and gift_nifty_price > 0 else (nifty_spot + basis)
         gift_spread = gift_price - nifty_spot
 
@@ -97,7 +251,7 @@ class ForecastEngine:
         safe_pcr = float(pcr_oi) if pcr_oi and pcr_oi > 0 else 1.05
         pcr_pts = max(-12.0, min(12.0, (safe_pcr - 1.05) * 30.0))
 
-        # 7. Model Synthesis
+        # 7. Model Synthesis (Core Multi-Factor Weights Preserved Undiluted)
         raw_predicted_gap = (
             (0.30 * gift_spread) + 
             (0.15 * basis) + 
@@ -109,11 +263,41 @@ class ForecastEngine:
             (iv_skew * 5.0) + 
             float(rolling_bias_offset)
         )
-        predicted_gap = round(raw_predicted_gap, 2)
 
-        # 8. Band estimation (based on standard deviation)
-        band_low = round(nifty_spot + predicted_gap - (0.50 * cls.DEFAULT_SIGMA), 2)
-        band_high = round(nifty_spot + predicted_gap + (0.50 * cls.DEFAULT_SIGMA), 2)
+        # 7B+8. Cycle Regime first (needed for ENH-08 Gann context), then Gann, then band
+        # 8. Band estimation (scaled by Hurst persistence regime when close_series available; gap_pts untouched)
+        cycle_info: Dict[str, Any] = {}
+        bw_factor = 1.0
+        if close_series:
+            try:
+                from cycle_regime_analyzer import CycleRegimeAnalyzer
+                cycle_info = CycleRegimeAnalyzer.analyze(close_series)
+                bw_factor = float(cycle_info.get("band_width_factor", 1.0))
+            except Exception:
+                cycle_info = {}
+                bw_factor = 1.0
+
+        # 7B. Gann Square of 9 Strike Anchoring & Bounded Proximity Guard (ENH-08: context-aware)
+        gann_state = GannSquare9.nearest_gann_levels(
+            spot=nifty_spot,
+            ref_price=gann_reference_price,
+            rings_out=gann_rings_out
+        )
+        # ENH-08: pass FLD bias and VWAP pts so breakout alignment suppresses Gann fade
+        _fld_bias_for_gann = str(cycle_info.get("fld_opening_bias", "FLD_FADE_NEUTRAL")) if cycle_info else "FLD_FADE_NEUTRAL"
+        _vwap_pts_for_gann = max(-30.0, min(30.0, float(vwap_spread_pct) * 25.0))
+        gann_mod_pts, gann_prox_status = GannSquare9.gap_modifier_from_gann(
+            gann_state=gann_state,
+            raw_predicted_gap=raw_predicted_gap,
+            tolerance_pct=gann_tolerance_pct,
+            fld_opening_bias=_fld_bias_for_gann,
+            vwap_spread_pts=_vwap_pts_for_gann
+        )
+        predicted_gap = round(raw_predicted_gap + gann_mod_pts, 2)
+
+        half_band = 0.50 * cls.DEFAULT_SIGMA * bw_factor
+        band_low = round(nifty_spot + predicted_gap - half_band, 2)
+        band_high = round(nifty_spot + predicted_gap + half_band, 2)
 
         if predicted_gap > 35.0:
             bias = "BULLISH_GAP_UP"
@@ -134,12 +318,25 @@ class ForecastEngine:
             "directional_bias": bias,
             "confidence_score": conf,
             "bias_offset_applied": round(rolling_bias_offset, 2),
+            "gift_source": gift_source,
             "gift_spread": round(gift_spread, 2),
             "macro_points": round(macro_pts, 2),
             "heavyweights_points": round(hw_pts, 2),
             "futures_buildup_points": round(fut_pts, 2),
             "vwap_spread_points": round(vwap_pts, 2),
             "pcr_points": round(pcr_pts, 2),
+            "gann_support": gann_state["gann_support"],
+            "gann_resistance": gann_state["gann_resistance"],
+            "gann_support_angle": gann_state["gann_support_angle"],
+            "gann_resistance_angle": gann_state["gann_resistance_angle"],
+            "gann_gap_modifier_pts": gann_mod_pts,
+            "gann_proximity_status": gann_prox_status,
+            "gann_strike_guidance": gann_state["gann_strike_guidance"],
+            "hurst_exponent": cycle_info.get("hurst_exponent"),
+            "hurst_regime": cycle_info.get("hurst_regime"),
+            "band_width_factor": bw_factor,
+            "fld_value": cycle_info.get("fld_value"),
+            "fld_opening_bias": cycle_info.get("fld_opening_bias"),
             "status": "PENDING"
         }
 
@@ -314,6 +511,92 @@ class ForecastEngine:
             "summary_badge": badge
         }
 
+    @classmethod
+    def estimate_coefficients_from_history(
+        cls,
+        eval_pairs: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """
+        ENH-09: Walk-Forward OLS Regression.
+        Given a list of evaluation records (each containing factor breakdown and realized_gap_pts),
+        performs Ordinary Least Squares regression to learn additive weight correction deltas.
+        Only activates once 5+ clean eval pairs exist (guard prevents premature fitting).
+        Returns None when insufficient data; never replaces core factor weights — provides deltas only.
+
+        Each eval_pair dict expected keys:
+            gift_spread, macro_pts, hw_pts, fut_pts, vwap_pts, pcr_pts, realized_gap_pts
+        """
+        if not eval_pairs or len(eval_pairs) < 5:
+            return None
+
+        try:
+            # Build X (features) and y (target) matrices
+            features = ["gift_spread", "macro_pts", "hw_pts", "fut_pts", "vwap_pts", "pcr_pts"]
+            X_rows: List[List[float]] = []
+            y_vals: List[float] = []
+            for ep in eval_pairs:
+                row = []
+                valid = True
+                for f in features:
+                    v = ep.get(f)
+                    if v is None:
+                        valid = False
+                        break
+                    row.append(float(v))
+                rg = ep.get("realized_gap_pts")
+                if not valid or rg is None:
+                    continue
+                X_rows.append(row)
+                y_vals.append(float(rg))
+
+            n = len(X_rows)
+            if n < 5:
+                return None
+
+            k = len(features)
+            # Add intercept column
+            X_aug = [[1.0] + row for row in X_rows]  # shape n x (k+1)
+
+            # Normal equations: beta = (X^T X)^{-1} X^T y  (pure-Python, no numpy needed)
+            # X^T X — (k+1) x (k+1) matrix
+            XT_X = [[sum(X_aug[r][i] * X_aug[r][j] for r in range(n)) for j in range(k + 1)] for i in range(k + 1)]
+            XT_y = [sum(X_aug[r][i] * y_vals[r] for r in range(n)) for i in range(k + 1)]
+
+            # Gaussian elimination with partial pivoting to solve XT_X @ beta = XT_y
+            m = k + 1
+            aug = [XT_X[i][:] + [XT_y[i]] for i in range(m)]
+            for col in range(m):
+                pivot = max(range(col, m), key=lambda r: abs(aug[r][col]))
+                aug[col], aug[pivot] = aug[pivot], aug[col]
+                if abs(aug[col][col]) < 1e-12:
+                    return None  # Singular / degenerate
+                for row in range(m):
+                    if row == col:
+                        continue
+                    factor = aug[row][col] / aug[col][col]
+                    aug[row] = [aug[row][j] - factor * aug[col][j] for j in range(m + 1)]
+            beta = [aug[i][m] / aug[i][i] for i in range(m)]
+
+            # Compute OLS predictions and R²
+            y_mean = sum(y_vals) / n
+            ss_tot = sum((y - y_mean) ** 2 for y in y_vals)
+            y_pred = [sum(beta[j] * X_aug[i][j] for j in range(m)) for i in range(n)]
+            ss_res = sum((y_vals[i] - y_pred[i]) ** 2 for i in range(n))
+            r_squared = max(0.0, round(1.0 - ss_res / ss_tot, 4)) if ss_tot > 1e-10 else 0.0
+
+            learned = {features[i]: round(beta[i + 1], 4) for i in range(k)}
+            learned["intercept"] = round(beta[0], 4)
+
+            return {
+                "ols_active": True,
+                "n_pairs": n,
+                "r_squared": r_squared,
+                "learned_weights": learned,
+                "note": "Additive correction deltas only — core weights unchanged"
+            }
+        except Exception:
+            return None
+
     @staticmethod
     def render_markdown_forecast_audit(
         latest_forecast: Optional[Dict[str, Any]],
@@ -363,6 +646,41 @@ class ForecastEngine:
                 f"Expected Gap: **{latest_forecast.get('predicted_gap_pts', 0.0):+.2f} pts** | "
                 f"Band: ₹{latest_forecast.get('predicted_band_low', 0.0):,.0f}–{latest_forecast.get('predicted_band_high', 0.0):,.0f} | **Bias Adjusted**: `{offset_str}`{decomp_str} |"
             )
+            if latest_forecast.get("gann_support") and latest_forecast.get("gann_resistance"):
+                g_sup = float(latest_forecast["gann_support"])
+                g_res = float(latest_forecast["gann_resistance"])
+                g_mod = float(latest_forecast.get("gann_gap_modifier_pts", 0.0))
+                g_prox = latest_forecast.get("gann_proximity_status", "CLEAR_CORRIDOR")
+                g_guid = latest_forecast.get("gann_strike_guidance", "")
+                md.append(
+                    f"| **Gann Square of 9 Anchors** | Support: **₹{g_sup:,.2f}** (`{latest_forecast.get('gann_support_angle', 0)}°`) | "
+                    f"Resistance: **₹{g_res:,.2f}** (`{latest_forecast.get('gann_resistance_angle', 0)}°`) | "
+                    f"Proximity: `{g_prox}` (`{g_mod:+.1f}p`) &bull; Strangle Guidance: **{g_guid}** |"
+                )
+            if latest_forecast.get("hurst_exponent") is not None:
+                h_val = float(latest_forecast["hurst_exponent"])
+                h_reg = latest_forecast.get("hurst_regime", "RANDOM_WALK")
+                bw_f = float(latest_forecast.get("band_width_factor", 1.0))
+                fld_b = latest_forecast.get("fld_opening_bias", "FLD_FADE_NEUTRAL")
+                fld_v = latest_forecast.get("fld_value", 0.0)
+                md.append(
+                    f"| **Cycle Regime (Hurst / FLD)** | Hurst $H$: **{h_val:.3f}** (`{h_reg}`) | "
+                    f"FLD: **₹{float(fld_v):,.2f}** (`{fld_b}`) | "
+                    f"Band Width Multiplier: `{bw_f:.2f}x` *(Non-dilutive overlay)* |"
+                )
+            ols_cal = latest_forecast.get("ols_calibration")
+            if isinstance(ols_cal, dict) and ols_cal.get("ols_active"):
+                lw = ols_cal.get("learned_weights", {})
+                md.append(
+                    f"| **Walk-Forward OLS Calibration** | Pairs: **{ols_cal.get('n_pairs', 0)}** | "
+                    f"$R^2$: **{ols_cal.get('r_squared', 0.0):.3f}** | "
+                    f"GIFT $\\beta$: `{lw.get('gift_spread', 0.0):+.3f}`, VWAP $\\beta$: `{lw.get('vwap_pts', 0.0):+.3f}`, PCR $\\beta$: `{lw.get('pcr_pts', 0.0):+.3f}` *(Additive delta audit)* |"
+                )
+            else:
+                md.append(
+                    "| **Walk-Forward OLS Calibration** | Status: `STANDBY` | Pairs: `< 5 clean` | "
+                    "Awaiting 5+ clean overnight evaluation pairs before activating OLS deltas. |"
+                )
 
         next_calib = 0.0
         if latest_eval and latest_eval.get("new_bias_offset") is not None:
@@ -379,6 +697,3 @@ class ForecastEngine:
 
 # Singleton instance
 forecast_engine = ForecastEngine()
-GANN_DEFAULT_REFERENCE = 18800.0
-GANN_DEFAULT_RINGS = 3
-GANN_TOLERANCE_PCT = 0.5

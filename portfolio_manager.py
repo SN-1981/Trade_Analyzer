@@ -624,6 +624,80 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def get_historical_nifty_closes(self, limit: int = 180, conn: Optional[sqlite3.Connection] = None) -> List[float]:
+        """ENH-07: Returns ascending daily Nifty 50 close series from derivatives_snapshot."""
+        def _run(c: sqlite3.Connection) -> List[float]:
+            cur = c.cursor()
+            cur.execute("""
+            SELECT nifty_spot FROM derivatives_snapshot
+            WHERE id IN (SELECT MAX(id) FROM derivatives_snapshot GROUP BY trading_date)
+            ORDER BY trading_date ASC
+            LIMIT ?
+            """, (int(limit),))
+            return [float(r[0]) for r in cur.fetchall() if r and r[0] and float(r[0]) > 0]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_snapshot_close_for_date(self, trading_date: str, conn: Optional[sqlite3.Connection] = None) -> Optional[float]:
+        """ENH-05: Retrieves actual Nifty close from derivatives_snapshot on or before trading_date."""
+        def _run(c: sqlite3.Connection) -> Optional[float]:
+            cur = c.cursor()
+            cur.execute("""
+            SELECT nifty_spot FROM derivatives_snapshot
+            WHERE trading_date <= ?
+            ORDER BY trading_date DESC, id DESC
+            LIMIT 1
+            """, (trading_date,))
+            row = cur.fetchone()
+            return float(row[0]) if row and row[0] and float(row[0]) > 0 else None
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_clean_eval_pairs(self, limit: int = 30, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        """
+        ENH-09: Returns clean overnight forecast evaluation pairs (generation_interval == 25)
+        joined with derivatives_snapshot features for Walk-Forward OLS regression.
+        """
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            cur = c.cursor()
+            cur.execute("""
+            SELECT fl.generation_date, fl.predicted_gap_pts, fe.realized_gap_pts,
+                   ds.nifty_basis, ds.pcr_oi
+            FROM forecast_evaluation fe
+            JOIN forecast_ledger fl ON fe.forecast_id = fl.forecast_id
+            LEFT JOIN derivatives_snapshot ds ON ds.id = (
+                SELECT MAX(id) FROM derivatives_snapshot WHERE trading_date = fl.generation_date
+            )
+            WHERE fl.generation_interval = 25
+            ORDER BY fe.eval_id DESC
+            LIMIT ?
+            """, (int(limit),))
+            pairs: List[Dict[str, Any]] = []
+            for r in cur.fetchall():
+                basis = float(r["nifty_basis"]) if r["nifty_basis"] is not None else 0.0
+                pcr = float(r["pcr_oi"]) if r["pcr_oi"] is not None else 1.05
+                pairs.append({
+                    "gift_spread": basis,
+                    "macro_pts": 0.0,
+                    "hw_pts": 0.0,
+                    "fut_pts": 0.0,
+                    "vwap_pts": 0.0,
+                    "pcr_pts": max(-12.0, min(12.0, (pcr - 1.05) * 30.0)),
+                    "realized_gap_pts": float(r["realized_gap_pts"]),
+                })
+            return pairs
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
     def record_forecast(self, forecast: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> str:
         """Stores a directional/gap forecast into forecast_ledger with status PENDING."""
         def _run(c: sqlite3.Connection):

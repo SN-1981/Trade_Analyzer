@@ -238,6 +238,13 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     hit_rate_str = f"{hit_rate:.1f}%" if hit_rate is not None else "100.0%"
     bias_offset = rolling.get("current_bias_offset") if rolling.get("current_bias_offset") is not None else rolling.get("rolling_bias_offset", 0.0)
     streak = rolling.get("streak_count", 0)
+    pring_k = ((kpis.get("inter_interval_feedback") or {}).get("pring_special_k") or {})
+    pring_badge = ""
+    if isinstance(pring_k, dict) and pring_k.get("regime"):
+        pk_reg = str(pring_k["regime"]).replace("_", " ")
+        pk_val = float(pring_k.get("special_k", 0.0))
+        pk_col = "#15803d" if "BULL" in pk_reg else ("#b91c1c" if "BEAR" in pk_reg else "#2563eb")
+        pring_badge = f' &bull; <span style="font-weight:700; color:{pk_col};">Pring K: {pk_val:+.2f} ({pk_reg})</span>'
 
     # Actions values
     entry_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
@@ -304,7 +311,16 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     elif is_after_hours:
         col1_header = "OVERNIGHT GAP FCST (NEXT OPEN)"
         col1_val = f"{fcst_bias} ({fcst_gap:+.1f} pts)"
-        col1_sub = f"CI: {ci_low:,.0f} &ndash; {ci_high:,.0f} <span style=\"font-weight:700; color:#2563eb;\">({conf:.0f}% conf)</span>"
+        gann_tag = ""
+        if fcst.get("gann_support") and fcst.get("gann_resistance"):
+            gann_tag = f" &bull; Gann S/R: ₹{float(fcst['gann_support']):,.0f}/₹{float(fcst['gann_resistance']):,.0f}"
+        gift_src = fcst.get("gift_source", "FUT_BASIS_FALLBACK")
+        gift_pill = (
+            '<span style="color:#15803d; font-weight:700;">GIFT: LIVE</span>'
+            if gift_src == "LIVE_GIFT"
+            else '<span style="color:#b45309; font-weight:700;">GIFT: BASIS FALLBACK</span>'
+        )
+        col1_sub = f"CI: {ci_low:,.0f} &ndash; {ci_high:,.0f} <span style=\"font-weight:700; color:#2563eb;\">({conf:.0f}% conf)</span>{gann_tag} &bull; {gift_pill}"
         col1_color = fcst_color
     else:
         # Intraday
@@ -320,6 +336,27 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
         col1_val = f"{direction} ({vwap_sp:+.2f}%)"
         col1_sub = f"Corridor: {band_low:,.0f} &ndash; {band_high:,.0f} &bull; RSI {rsi:.1f}"
         col1_color = "#15803d" if "BULL" in direction else ("#b91c1c" if "BEAR" in direction else "#2563eb")
+
+    # Cycle / Gann / OLS footer strip (ENH-02 to ENH-09)
+    cycle_parts = []
+    if fcst.get("hurst_exponent") is not None:
+        h_val = float(fcst["hurst_exponent"])
+        h_reg = str(fcst.get("hurst_regime", "RANDOM_WALK"))
+        bw_f = float(fcst.get("band_width_factor", 1.0))
+        cycle_parts.append(f"Hurst H: <strong>{h_val:.3f}</strong> ({h_reg}, {bw_f:.2f}x)")
+    if fcst.get("fld_opening_bias"):
+        cycle_parts.append(f"FLD: <strong>{fcst['fld_opening_bias']}</strong>")
+    if fcst.get("gann_strike_guidance"):
+        cycle_parts.append(f"Gann Wings: <strong>{fcst['gann_strike_guidance']}</strong>")
+    ols_cal = fcst.get("ols_calibration")
+    if isinstance(ols_cal, dict) and ols_cal.get("ols_active"):
+        cycle_parts.append(f"OLS: <strong style=\"color:#15803d;\">ACTIVE ({ols_cal.get('n_pairs', 0)} pairs, R&sup2;={ols_cal.get('r_squared', 0.0):.2f})</strong>")
+    elif fcst:
+        cycle_parts.append("OLS: <strong>STANDBY (&lt;5 clean)</strong>")
+    cycle_footer_html = (
+        f'<div style="margin-top:4px; color:#334155;">{" &bull; ".join(cycle_parts)}</div>'
+        if cycle_parts else ""
+    )
 
     banner_html = f"""
   <div style="background-color:#ffffff; border:1px solid #bfdbfe; border-top:3px solid #2563eb; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
@@ -356,7 +393,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
             {hit_rate_str} Composite
           </div>
           <div style="font-size:11px; color:#475569; margin-top:2px;">
-            Bias Adj: <strong style="color:#0f172a;">{bias_offset:+.2f} pts</strong> &bull; Streak: {streak}
+            Bias Adj: <strong style="color:#0f172a;">{bias_offset:+.2f} pts</strong> &bull; Streak: {streak}{pring_badge}
           </div>
         </td>
 
@@ -386,6 +423,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     
     <div style="background-color:#f8fafc; border-top:1px solid #f1f5f9; padding:6px 16px; font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace;">
       Fibonacci Dynamic Thresholds: Entry &ge; {ent_pts:+.1f} | Accum &ge; {acc_pts:+.1f} | Exit &le; {ext_pts:+.1f} &bull; Vol Elasticity: {v_mult:.3f}x
+      {cycle_footer_html}
     </div>
   </div>
 """
@@ -524,7 +562,7 @@ def convert_report_markdown_to_html(
         sec_body_html = table_pattern.sub(table_replacer, sec_body)
         
         # Convert sub-headings H4
-        sec_body_html = re.sub(r'####\s*(.*?)\n', r'<h4 style="color:#1e3a8a; margin:16px 0 8px 0; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.3px;">\1</h4>\n', sec_body_html)
+        sec_body_html = re.sub(r'^####\s*(.*?)(?:\n|$)', r'<h4 style="color:#1e3a8a; margin:16px 0 8px 0; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.3px;">\1</h4>\n', sec_body_html, flags=re.MULTILINE)
 
         # Convert markdown bullet points and paragraphs
         lines = sec_body_html.split("\n")
@@ -596,9 +634,6 @@ def convert_report_markdown_to_html(
         kpi_swings_net=swings_net,
         kpi_swings_sub=swings_sub,
         kpi_swings_detail=kpi_swings_detail,
-    kpi_sigma_estimated=kpi_sigma_estimated,
-    kpi_previous_close=kpi_previous_close,
-    kpi_gann_row=kpi_gann_row,
         push_box_html=push_box_html,
         intelligence_banner_html=intelligence_banner_html,
         body_content_html=full_body
