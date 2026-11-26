@@ -156,7 +156,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("pts", heavy_table)
 
         swing_table, summary = CanonicalReportAssembler.build_swing_stcg_table(swings)
-        self.assertIn("DIXON", swing_table)
+        self.assertIn("HAL", swing_table)
         self.assertIn("MARUTI", swing_table)
         self.assertIn("MAXHEALTH", swing_table)
         self.assertGreaterEqual(summary["total_capital"], 500000.0)
@@ -1266,6 +1266,41 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         )[0]
         self.assertEqual(res["deriv_source"], "STOCK_FNO")
         self.assertLess(res["deriv_score"], 0.0)
+
+    def test_38_swing_entry_badge_and_stage2_exit_settlement(self):
+        """Verifies today's swing entries get NEW_ENTRY badge and Stage-2 stop breach settles cleanly."""
+        import tempfile, os, shutil
+        from datetime import datetime
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        # 1. Verify NEW_ENTRY badge on today's callout
+        tbl_md, _ = CanonicalReportAssembler.build_swing_stcg_table([{
+            "ticker": "BHARTIARTL", "callout_date": today_s, "days_active": 1,
+            "capital_inr": 100000.0, "entry_price": 2100.0, "current_spot": 2110.0,
+            "safe_floor": 1995.0, "target_price": 2478.0, "status": "ACTIVE", "action": "HOLD"
+        }])
+        self.assertIn("NEW_ENTRY", tbl_md)
+
+        # 2. Verify Stage-2 settle_breached_swings closes PRE_REMOVAL_WARNING and populates realized ledger
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            db_copy = os.path.join(tmp_dir, "test_sw.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as c:
+                c.execute("UPDATE stocks SET status = 'ACTIVE', action = 'HOLD' WHERE ticker = 'DIXON'")
+                c.commit()
+            pm.update_spot("DIXON", 12700.0)  # Below 12800 safe_floor -> PRE_REMOVAL_WARNING
+            settled = pm.settle_breached_swings(session_date=today_s)
+            self.assertTrue(any(s["ticker"] == "DIXON" and s["close_reason"] == "STOP_BREACH_EXIT" for s in settled))
+            remaining_tickers = [s["ticker"] for s in pm.get_swing_assets()]
+            self.assertNotIn("DIXON", remaining_tickers)
+            realized = pm.get_realized_swing_trades(today_s)
+            self.assertTrue(any(r["ticker"] == "DIXON" for r in realized))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

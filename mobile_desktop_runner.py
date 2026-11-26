@@ -803,6 +803,21 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             except Exception as _e:
                 log_telemetry("MARK_TO_MARKET", f"update_spot({_ticker}) failed: {_e}", level="WARN")
 
+    # Stage-2 Swing Exit Settlement (>= 15:30 PM on trading days, never --test):
+    # Closes PRE_REMOVAL_WARNING swings that breached Safe Floor into swing_realized_trades.
+    _ist_mtm = get_ist_now()
+    if "--test" not in sys.argv and is_trading_day and (_ist_mtm.hour * 60 + _ist_mtm.minute) >= (15 * 60 + 30):
+        try:
+            _settled_sw = portfolio.settle_breached_swings(session_date=_ist_mtm.strftime("%Y-%m-%d"))
+            for _sw in _settled_sw:
+                log_telemetry(
+                    "SWING_EXIT_SETTLED",
+                    f"Closed {_sw['ticker']} ({_sw['close_reason']}) | Entry ₹{_sw['entry_price']:,.2f} → Exit ₹{_sw['exit_price']:,.2f} | Net ₹{_sw['net_pnl']:+,.2f}",
+                    level="WARN"
+                )
+        except Exception as _swe:
+            log_telemetry("SWING_EXIT_SETTLED", f"Swing exit settlement notice: {_swe}", level="WARN")
+
     # Phase D: Update option legs using Live Kite Option Quotes (if available in MCP data)
     # Phase D: Update option legs using Live Kite Option Quotes or Dynamic Fallback
     #
@@ -1398,7 +1413,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             rolling_forecast_metrics=rolling_metrics,
             stock_decisions=stock_decisions,
             forward_strikes_data=fwd_strikes_analysis,
-            forward_learning_stats=fwd_learning_stats
+            forward_learning_stats=fwd_learning_stats,
+            realized_swings=portfolio.get_realized_swing_trades(current_date_str)
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -1425,7 +1441,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 rolling_forecast_metrics=rolling_metrics,
                 stock_decisions=stock_decisions,
                 forward_strikes_data=fwd_strikes_analysis,
-                forward_learning_stats=fwd_learning_stats
+                forward_learning_stats=fwd_learning_stats,
+                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
             )
         except AssertionError as _ae2:
             log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
@@ -1449,7 +1466,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 rolling_forecast_metrics=rolling_metrics,
                 stock_decisions=stock_decisions,
                 forward_strikes_data=fwd_strikes_analysis,
-                forward_learning_stats=fwd_learning_stats
+                forward_learning_stats=fwd_learning_stats,
+                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
             )
 
     # 4. LLM Qualitative Layer with telemetry & Adaptive Feedback

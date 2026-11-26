@@ -282,7 +282,7 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an institutional unit test suite (**37/37 tests passing**) verifying all core mathematical, architectural, and safety guarantees:
+SuTrAna includes an institutional unit test suite (**38/38 tests passing**) verifying all core mathematical, architectural, and safety guarantees:
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
@@ -294,7 +294,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 * `test_03_lot_sizes_and_pnl_math`: 2026 NSE lot sizes (Nifty=75, Bank Nifty=30) and 31.2% tax math.
 * `test_04_push_alert_byte_ceiling`: Decoupled push notification <200 byte limit enforcement.
 * `test_05_portfolio_baskets_capacity`: Capacity verification of 10 Heavyweights + `>= 10` Swings (flexible capacity) + active or settled Options.
-* `test_29_forecast_ledger_pollution_guard` through `test_37_stock_specific_fno_derivatives`: Overnight ledger guard, live GIFT/Macro & Bhavcopy seeding, Gann breakout override, OLS activation, live Kite Option Chain OI matrix, expiry-day auto-settlement, forward multi-horizon strike forecasting + containment learning loop, and stock-specific F&O futures derivatives.
+* `test_29_forecast_ledger_pollution_guard` through `test_38_swing_entry_badge_and_stage2_exit_settlement`: Overnight ledger guard, live GIFT/Macro & Bhavcopy seeding, Gann breakout override, OLS activation, live Kite Option Chain OI matrix, expiry-day auto-settlement, forward multi-horizon strike forecasting + containment learning loop, stock-specific F&O futures derivatives, and Swing `NEW_ENTRY` / Stage-2 exit ledger.
 * `test_06_options_first_class_schema`: SQLite schema verification for derivatives columns.
 * `test_07_mcp_failover_and_staleness_honesty`: Multi-MCP cascading failover & staleness tagging.
 * `test_08_top_10_baskets_table_generation`: Markdown table formatting and cushion delta calculation.

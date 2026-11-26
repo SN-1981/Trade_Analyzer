@@ -755,7 +755,8 @@ class CanonicalReportAssembler:
     @staticmethod
     def build_swing_stcg_table(
         swing_assets: List[Dict[str, Any]],
-        stock_decisions: Optional[List[Dict[str, Any]]] = None
+        stock_decisions: Optional[List[Dict[str, Any]]] = None,
+        realized_swings: Optional[List[Dict[str, Any]]] = None
     ) -> Tuple[str, Dict[str, float]]:
         headers = [
             "Ticker", "Callout Date", "Days Active", "Capital Deployed (₹)", "Shares Qty", "Entry Price (₹)", 
@@ -768,6 +769,7 @@ class CanonicalReportAssembler:
         total_gross = 0.0
         total_tax = 0.0
         total_net = 0.0
+        today_iso = datetime.now().strftime("%Y-%m-%d")
 
         dec_map = {d.get("ticker"): d for d in (stock_decisions or []) if d.get("ticker")}
 
@@ -837,8 +839,8 @@ class CanonicalReportAssembler:
                 lifecycle_str = "`🛑 STOP_BREACH (Exit Now)`"
             elif cushion_pct <= 2.5:
                 lifecycle_str = f"`⚠️ STOP_WATCH (+{cushion_pct:.1f}% to Floor)`"
-            elif days_active >= 18 and gross_pnl <= 0:
-                lifecycle_str = f"`⏳ TIME_PROBATION ({days_active}d Active)`"
+            elif days_active >= 30 and gross_pnl <= 0:
+                lifecycle_str = f"`⏳ HORIZON_REVIEW ({days_active}d Active)`"
             elif dec and dec.get("action_directive") == "PARTIALLY_ACCUMULATE":
                 lifecycle_str = f"`🟢 ACCUMULATE ({tpct:.1f}% Met)`"
             elif tpct >= 40.0:
@@ -848,6 +850,13 @@ class CanonicalReportAssembler:
                 lifecycle_str = f"`{dec.get('action_directive', 'HOLD')}`"
             else:
                 lifecycle_str = f"`{action}`"
+
+            if str(callout)[:10] == today_iso:
+                try:
+                    c_fmt = datetime.strptime(today_iso, "%Y-%m-%d").strftime("%d-%b")
+                except Exception:
+                    c_fmt = today_iso
+                lifecycle_str = f"`🟢 NEW_ENTRY ({c_fmt})` {lifecycle_str}"
 
             rows.append(
                 f"| **{asset['ticker']}** | {callout} | {days_active} | ₹{res['actual_capital_deployed_inr']:,.0f} | {res['shares_qty']} | "
@@ -931,6 +940,32 @@ class CanonicalReportAssembler:
         )
 
         table_md += "\n".join(radar_parts) + "\n"
+
+        if realized_swings:
+            table_md += "\n#### REALIZED SWING EXITS & STOP-BREACH SETTLEMENT LEDGER\n"
+            table_md += "| Ticker | Shares | Entry (₹) | Exit (₹) | Gross P&L (₹) | STCG Tax (20.8%) | Post-Tax Realized (₹) | Reason | Closed At |\n"
+            table_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
+            r_gross_tot = 0.0
+            r_tax_tot = 0.0
+            r_net_tot = 0.0
+            for rs in realized_swings:
+                rg = float(rs.get("gross_pnl", 0.0))
+                rt = float(rs.get("stcg_tax", 0.0))
+                rn = float(rs.get("net_pnl", 0.0))
+                r_gross_tot += rg
+                r_tax_tot += rt
+                r_net_tot += rn
+                rg_s = f"+₹{rg:,.2f}" if rg >= 0 else f"-₹{abs(rg):,.2f}"
+                rt_s = f"-₹{rt:,.2f}" if rt > 0 else "N/A"
+                rn_s = f"+₹{rn:,.2f}" if rn >= 0 else f"-₹{abs(rn):,.2f}"
+                table_md += (
+                    f"| **{rs['ticker']}** | {int(rs.get('shares_qty', 0))} | ₹{float(rs.get('entry_price', 0)):,.2f} | "
+                    f"₹{float(rs.get('exit_price', 0)):,.2f} | {rg_s} | {rt_s} | **{rn_s}** | "
+                    f"`{rs.get('close_reason', 'EXIT')}` | `{rs.get('closed_at', '')}` |\n"
+                )
+            rg_tot_s = f"+₹{r_gross_tot:,.2f}" if r_gross_tot >= 0 else f"-₹{abs(r_gross_tot):,.2f}"
+            rn_tot_s = f"+₹{r_net_tot:,.2f}" if r_net_tot >= 0 else f"-₹{abs(r_net_tot):,.2f}"
+            table_md += f"\n* **Session Realized Swing Exits ({len(realized_swings)} Closed):** Gross: **{rg_tot_s}** | STCG Tax: **-₹{r_tax_tot:,.2f}** | **Net Realized: {rn_tot_s}**\n"
 
         summary = {
             "total_capital": total_capital,
@@ -1111,14 +1146,15 @@ class CanonicalReportAssembler:
         rolling_forecast_metrics: Optional[Dict[str, Any]] = None,
         stock_decisions: Optional[List[Dict[str, Any]]] = None,
         forward_strikes_data: Optional[Dict[str, Any]] = None,
-        forward_learning_stats: Optional[Dict[str, Any]] = None
+        forward_learning_stats: Optional[Dict[str, Any]] = None,
+        realized_swings: Optional[List[Dict[str, Any]]] = None
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
         """
         is_eod = any(m in timestamp_str for m in ("04:30", "08:45", "20:45", "16:30")) or "--eod" in sys.argv
         opt_table, opt_sum = cls.build_options_matrix_table(options_legs, is_eod_comprehensive=is_eod)
-        swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=stock_decisions)
+        swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=stock_decisions, realized_swings=realized_swings)
         heavy_table, heavy_sum = cls.build_heavyweights_table(heavyweights)
 
         # 0. Quantitative Technical Directional Radar (RSI, Bollinger Bands, Heikin-Ashi, VWAP)
