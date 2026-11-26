@@ -196,6 +196,21 @@ class PortfolioManager:
                 evaluated_at TEXT
             )
             """)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS swing_realized_trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker TEXT NOT NULL,
+                shares_qty INTEGER NOT NULL,
+                entry_price REAL NOT NULL,
+                exit_price REAL NOT NULL,
+                gross_pnl REAL NOT NULL,
+                stcg_tax REAL NOT NULL,
+                net_pnl REAL NOT NULL,
+                close_reason TEXT NOT NULL,
+                closed_at TEXT NOT NULL,
+                session_date TEXT NOT NULL
+            )
+            """)
             conn.commit()
 
             # Seed initial positions if empty
@@ -1629,6 +1644,87 @@ class PortfolioManager:
             "avg_net_pts": avg_pts,
             "safety_multiplier": mult,
         }
+
+    def settle_breached_swings(
+        self,
+        session_date: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Stage-2 Graceful Exit: closes SWING stocks in PRE_REMOVAL_WARNING (spot < safe_floor),
+        records realized P&L + STCG into swing_realized_trades and REMOVED_EXIT in trade_history,
+        so exited stocks appear in today's Realized Swing Exits ledger and drop out of tomorrow's active table.
+        """
+        now_ist = datetime.now(IST_OFFSET)
+        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            c.row_factory = sqlite3.Row
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM stocks WHERE asset_type = 'SWING' AND status = 'PRE_REMOVAL_WARNING' AND current_spot < safe_floor"
+            ).fetchall()]
+            if not rows:
+                return []
+
+            settled: List[Dict[str, Any]] = []
+            for r in rows:
+                ticker = r["ticker"]
+                entry_p = float(r.get("entry_price") or 0.0)
+                exit_p = float(r.get("current_spot") or 0.0)
+                cap = float(r.get("capital_inr") or 100000.0)
+                shares = int(cap // entry_p) if entry_p > 0 else 0
+                gross_pnl = round((exit_p - entry_p) * shares, 2)
+                stcg_tax = round(max(0.0, gross_pnl * 0.208), 2)
+                net_pnl = round(gross_pnl - stcg_tax, 2)
+
+                c.execute("""
+                INSERT INTO swing_realized_trades (
+                    ticker, shares_qty, entry_price, exit_price, gross_pnl, stcg_tax, net_pnl,
+                    close_reason, closed_at, session_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (ticker, shares, entry_p, exit_p, gross_pnl, stcg_tax, net_pnl, "STOP_BREACH_EXIT", now_str, today_str))
+
+                c.execute("""
+                INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
+                VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
+                """, (ticker, exit_p, now_str, f"Stage-2 Stop Breach Exit at ₹{exit_p:.2f} < Floor ₹{float(r['safe_floor']):.2f} (Net ₹{net_pnl:+,.2f})"))
+
+                c.execute("""
+                UPDATE stocks
+                SET status = 'CLOSED', action = 'STOP_BREACH_EXIT', updated_at = ?
+                WHERE ticker = ?
+                """, (now_str, ticker))
+
+                settled.append({
+                    "ticker": ticker,
+                    "shares_qty": shares,
+                    "entry_price": entry_p,
+                    "exit_price": exit_p,
+                    "gross_pnl": gross_pnl,
+                    "stcg_tax": stcg_tax,
+                    "net_pnl": net_pnl,
+                    "close_reason": "STOP_BREACH_EXIT",
+                    "closed_at": now_str,
+                    "session_date": today_str,
+                })
+            c.commit()
+            return settled
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_realized_swing_trades(self, session_date: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Returns realized swing exits for the given session date (or today IST)."""
+        target_d = (session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))[:10]
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM swing_realized_trades WHERE session_date = ? ORDER BY id ASC",
+                (target_d,)
+            ).fetchall()]
 
     def get_heavyweights(self) -> List[Dict[str, Any]]:
         """Returns active index heavyweight anchors with dynamically calculated days_active in IST trading days."""

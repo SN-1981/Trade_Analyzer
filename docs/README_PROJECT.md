@@ -22,11 +22,11 @@ Automated Nifty & Bank Nifty trading analysis engine with closed-loop forecastin
 - `rollover_transition_analyzer.py` — Term structure, PCR, carry
 - `report_html_renderer.py` — Markdown → HTML email & intelligence banner
 - `portfolio_manager.py` — SQLite book, expiry auto-settlement (`EXPIRED_SETTLED`), realized trades ledger
-- `tests/test_sutrana.py` — 37 unit tests
+- `tests/test_sutrana.py` — 38 unit tests
 - `adr/` & `docs/` — Architecture Decision Records (`ADR-001`, `ADR-002`) & implementation plans
 
 ## Status
-- Phases A–U & ENH-01..ENH-09: COMPLETE (**37/37 tests passing**)
+- Phases A–U & ENH-01..ENH-09: COMPLETE (**38/38 tests passing**)
 - Live Kite Option Chain OI (`ATM ± 8`), live PCR/Max Pain, and Call Unwinding alerts: Active
 - Stock-Specific F&O Futures Derivatives (`STOCK_FNO` basis, CoC %, OI delta for all F&O stocks): Active
 - Forward Multi-Horizon Strike Forecast (`WK1`/`WK2`/`M1`), `M2/M3` Institutional OI Walls, & Closed-Loop Containment Learning: Active

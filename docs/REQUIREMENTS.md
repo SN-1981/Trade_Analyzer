@@ -26,13 +26,14 @@
 | FR-18 | Safe dashboard (127.0.0.1:8080, no secrets served) | ✅ |
 | FR-19 | LLM commentary waterfall (OpenRouter/Gemini) | ✅ |
 | FR-20 | 26 unit tests (25 passing, 1 pre-existing infra fail) | ✅ |
-| FR-20 | 37 unit tests (37/37 passing) | ✅ |
+| FR-20 | 38 unit tests (38/38 passing) | ✅ |
 | FR-21 | Pre-open options MTM session guard (`< 09:15 AM` preserves prior close) | ✅ |
 | FR-22 | Expiry-day `15:00 PM` callout & `≥ 15:15 PM` `EXPIRED_SETTLED` auto-settlement | ✅ |
 | FR-23 | Flexible Swing Equities capacity (`4–6w` primary / `8–12w` max horizon) | ✅ |
 | FR-24 | Cycle/Macro/OLS overlays (ENH-05..ENH-09: Hurst/FLD, Gann, GIFT/Bhavcopy, OLS) | ✅ |
 | FR-25 | Forward Multi-Horizon Strike Forecast (`5–21 DTE`), `M2/M3` OI Walls & Containment Learning Loop | ✅ |
 | FR-26 | Stock-Specific F&O Futures Derivatives (basis, CoC %, OI buildup per F&O stock) | ✅ |
+| FR-27 | Swing `NEW_ENTRY` tagging & Stage-2 `STOP_BREACH_EXIT` realized ledger (`swing_realized_trades`) | ✅ |
 
 ## Non-Functional Requirements
 - Deterministic / no-black-box ML

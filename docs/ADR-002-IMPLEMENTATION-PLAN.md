@@ -72,19 +72,19 @@ latest/
 ### Phase 0: Baseline & Guardrails *(Before Moving Any Code)*
 - Measure desktop cold-start import graph (`python -X importtime -c "import mobile_desktop_runner"`) and baseline RSS (`tracemalloc` / `psutil`).
 - Capture reference outputs (`.md`, `.html`, `current_interval.json`) from a `--test --no-email` run for byte-for-byte comparison.
-- **Gate:** `python -m unittest tests/test_sutrana.py` → **37/37 OK**.
+- **Gate:** `python -m unittest tests/test_sutrana.py` → **38/38 OK**.
 
 ### Phase 1: Config, Paths & Pluggable Notifier (`sutrana/config.py`, `sutrana/runner/alerts.py`)
 - Centralize all file paths (`portfolio.db`, `mcp_live_feed.json`, `logs/`, `reports/`) into `AppPaths` so ADR-001 can pass Android's `Context.getFilesDir()` without patching module globals.
 - Extract `dispatch_native_alert()` and SMTP email dispatch behind a `Notifier` protocol so Android WorkManager can register a Kotlin/Chaquopy callback.
-- **Gate:** Desktop `--test --no-email` output matches Phase 0; 37/37 tests pass.
+- **Gate:** Desktop `--test --no-email` output matches Phase 0; 38/38 tests pass.
 
 ### Phase 2: Split `mobile_desktop_runner.py` (1,754 lines → 5 focused modules)
 - Extract `bridge.py`, `interval.py`, `dashboard_server.py`, and `scheduler.py` into `sutrana/runner/`.
 - Keep `mobile_desktop_runner.py` at root as a thin CLI entrypoint + re-export shim so Windows Task Scheduler and existing commands require **zero changes**.
 - Preserve Phase D pre-open options session guard (`< 09:15 AM`), Phase D2 expiry-day callout (`15:00 PM`) & auto-settlement (`>= 15:15 PM`), and proactive 90-min stale-data MCP refresh.
 - **Critical for ADR-001:** `run_interval(interval_num, timestamp_str)` becomes a clean, stateless-friendly function callable directly from Android `CoroutineWorker` without importing the desktop `while True` scheduler loop or `smtplib`.
-- **Gate:** 37/37 tests pass; scheduler startup, `--test`, and `PORT=8080` dashboard verified.
+- **Gate:** 38/38 tests pass; scheduler startup, `--test`, and `PORT=8080` dashboard verified.
 
 ### Phase 3: Split `kite_mcp_server.py` (1,205 lines) & Remove Import Side Effects
 - Separate `ReadOnlyKiteConnectProxy` (`proxy.py`), NSE HTTP/MCP clients (`nse_clients.py`), and Kite transport (`kite_transport.py`).
@@ -100,7 +100,7 @@ latest/
 ### Phase 5: Split `trading_automation_engine.py` (1,505 lines) & Reporting (`sutrana/reporting/`)
 - Separate table builders (`tables.py`), report assembly (`assembler.py`), and HTML rendering (`html.py`).
 - Lazy-import `html.py` only when rendering HTML/email so background alert-only runs stay under ADR-001's `< 50 MB` idle / `< 150 MB` active RSS budget.
-- **Gate:** Byte-identical `.md` and `.html` reports vs. Phase 0; 37/37 tests pass.
+- **Gate:** Byte-identical `.md` and `.html` reports vs. Phase 0; 38/38 tests pass.
 
 ### Phase 6: Lazy Heavy Imports & Android P0 Verification
 - Defer heavy optional imports (`numpy`, `pandas`, `kiteconnect`) inside functions where used rather than at module top level.
