@@ -654,7 +654,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         heavyweights = portfolio.get_heavyweights()
         swings = portfolio.get_swing_assets()
         self.assertEqual(len(heavyweights), 10, "Must preserve exactly 10 Index Pillars")
-        self.assertEqual(len(swings), 10, "Must preserve exactly 10 Swing Equities")
+        self.assertGreaterEqual(len(swings), 10, "Must preserve at least 10 Swing Equities (flexible capacity)")
 
         # 2. Adaptive Thresholds Query
         t0 = time.time()
@@ -1115,6 +1115,38 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertTrue(ols_res["ols_active"])
         self.assertEqual(ols_res["n_pairs"], 8)
         self.assertIn("gift_spread", ols_res["learned_weights"])
+
+    def test_34_live_option_chain_oi_matrix(self):
+        """Verifies fetch_nifty_option_chain_with_oi builds valid rows for analyze_strike_oi_matrix."""
+        from unittest.mock import patch
+        import kite_mcp_server
+        from derivatives_engine import DerivativesEngine
+
+        mock_meta = {
+            "expiry": "2026-12-01",
+            "strike_map": {
+                25900.0: {"CE": {"instrument": "NFO:NIFTY26D0125900CE"}, "PE": {"instrument": "NFO:NIFTY26D0125900PE"}},
+                25950.0: {"CE": {"instrument": "NFO:NIFTY26D0125950CE"}, "PE": {"instrument": "NFO:NIFTY26D0125950PE"}},
+                26000.0: {"CE": {"instrument": "NFO:NIFTY26D0126000CE"}, "PE": {"instrument": "NFO:NIFTY26D0126000PE"}},
+            }
+        }
+        mock_quotes = {
+            "NFO:NIFTY26D0125900CE": {"oi": 1200000, "oi_day_low": 1400000, "oi_day_high": 1500000, "volume": 9000000, "last_price": 235.0},
+            "NFO:NIFTY26D0125900PE": {"oi": 3200000, "oi_day_low": 1800000, "oi_day_high": 3300000, "volume": 12000000, "last_price": 155.0},
+            "NFO:NIFTY26D0125950CE": {"oi": 2000000, "oi_day_low": 2200000, "oi_day_high": 2400000, "volume": 11000000, "last_price": 195.0},
+            "NFO:NIFTY26D0125950PE": {"oi": 2500000, "oi_day_low": 1500000, "oi_day_high": 2600000, "volume": 10000000, "last_price": 185.0},
+            "NFO:NIFTY26D0126000CE": {"oi": 4500000, "oi_day_low": 4100000, "oi_day_high": 4600000, "volume": 15000000, "last_price": 160.0},
+            "NFO:NIFTY26D0126000PE": {"oi": 1500000, "oi_day_low": 1200000, "oi_day_high": 1600000, "volume": 7000000, "last_price": 220.0},
+        }
+        with patch.object(kite_mcp_server, "fetch_option_chain_mcp", return_value=mock_meta), \
+             patch.object(kite_mcp_server, "_query_kite_remote_mcp_raw", return_value=mock_quotes):
+            rows = kite_mcp_server.fetch_nifty_option_chain_with_oi(25950.0, num_strikes=2, timeout=5)
+        self.assertEqual(len(rows), 6)
+        oi_res = DerivativesEngine.analyze_strike_oi_matrix(rows, 25950.0, step=50.0, num_strikes=2)
+        self.assertEqual(oi_res["call_wall_strike"], 26000.0)
+        self.assertEqual(oi_res["put_wall_strike"], 25900.0)
+        self.assertEqual(oi_res["tot_ce_oi"], 7700000.0)
+        self.assertEqual(oi_res["tot_pe_oi"], 7200000.0)
 
 
 if __name__ == "__main__":

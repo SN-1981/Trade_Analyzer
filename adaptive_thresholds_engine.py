@@ -157,8 +157,10 @@ class AdaptiveThresholdEngine:
         elif composite_score > trim_t:
             if 0.0 < cushion_pct <= 5.0:
                 return "HOLD", f"⚠️ Potential Exit Watchlist: Score {composite_score:+.1f}/100 | Thin Safe Floor cushion (+{cushion_pct:.2f}%). Close surveillance for defensive exit on breach."
-            if days_active >= 18 and target_progress_pct <= 5.0:
-                return "HOLD", f"⏳ Time Probation: Active {days_active} trading days with stagnant momentum ({target_progress_pct:.1f}% progress). Review for capital rotation."
+            if days_active >= 55 and target_progress_pct < 40.0:
+                return "HOLD", f"⏳ Max Horizon Review (8–12w): Active {days_active} trading days (~1Q) with {target_progress_pct:.1f}% progress. Reassess for exit/rotation."
+            if days_active >= 30 and target_progress_pct <= 5.0:
+                return "HOLD", f"⏳ Mid-Horizon Review (4–6w): Active {days_active} trading days with stagnant momentum ({target_progress_pct:.1f}% progress). Monitor for 8–12w breakout or rotation."
             return "HOLD", f"Core Holding Band Intact: Score {composite_score:+.1f}/100 within Neutral Range ({trim_t:+.1f} to {accum_t:+.1f})"
         elif composite_score > exit_t:
             return "PARTIALLY_EXIT", f"Defensive Trimming Alert: Score {composite_score:+.1f}/100 slipped below Trim trigger ({trim_t:+.1f})"

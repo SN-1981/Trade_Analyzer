@@ -512,12 +512,10 @@ def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, fl
     return prices
 
 
-def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str, float]:
+def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int = 10) -> Dict[str, Any]:
     """
-    Directly queries the authenticated local Kite MCP server (via npx mcp-remote)
-    over stdio JSON-RPC protocol to fetch real-time LTP quotes for indices, stocks, and options.
-    Returns a dict mapping instrument -> last_price (e.g. {'NSE:RELIANCE': 1366.7, ...}).
-    Returns {} if connection fails, times out, or authentication is missing.
+    Shared JSON-RPC transport for Kite Remote MCP `market` tool (modes: 'ltp', 'quote', 'ohlc').
+    Returns raw `data` dict mapping instrument -> quote dict (with last_price, oi, volume, ohlc, etc.).
     """
     if not instruments:
         return {}
@@ -528,7 +526,7 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     if not shutil.which("npx") and not shutil.which("npx.cmd"):
         return {}
 
-    result_box = {}
+    result_box: Dict[str, Any] = {}
 
     def _worker():
         try:
@@ -573,7 +571,7 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
                 "params": {
                     "name": "market",
                     "arguments": {
-                        "mode": "ltp",
+                        "mode": mode,
                         "instruments": instruments
                     }
                 }
@@ -597,20 +595,88 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
 
             raw_text = content[0].get("text", "")
             data_obj = json.loads(raw_text).get("data", {})
-
-            for inst, quote in data_obj.items():
-                if isinstance(quote, dict) and "last_price" in quote:
-                    lp = quote.get("last_price")
-                    if lp is not None:
-                        result_box[inst] = float(lp)
+            if isinstance(data_obj, dict):
+                result_box.update(data_obj)
         except Exception:
             pass
 
     import threading
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
-    t.join(timeout=min(timeout, 5))
+    t.join(timeout=min(timeout, 8))
     return result_box
+
+
+def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str, float]:
+    """
+    Directly queries the authenticated local Kite MCP server (via npx mcp-remote)
+    over stdio JSON-RPC protocol to fetch real-time LTP quotes for indices, stocks, and options.
+    Returns a dict mapping instrument -> last_price (e.g. {'NSE:RELIANCE': 1366.7, ...}).
+    Returns {} if connection fails, times out, or authentication is missing.
+    """
+    data_obj = _query_kite_remote_mcp_raw("ltp", instruments, timeout=min(timeout, 5))
+    out: Dict[str, float] = {}
+    for inst, quote in data_obj.items():
+        if isinstance(quote, dict) and "last_price" in quote:
+            lp = quote.get("last_price")
+            if lp is not None:
+                out[inst] = float(lp)
+    return out
+
+
+def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, timeout: int = 8) -> List[Dict[str, Any]]:
+    """
+    Discovers nearest-expiry NIFTY strikes around spot (ATM ± num_strikes) via
+    fetch_option_chain_mcp(), then batch-queries Kite Remote MCP `mode='quote'`
+    to retrieve live OI, day high/low OI, volume, and LTP for every strike.
+    Returns rows formatted for DerivativesEngine.analyze_strike_oi_matrix().
+    """
+    if not spot_price or spot_price <= 0:
+        return []
+    chain_meta = fetch_option_chain_mcp("NIFTY", limit=150, timeout=min(timeout, 6))
+    if not chain_meta or not chain_meta.get("strike_map"):
+        return []
+
+    atm = round(float(spot_price) / 50.0) * 50.0
+    min_k = atm - num_strikes * 50.0
+    max_k = atm + num_strikes * 50.0
+
+    strike_map = chain_meta["strike_map"]
+    inst_meta: List[Tuple[float, str, str]] = []
+    for k, legs in sorted(strike_map.items()):
+        if not (min_k <= float(k) <= max_k):
+            continue
+        for otype in ("CE", "PE"):
+            leg = legs.get(otype)
+            if leg and leg.get("instrument"):
+                inst_meta.append((float(k), otype, str(leg["instrument"])))
+
+    if not inst_meta:
+        return []
+
+    quotes = _query_kite_remote_mcp_raw("quote", [m[2] for m in inst_meta], timeout=timeout)
+    if not quotes:
+        return []
+
+    rows: List[Dict[str, Any]] = []
+    for k, otype, inst in inst_meta:
+        q = quotes.get(inst)
+        if not isinstance(q, dict):
+            continue
+        oi_val = float(q.get("oi") or 0.0)
+        oi_low = float(q.get("oi_day_low") or oi_val)
+        rows.append({
+            "strike": k,
+            "option_type": otype,
+            "instrument": inst,
+            "oi": oi_val,
+            "oi_day_high": float(q.get("oi_day_high") or oi_val),
+            "oi_day_low": oi_low,
+            "volume": float(q.get("volume") or 0.0),
+            "ltp": float(q.get("last_price") or 0.0),
+            "change_oi": round(oi_val - oi_low, 2),
+        })
+    return rows
 
 class ReadOnlyKiteConnectProxy:
     """

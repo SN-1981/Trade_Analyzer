@@ -488,18 +488,24 @@ class CanonicalReportAssembler:
             except Exception:
                 exp_date_fmt = exp_raw
 
-            # Highlight new entries established in the current analysis interval
-            up_str = str(leg.get("updated_at", ""))
+            # Highlight ONLY genuinely new entries (checked via created_at/entry_at, NOT updated_at
+            # which is overwritten every 15-min MTM quote refresh).
+            created_str = str(leg.get("created_at") or leg.get("entry_at") or leg.get("entered_at") or "")
             is_new_entry = False
-            if up_str:
+            entry_badge_ts = ""
+            if created_str:
                 try:
-                    up_dt = datetime.strptime(up_str[:19], "%Y-%m-%d %H:%M:%S")
-                    if (now_dt - up_dt).total_seconds() < recent_cutoff_sec:
+                    cr_dt = datetime.strptime(created_str[:19], "%Y-%m-%d %H:%M:%S")
+                    if (now_dt - cr_dt).total_seconds() < recent_cutoff_sec:
                         is_new_entry = True
+                        entry_badge_ts = cr_dt.strftime("%d-%b %H:%M")
                 except Exception:
                     pass
             raw_action = leg.get("action", "HOLD")
-            action = "🟢 NEW_ENTRY" if is_new_entry else raw_action
+            if is_new_entry:
+                action = f"🟢 NEW_ENTRY ({entry_badge_ts})" if entry_badge_ts else "🟢 NEW_ENTRY"
+            else:
+                action = raw_action
 
             total_margin += margin
             total_gross += gross_pnl
@@ -881,8 +887,16 @@ class CanonicalReportAssembler:
             if cush_v <= 2.5:
                 stop_list.append(f"**{t_sym}**: Spot ₹{spot_v:,.2f} vs Safe Floor ₹{floor_v:,.2f} (**Cushion: +{cush_v:.2f}% / ₹{spot_v-floor_v:,.2f}**). *Action:* Critical stop proximity; immediate exit on breach.")
             
-            if days_v >= 18 and pnl_pct_v <= 0.0:
-                probation_list.append(f"**{t_sym}**: Active **{days_v} trading days** (ROI: {pnl_pct_v:+.2f}%). *Action:* Stagnant capital probation; review for reallocation if no breakout within 2 sessions.")
+            if days_v >= 55 and tpct_v < 40.0:
+                probation_list.append(
+                    f"**{t_sym}**: Active **{days_v} trading days** (~{days_v // 5}w, ~1Q max horizon; ROI: {pnl_pct_v:+.2f}%). "
+                    f"*Action:* Max 8–12w swing horizon reached without runner breakout; schedule exit/reallocation."
+                )
+            elif days_v >= 30 and pnl_pct_v <= 0.0:
+                probation_list.append(
+                    f"**{t_sym}**: Active **{days_v} trading days** (~{days_v // 5}w; ROI: {pnl_pct_v:+.2f}%). "
+                    f"*Action:* Primary 4–6w exit window elapsed flat; review momentum for 8–12w quarter hold vs rotation."
+                )
 
         radar_parts = ["\n#### 🎯 SWING DESK EXIT HORIZON & ON-DECK REALLOCATION RADAR"]
         if harvest_list:
@@ -892,14 +906,15 @@ class CanonicalReportAssembler:
         if stop_list:
             radar_parts.append("* **⚠️ Defensive Capital Protection Watchlist (< 2.5% Safe Floor Cushion):**\n  * " + "\n  * ".join(stop_list))
         if probation_list:
-            radar_parts.append("* **⏳ Time Probation Watchlist (≥ 18 Trading Days Stagnant):**\n  * " + "\n  * ".join(probation_list))
+            radar_parts.append("* **⏳ Horizon Review Watchlist (4–6w Primary / 8–12w Max Quarter Horizon):**\n  * " + "\n  * ".join(probation_list))
 
-        radar_parts.append("""* **📋 On-Deck Swing Candidate Pipeline (Queued for Next Open Tranche):**  
-  * *Portfolio Allocation:* 10/10 Slots Fully Deployed (₹9,61,922 / ₹10,00,000 capital).  
-  * *Top Breakout Watchlist (Queued to Enter upon HAL Harvest or BEL Stop Exit):*  
-    1. **BHARTIARTL**: Multi-week consolidation breakout at ₹1,940 (Target: ₹2,290 | Safe Floor: ₹1,850).
-    2. **SUNPHARMA**: Pharma sector relative strength leader at ₹1,825 (Target: ₹2,150 | Safe Floor: ₹1,740).
-    3. **LTIM**: IT momentum reversal continuation at ₹6,120 (Target: ₹7,220 | Safe Floor: ₹5,850).""")
+        active_swing_count = len(swing_assets)
+        radar_parts.append(
+            f"* **📋 Swing Portfolio Capacity (Flexible — No Fixed Slot Cap):**\n"
+            f"  * *Portfolio Allocation:* {active_swing_count} Active Swing Positions "
+            f"(₹{total_capital:,.0f} deployed | Primary exit 4–6w, max 8–12w/1Q). "
+            f"All positions are tracked with live NSE MTM quotes in the Swing Ledger above and Stock Decision Matrix below."
+        )
 
         table_md += "\n".join(radar_parts) + "\n"
 
