@@ -90,7 +90,13 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
          'strike_map': {strike_float: {'CE': leg_info, 'PE': leg_info}}
       }
     """
-    u_clean = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+    u_raw = str(underlying or "NIFTY").strip().upper()
+    if u_raw in ("NIFTY", "NIFTY 50", "NIFTY50"):
+        u_clean = "NIFTY"
+    elif u_raw in ("BANKNIFTY", "NIFTY BANK", "BANK NIFTY"):
+        u_clean = "BANKNIFTY"
+    else:
+        u_clean = u_raw
     cache_key = f"{u_clean}_{expiry or 'NEAR'}"
     now_ts = time.time()
     if cache_key in _CHAIN_CACHE and (now_ts - _CHAIN_CACHE[cache_key]["ts"]) < 180:
@@ -178,7 +184,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                 stk = float(s["strike"])
                 strike_map[stk] = {"CE": s.get("call", {}), "PE": s.get("put", {})}
 
-            res = {"expiry": exp, "expiries": expiries, "strike_map": strike_map}
+            res = {"expiry": exp, "expiries": expiries, "strike_map": strike_map, "future": d.get("future")}
             chain_box[0] = res
         except Exception:
             pass
@@ -186,7 +192,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     import threading
     t = threading.Thread(target=_chain_worker, daemon=True)
     t.start()
-    t.join(timeout=min(timeout, 4))
+    t.join(timeout=min(timeout, 15))
 
     _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": chain_box[0]}
     return chain_box[0]
@@ -603,7 +609,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
     import threading
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
-    t.join(timeout=min(timeout, 8))
+    t.join(timeout=min(timeout, 15))
     return result_box
 
 
@@ -624,16 +630,21 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     return out
 
 
-def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, timeout: int = 8) -> List[Dict[str, Any]]:
+def fetch_nifty_option_chain_with_oi(
+    spot_price: float,
+    expiry: Optional[str] = None,
+    num_strikes: int = 8,
+    timeout: int = 8
+) -> List[Dict[str, Any]]:
     """
-    Discovers nearest-expiry NIFTY strikes around spot (ATM ± num_strikes) via
-    fetch_option_chain_mcp(), then batch-queries Kite Remote MCP `mode='quote'`
+    Discovers NIFTY strikes around spot (ATM ± num_strikes) for `expiry` (or nearest expiry)
+    via fetch_option_chain_mcp(), then batch-queries Kite Remote MCP `mode='quote'`
     to retrieve live OI, day high/low OI, volume, and LTP for every strike.
-    Returns rows formatted for DerivativesEngine.analyze_strike_oi_matrix().
+    Returns rows formatted for DerivativesEngine.analyze_strike_oi_matrix() and forward strike forecasting.
     """
     if not spot_price or spot_price <= 0:
         return []
-    chain_meta = fetch_option_chain_mcp("NIFTY", limit=150, timeout=min(timeout, 6))
+    chain_meta = fetch_option_chain_mcp("NIFTY", expiry=expiry, limit=150, timeout=max(timeout, 12))
     if not chain_meta or not chain_meta.get("strike_map"):
         return []
 
@@ -648,8 +659,9 @@ def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, ti
             continue
         for otype in ("CE", "PE"):
             leg = legs.get(otype)
-            if leg and leg.get("instrument"):
-                inst_meta.append((float(k), otype, str(leg["instrument"])))
+            inst_id = (leg.get("instrument") or leg.get("id")) if isinstance(leg, dict) else None
+            if inst_id:
+                inst_meta.append((float(k), otype, str(inst_id)))
 
     if not inst_meta:
         return []
@@ -658,6 +670,7 @@ def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, ti
     if not quotes:
         return []
 
+    resolved_exp = str(chain_meta.get("expiry") or expiry or "")[:10]
     rows: List[Dict[str, Any]] = []
     for k, otype, inst in inst_meta:
         q = quotes.get(inst)
@@ -669,6 +682,7 @@ def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, ti
             "strike": k,
             "option_type": otype,
             "instrument": inst,
+            "expiry": resolved_exp,
             "oi": oi_val,
             "oi_day_high": float(q.get("oi_day_high") or oi_val),
             "oi_day_low": oi_low,
@@ -677,6 +691,125 @@ def fetch_nifty_option_chain_with_oi(spot_price: float, num_strikes: int = 8, ti
             "change_oi": round(oi_val - oi_low, 2),
         })
     return rows
+
+
+def fetch_forward_horizon_chains(
+    spot_price: float,
+    ref_date: Optional[Any] = None,
+    timeout: int = 8
+) -> Dict[str, Any]:
+    """
+    Discovers real NIFTY expiries from Kite Remote MCP and fetches live OI + LTP
+    for forward horizons without any fabricated/assumed contracts:
+      - WK1_NEXT  (3-9 DTE)   & WK2_MID (10-18 DTE)  -> High-theta forward strangle targets
+      - M1_MONTHLY (19-40 DTE) -> Monthly strangle / roll target
+      - M2_FAR (45-75 DTE) & M3_FAR (76-110 DTE) -> Institutional 2-3M OI Walls & PCR
+    """
+    if not spot_price or spot_price <= 0:
+        return {}
+    meta = fetch_option_chain_mcp("NIFTY", limit=10, timeout=max(timeout, 12))
+    if not meta or not meta.get("expiries"):
+        return {}
+
+    today_d = ref_date or datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    targets: List[Tuple[str, int, int]] = [
+        ("WK1_NEXT", 3, 9),
+        ("WK2_MID", 10, 18),
+        ("M1_MONTHLY", 19, 40),
+        ("M2_FAR", 45, 75),
+        ("M3_FAR", 76, 110),
+    ]
+    picked: Dict[str, Tuple[str, int]] = {}
+    for exp_s in meta["expiries"]:
+        try:
+            exp_d = datetime.strptime(str(exp_s)[:10], "%Y-%m-%d").date()
+        except Exception:
+            continue
+        dte = (exp_d - today_d).days
+        for label, lo, hi in targets:
+            if label not in picked and lo <= dte <= hi:
+                picked[label] = (str(exp_s)[:10], dte)
+
+    horizons: Dict[str, Any] = {}
+    for label, (exp_s, dte) in picked.items():
+        # Wider strike window for multi-week / 2-3M horizons
+        n_strikes = 10 if dte <= 18 else 12
+        rows = fetch_nifty_option_chain_with_oi(spot_price, expiry=exp_s, num_strikes=n_strikes, timeout=timeout)
+        if rows:
+            horizons[label] = {"expiry": exp_s, "dte": dte, "chain": rows}
+    return horizons
+
+
+def fetch_stock_futures_derivatives(
+    tickers: List[str],
+    spot_map: Dict[str, float],
+    timeout: int = 12
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Batch-fetches live NFO near-month Futures quotes (LTP, OI, oi_day_low) for F&O-listed stocks
+    via Kite Remote MCP `mode='quote'`. Non-F&O stocks are gracefully omitted.
+    Returns {ticker: {instrument, fut_ltp, basis, coc_pct, fut_oi, oi_day_low, fut_oi_delta, expiry}}.
+    """
+    if not tickers or not spot_map:
+        return {}
+
+    meta = fetch_option_chain_mcp("NIFTY", limit=5, timeout=max(timeout, 12))
+    today_d = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    exp_date_str = None
+    if meta and meta.get("expiries"):
+        # Pick nearest monthly expiry (last Tuesday/Thursday of the month, or ~20-40 DTE)
+        for e in meta["expiries"]:
+            try:
+                ed = datetime.strptime(str(e)[:10], "%Y-%m-%d").date()
+                if (ed - today_d).days >= 15:
+                    exp_date_str = str(e)[:10]
+                    # Prefer end-of-month expiry if multiple weekly expiries exist in same month
+                    next_week_d = ed + timedelta(days=7)
+                    if next_week_d.month != ed.month:
+                        break
+            except Exception:
+                continue
+    if not exp_date_str:
+        exp_date_str = get_dynamic_expiry_date()
+
+    try:
+        exp_dt = datetime.strptime(exp_date_str[:10], "%Y-%m-%d").date()
+        dte = max(1, (exp_dt - today_d).days)
+        yymmm = exp_dt.strftime("%y%b").upper()  # e.g. 26DEC
+    except Exception:
+        return {}
+
+    inst_map = {f"NFO:{t}{yymmm}FUT": t for t in tickers if spot_map.get(t, 0) > 0}
+    if not inst_map:
+        return {}
+
+    quotes = _query_kite_remote_mcp_raw("quote", list(inst_map.keys()), timeout=timeout)
+    if not quotes:
+        return {}
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for inst, t in inst_map.items():
+        q = quotes.get(inst)
+        if not isinstance(q, dict) or not q.get("last_price"):
+            continue
+        spot = float(spot_map[t])
+        fut_ltp = float(q["last_price"])
+        basis = round(fut_ltp - spot, 2)
+        coc_pct = round((basis / spot) * (365.0 / dte) * 100.0, 2) if spot > 0 else 0.0
+        fut_oi = float(q.get("oi") or 0.0)
+        oi_low = float(q.get("oi_day_low") or fut_oi)
+        out[t] = {
+            "instrument": inst,
+            "expiry": exp_date_str,
+            "dte": dte,
+            "fut_ltp": fut_ltp,
+            "basis": basis,
+            "coc_pct": coc_pct,
+            "fut_oi": fut_oi,
+            "oi_day_low": oi_low,
+            "fut_oi_delta": round(fut_oi - oi_low, 2),
+        }
+    return out
 
 class ReadOnlyKiteConnectProxy:
     """
@@ -918,6 +1051,9 @@ def get_spot_indices_impl(logger: Optional[Callable[[str, str, str], None]] = No
                     ret_payload["nifty_ohlc"] = bridge_data["nifty_ohlc"]
                 if "banknifty_ohlc" in bridge_data:
                     ret_payload["banknifty_ohlc"] = bridge_data["banknifty_ohlc"]
+                for _extra_k in ("option_chain", "stock_derivatives", "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct"):
+                    if _extra_k in bridge_data:
+                        ret_payload[_extra_k] = bridge_data[_extra_k]
                 return ret_payload
             else:
                 latency = round(time.time() - t0, 3)

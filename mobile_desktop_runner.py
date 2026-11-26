@@ -345,6 +345,20 @@ def refresh_mcp_bridge() -> bool:
         except Exception as _oce:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
 
+        # 5B. Live Stock-Specific F&O Futures Derivatives (Basis, CoC, OI Delta)
+        stock_deriv_map = existing_data.get("stock_derivatives", {})
+        try:
+            from kite_mcp_server import fetch_stock_futures_derivatives
+            fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10)
+            if fresh_sderiv:
+                prev_sd = existing_data.get("stock_derivatives") or {}
+                for t_sym, sd_row in fresh_sderiv.items():
+                    if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
+                        sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
+                stock_deriv_map = fresh_sderiv
+        except Exception as _sde:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+
         latency = round(time.time() - t0, 3)
         payload = {
             "nifty_50":    nifty,
@@ -362,11 +376,12 @@ def refresh_mcp_bridge() -> bool:
                 "last":         bnifty,
                 "nseTimestamp": get_ist_now().strftime("%d-%b-%Y %H:%M:%S"),
             },
-            "nifty_ohlc":    nifty_ohlc or existing_data.get("nifty_ohlc"),
-            "banknifty_ohlc": bnifty_ohlc or existing_data.get("banknifty_ohlc"),
-            "stocks_ltp":    stocks_ltp if stocks_ltp else existing_data.get("stocks_ltp", {}),
-            "options_data":  options_data if options_data else existing_data.get("options_data", {}),
-            "option_chain":  option_chain_rows,
+            "nifty_ohlc":       nifty_ohlc or existing_data.get("nifty_ohlc"),
+            "banknifty_ohlc":   bnifty_ohlc or existing_data.get("banknifty_ohlc"),
+            "stocks_ltp":       stocks_ltp if stocks_ltp else existing_data.get("stocks_ltp", {}),
+            "options_data":     options_data if options_data else existing_data.get("options_data", {}),
+            "option_chain":     option_chain_rows,
+            "stock_derivatives": stock_deriv_map,
         }
         if "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
@@ -902,6 +917,41 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     # Re-fetch options legs after mark-to-market so report reflects updated values
     options_legs = portfolio.get_options_legs()
+
+    # Phase D2: Expiry-Day Callout (15:00 PM) & Terminal Settlement (>= 15:15 PM or past expiry)
+    _today_iso = _ist_now.strftime("%Y-%m-%d")
+    _expiring_now = [
+        l for l in options_legs
+        if str(l.get("expiry_date") or "")[:10] < _today_iso
+        or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= (15 * 60 + 15))
+    ]
+    if _expiring_now:
+        try:
+            _settled = portfolio.settle_expiring_options(
+                nifty_spot=nifty_spot,
+                banknifty_spot=banknifty_spot,
+                session_date=_today_iso,
+                is_post_close=(_now_hhmm >= (15 * 60 + 30) or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
+            )
+            for _s in _settled:
+                log_telemetry(
+                    "EXPIRY_SETTLEMENT",
+                    f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})",
+                    level="SUCCESS"
+                )
+            if _settled:
+                options_legs = portfolio.get_options_legs()
+        except Exception as _se:
+            log_telemetry("EXPIRY_SETTLEMENT", f"Expiry settlement notice: {_se}", level="WARN")
+    elif (15 * 60) <= _now_hhmm < (15 * 60 + 15):
+        _due_today = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] == _today_iso]
+        if _due_today:
+            log_telemetry(
+                "EXPIRY_TREND",
+                f"15:00 PM Expiry Watch: {len(_due_today)} leg(s) trending toward 15:15–15:30 PM settlement ({', '.join(l['name'] for l in _due_today)}).",
+                level="INFO"
+            )
+
     heavyweights = portfolio.get_heavyweights()
     swing_assets = portfolio.get_swing_assets()
 
@@ -1032,8 +1082,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     has_proactive_crit = any(d.get("severity") == "CRITICAL" for d in directives)
     has_put_roll_opp = any(d.get("type") == "ASYMMETRIC_PUT_ROLL_UP" for d in directives)
 
-    # 3a. Asymmetric Put Roll-Up if Put decay >= 80% (executed on active trading days or explicit flag)
-    if (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
+    # 3a. Asymmetric Put Roll-Up if Put decay >= 80% (never mutate during --test)
+    if "--test" not in sys.argv and bool(options_legs) and (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
         l.get("option_type") == "PE" and float(l.get("entry_prem", 0)) > 0 and (float(l.get("curr_prem", 0)) <= float(l.get("entry_prem", 0)) * 0.20)
         for l in options_legs
     )):
@@ -1044,18 +1094,22 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     # 3b. Proactive Strangle Rebalance if tested wing has Delta >= 0.30, proximity < 25 pts (or 75 Bank), or CRITICAL directive
     should_proactive_roll = (
-        has_proactive_crit
-        or any(
-            leg.get("strike_price", 0) > 0 and (
-                (leg.get("option_type") == "CE" and (spot - leg.get("strike_price", 0)) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
-                or (leg.get("option_type") == "PE" and (leg.get("strike_price", 0) - spot) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
+        "--test" not in sys.argv
+        and bool(options_legs)
+        and (
+            has_proactive_crit
+            or any(
+                leg.get("strike_price", 0) > 0 and (
+                    (leg.get("option_type") == "CE" and (spot - leg.get("strike_price", 0)) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
+                    or (leg.get("option_type") == "PE" and (leg.get("strike_price", 0) - spot) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
+                )
+                for leg in options_legs
+                for spot in [(banknifty_spot if "BANK" in leg.get("underlying", "") else nifty_spot)]
             )
-            for leg in options_legs
-            for spot in [(banknifty_spot if "BANK" in leg.get("underlying", "") else nifty_spot)]
-        )
-        or any(
-            abs(gl.get("contract_delta", 0.0)) >= 0.30
-            for gl in (portfolio_greeks or {}).get("legs", [])
+            or any(
+                abs(gl.get("contract_delta", 0.0)) >= 0.30
+                for gl in (portfolio_greeks or {}).get("legs", [])
+            )
         )
     )
 
@@ -1167,7 +1221,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         market_basis=n_basis,
         market_coc=n_coc,
         market_direction=market_dir,
-        vwap_pts=n_vwap_spread
+        vwap_pts=n_vwap_spread,
+        stock_derivatives=mcp_data.get("stock_derivatives", {})
     )
     try:
         portfolio.record_stock_decisions(stock_decisions)
@@ -1231,7 +1286,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     if bias_offset is None:
         bias_offset = float(rolling_metrics.get("current_bias_offset", 0.0)) if rolling_metrics else 0.0
 
-    is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str or interval_num == 25) and ("--test" not in sys.argv)
+    is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str) and ("--test" not in sys.argv)
     if is_overnight_prod or "--test" in sys.argv:
         # ENH-06: Source macro_shifts & GIFT Nifty from live feed (no hardcoded positive bias)
         macro_shifts = {
@@ -1279,6 +1334,47 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             except Exception as _fge:
                 log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
 
+    # 5B. Forward Multi-Horizon Strike Forecast & 2-3M Institutional Walls (Additive — intraday untouched)
+    fwd_strikes_analysis = None
+    fwd_learning_stats = None
+    try:
+        due_fwd = portfolio.evaluate_due_forward_strike_forecasts(current_date_str, nifty_spot)
+        for _df in due_fwd:
+            log_telemetry(
+                "FWD_STRIKE_EVAL",
+                f"Evaluated {_df['horizon_label']} ({_df['target_expiry']}): Contained={_df['contained']} | Net={_df['realized_net_pts']:+.2f} pts"
+            )
+        fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
+        is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
+        if is_fwd_milestone and (is_trading_day or "--test" in sys.argv):
+            from kite_mcp_server import fetch_forward_horizon_chains
+            _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15)
+            if _horizons:
+                _cycle_h = float((latest_forecast or {}).get("hurst_exponent") or (feedback.get("cycle_regime") or {}).get("hurst_exponent") or 0.5)
+                _daily_sig = float((latest_forecast or {}).get("daily_sigma") or 0.008)
+                fwd_strikes_analysis = forecast_engine.build_forward_horizon_analysis(
+                    spot_price=nifty_spot,
+                    horizons_data=_horizons,
+                    hurst_h=_cycle_h,
+                    daily_sigma=_daily_sig,
+                    safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
+                    india_vix=live_vix_val,
+                )
+                if "--test" not in sys.argv:
+                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
+                        portfolio.record_forward_strike_forecast({
+                            "created_date": current_date_str,
+                            **_sf,
+                        })
+                fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
+                log_telemetry(
+                    "FWD_STRIKE_FORECAST",
+                    f"Generated {len(fwd_strikes_analysis.get('strike_forecasts', []))} forward strike horizons & "
+                    f"{len(fwd_strikes_analysis.get('far_walls', []))} M2/M3 institutional walls (Mult: {fwd_learning_stats.get('safety_multiplier', 1.0):.2f}x)"
+                )
+    except Exception as _fwde:
+        log_telemetry("FWD_STRIKE_WARN", f"Forward strike analysis notice: {_fwde}", level="WARN")
+
     # FIX H9 — Wrap assemble_report in try/except AssertionError for push size overflow.
     # On failure, truncate push_summary_note and retry once.
     try:
@@ -1300,7 +1396,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             forecast_data=latest_forecast,
             forecast_eval=latest_eval,
             rolling_forecast_metrics=rolling_metrics,
-            stock_decisions=stock_decisions
+            stock_decisions=stock_decisions,
+            forward_strikes_data=fwd_strikes_analysis,
+            forward_learning_stats=fwd_learning_stats
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -1325,7 +1423,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 forecast_data=latest_forecast,
                 forecast_eval=latest_eval,
                 rolling_forecast_metrics=rolling_metrics,
-                stock_decisions=stock_decisions
+                stock_decisions=stock_decisions,
+                forward_strikes_data=fwd_strikes_analysis,
+                forward_learning_stats=fwd_learning_stats
             )
         except AssertionError as _ae2:
             log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
@@ -1347,7 +1447,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 forecast_data=latest_forecast,
                 forecast_eval=latest_eval,
                 rolling_forecast_metrics=rolling_metrics,
-                stock_decisions=stock_decisions
+                stock_decisions=stock_decisions,
+                forward_strikes_data=fwd_strikes_analysis,
+                forward_learning_stats=fwd_learning_stats
             )
 
     # 4. LLM Qualitative Layer with telemetry & Adaptive Feedback

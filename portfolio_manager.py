@@ -171,6 +171,31 @@ class PortfolioManager:
                 session_date TEXT NOT NULL
             )
             """)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
+                fcst_id TEXT PRIMARY KEY,
+                created_date TEXT NOT NULL,
+                target_expiry TEXT NOT NULL,
+                horizon_label TEXT NOT NULL,
+                spot_at_forecast REAL NOT NULL,
+                hurst_h REAL DEFAULT 0.5,
+                daily_sigma REAL DEFAULT 0.008,
+                safety_multiplier REAL DEFAULT 1.0,
+                ce_strike REAL NOT NULL,
+                pe_strike REAL NOT NULL,
+                ce_entry_prem REAL NOT NULL,
+                pe_entry_prem REAL NOT NULL,
+                ce_theta_day REAL DEFAULT 0.0,
+                pe_theta_day REAL DEFAULT 0.0,
+                call_wall_strike REAL DEFAULT 0.0,
+                put_wall_strike REAL DEFAULT 0.0,
+                status TEXT DEFAULT 'PENDING',
+                spot_at_expiry REAL,
+                contained INTEGER,
+                realized_net_pts REAL,
+                evaluated_at TEXT
+            )
+            """)
             conn.commit()
 
             # Seed initial positions if empty
@@ -1405,6 +1430,206 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def settle_expiring_options(
+        self,
+        nifty_spot: float,
+        banknifty_spot: float,
+        session_date: Optional[str] = None,
+        is_post_close: bool = True,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Settles and archives all ACTIVE option legs whose expiry_date <= session_date.
+        At/after 15:30 close (is_post_close=True), settles at intrinsic value;
+        at 15:15 terminal square-off (is_post_close=False), settles at current market premium.
+        Records realized P&L into options_realized_trades with close_reason='EXPIRED_SETTLED'.
+        """
+        now_ist = datetime.now(IST_OFFSET)
+        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            c.row_factory = sqlite3.Row
+            cur = c.cursor()
+            # Also archive any already-SETTLED seed/closed rows whose expiry_date <= today_str
+            cur.execute("""
+            UPDATE options_legs
+            SET name = name || ' [ARCHIVED ' || ? || ']',
+                status = 'ARCHIVED',
+                updated_at = ?
+            WHERE status = 'SETTLED' AND substr(expiry_date, 1, 10) <= ?
+            """, (now_str, now_str, today_str))
+
+            cur.execute(
+                "SELECT * FROM options_legs WHERE status = 'ACTIVE' AND substr(expiry_date, 1, 10) <= ?",
+                (today_str,)
+            )
+            expiring = [dict(r) for r in cur.fetchall()]
+            if not expiring:
+                return []
+
+            settled: List[Dict[str, Any]] = []
+            for leg in expiring:
+                underlying = str(leg.get("underlying") or ("BANKNIFTY" if "BANK" in str(leg.get("name", "")).upper() else "NIFTY")).upper()
+                u_spot = float(banknifty_spot) if "BANK" in underlying else float(nifty_spot)
+                opt_type = str(leg.get("option_type") or ("PE" if "PE" in str(leg.get("name", "")).upper() else "CE")).upper()
+                strike = float(leg.get("strike_price") or 0.0)
+                entry_p = float(leg.get("entry_prem") or 0.0)
+                curr_p = float(leg.get("curr_prem") or 0.0)
+                lot_qty = int(leg.get("lot_qty") or (int(leg.get("lot_size", 75)) * int(leg.get("lots", 1))))
+
+                if is_post_close and u_spot > 0 and strike > 0:
+                    exit_p = round(max(0.0, u_spot - strike) if opt_type == "CE" else max(0.0, strike - u_spot), 2)
+                else:
+                    exit_p = round(max(0.0, curr_p), 2)
+
+                gross_pnl = round((entry_p - exit_p) * lot_qty, 2)
+                fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
+                net_pnl = round(gross_pnl - fno_tax, 2)
+
+                cur.execute("""
+                INSERT INTO options_realized_trades (
+                    leg_name, underlying, option_type, strike_price, lot_qty,
+                    entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
+                    close_reason, closed_at, session_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    leg["name"], underlying, opt_type, strike, lot_qty,
+                    entry_p, exit_p, gross_pnl, fno_tax, net_pnl,
+                    "EXPIRED_SETTLED", now_str, today_str
+                ))
+
+                cur.execute("""
+                UPDATE options_legs
+                SET name = name || ' [ARCHIVED ' || ? || ']',
+                    curr_prem = ?,
+                    status = 'ARCHIVED',
+                    action = 'EXPIRED_SETTLED',
+                    updated_at = ?
+                WHERE name = ?
+                """, (now_str, exit_p, now_str, leg["name"]))
+
+                settled.append({
+                    "leg_name": leg["name"],
+                    "underlying": underlying,
+                    "option_type": opt_type,
+                    "strike_price": strike,
+                    "entry_prem": entry_p,
+                    "exit_prem": exit_p,
+                    "gross_pnl": gross_pnl,
+                    "fno_tax": fno_tax,
+                    "net_pnl": net_pnl,
+                    "close_reason": "EXPIRED_SETTLED"
+                })
+            c.commit()
+            return settled
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_forward_strike_forecast(self, row: Dict[str, Any]) -> None:
+        """Persists 1 forward multi-horizon strangle strike forecast per (created_date, target_expiry)."""
+        created_date = str(row["created_date"])[:10]
+        target_expiry = str(row["target_expiry"])[:10]
+        fcst_id = f"FWD_{created_date.replace('-', '')}_{target_expiry.replace('-', '')}"
+        with self._get_connection() as conn:
+            conn.execute("""
+            INSERT OR REPLACE INTO forward_strike_forecasts (
+                fcst_id, created_date, target_expiry, horizon_label,
+                spot_at_forecast, hurst_h, daily_sigma, safety_multiplier,
+                ce_strike, pe_strike, ce_entry_prem, pe_entry_prem,
+                ce_theta_day, pe_theta_day, call_wall_strike, put_wall_strike,
+                status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            """, (
+                fcst_id, created_date, target_expiry, str(row.get("horizon_label", "")),
+                float(row["spot_at_forecast"]), float(row.get("hurst_h", 0.5)),
+                float(row.get("daily_sigma", 0.008)), float(row.get("safety_multiplier", 1.0)),
+                float(row["ce_strike"]), float(row["pe_strike"]),
+                float(row["ce_entry_prem"]), float(row["pe_entry_prem"]),
+                float(row.get("ce_theta_day", 0.0)), float(row.get("pe_theta_day", 0.0)),
+                float(row.get("call_wall_strike", 0.0)), float(row.get("put_wall_strike", 0.0)),
+            ))
+            conn.commit()
+
+    def evaluate_due_forward_strike_forecasts(self, current_date: str, current_spot: float) -> List[Dict[str, Any]]:
+        """Evaluates PENDING forward strike forecasts whose target_expiry <= current_date."""
+        if not current_spot or current_spot <= 0:
+            return []
+        today_s = str(current_date)[:10]
+        now_s = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        evaluated: List[Dict[str, Any]] = []
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM forward_strike_forecasts WHERE status = 'PENDING' AND substr(target_expiry, 1, 10) <= ?",
+                (today_s,)
+            ).fetchall()]
+            for r in rows:
+                ce_k = float(r["ce_strike"])
+                pe_k = float(r["pe_strike"])
+                entry_credit = float(r["ce_entry_prem"]) + float(r["pe_entry_prem"])
+                intrinsic_loss = max(0.0, float(current_spot) - ce_k) + max(0.0, pe_k - float(current_spot))
+                realized_pts = round(entry_credit - intrinsic_loss, 2)
+                contained = 1 if (pe_k <= float(current_spot) <= ce_k) else 0
+                conn.execute("""
+                UPDATE forward_strike_forecasts
+                SET status = 'EVALUATED', spot_at_expiry = ?, contained = ?, realized_net_pts = ?, evaluated_at = ?
+                WHERE fcst_id = ?
+                """, (float(current_spot), contained, realized_pts, now_s, r["fcst_id"]))
+                evaluated.append({
+                    "fcst_id": r["fcst_id"],
+                    "target_expiry": r["target_expiry"],
+                    "horizon_label": r["horizon_label"],
+                    "contained": bool(contained),
+                    "realized_net_pts": realized_pts,
+                    "spot_at_expiry": float(current_spot),
+                })
+            if evaluated:
+                conn.commit()
+        return evaluated
+
+    def get_forward_strike_learning_stats(self) -> Dict[str, Any]:
+        """Returns historical containment rate and adaptive safety multiplier for forward strangle wings."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [dict(r) for r in conn.execute(
+                "SELECT contained, realized_net_pts FROM forward_strike_forecasts WHERE status = 'EVALUATED' ORDER BY target_expiry DESC LIMIT 30"
+            ).fetchall()]
+            pending_cnt = conn.execute(
+                "SELECT COUNT(*) FROM forward_strike_forecasts WHERE status = 'PENDING'"
+            ).fetchone()[0]
+        n_eval = len(rows)
+        if n_eval == 0:
+            return {
+                "total_evaluated": 0,
+                "pending_count": int(pending_cnt),
+                "win_rate_pct": None,
+                "avg_net_pts": None,
+                "safety_multiplier": 1.0,
+            }
+        wins = sum(1 for r in rows if int(r.get("contained") or 0) == 1)
+        win_rate = round((wins / n_eval) * 100.0, 1)
+        avg_pts = round(sum(float(r.get("realized_net_pts") or 0.0) for r in rows) / n_eval, 2)
+        # Closed-loop calibration: widen wings if containment < 75%, gently tighten if >= 90%
+        mult = 1.0
+        if n_eval >= 3:
+            if win_rate < 65.0:
+                mult = 1.20
+            elif win_rate < 75.0:
+                mult = 1.10
+            elif win_rate >= 90.0:
+                mult = 0.95
+        return {
+            "total_evaluated": n_eval,
+            "pending_count": int(pending_cnt),
+            "win_rate_pct": win_rate,
+            "avg_net_pts": avg_pts,
+            "safety_multiplier": mult,
+        }
+
     def get_heavyweights(self) -> List[Dict[str, Any]]:
         """Returns active index heavyweight anchors with dynamically calculated days_active in IST trading days."""
         result = []
@@ -1464,7 +1689,7 @@ class PortfolioManager:
         """Returns active option strangle wings."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM options_legs WHERE status != 'ARCHIVED'")
+            cursor.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'")
             rows = [dict(r) for r in cursor.fetchall()]
 
         phase_name, should_show_active = self._get_market_phase()
