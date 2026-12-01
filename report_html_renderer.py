@@ -122,6 +122,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
               <!-- Body Sections -->
               {body_content_html}
 
+              <!-- Collapsible Acronym & Metric Glossary -->
+              <details style="margin-top:20px; border:1px solid #e2e8f0; border-radius:6px; padding:10px 14px; background-color:#f8fafc;">
+                <summary style="cursor:pointer; font-size:12px; font-weight:700; color:#1e293b;">&#128214; Acronym &amp; Metric Glossary (Click to expand: BSM, CSS, STCG, LTCG, GEX, PCR, FLD)</summary>
+                <div style="margin-top:10px; font-size:11px; color:#334155; line-height:1.6;">
+                  <strong>BSM (Black-Scholes-Merton):</strong> Theoretical option pricing model for Greeks (&Delta;, &Gamma;, &Theta;, &nu;). Never used for new entries when live quotes fail.<br>
+                  <strong>CSS (Composite Success Score):</strong> Weighted overnight forecast accuracy (0&ndash;100%) combining Directional Hit and Amplitude Accuracy.<br>
+                  <strong>STCG / LTCG / F&amp;O Tax:</strong> Statutory Indian taxes &mdash; 20.80% STCG (&lt;12m equity), 12.50% LTCG (&ge;12m equity), 31.20% F&amp;O net-of-loss (brokerage excluded).<br>
+                  <strong>MTM / OI / PCR / Max Pain:</strong> Mark-to-Market unrealized P&amp;L; Open Interest; Put-Call Ratio; expiry strike minimizing writer payout.<br>
+                  <strong>GEX / CoC / FLD / Pring K / Hurst H:</strong> Net dealer Gamma Exposure; Futures Cost of Carry; Cycle FLD timing; Pring Special K regime; Hurst trend persistence (&gt;0.5 trending).
+                </div>
+              </details>
+
               <!-- Footer & Copyright -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px; border-top:1px solid #e2e8f0; padding-top:16px;">
                 <tr>
@@ -233,9 +245,13 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     conf = fcst.get("confidence_score", 0.0)
     fcst_color = "#15803d" if fcst_gap > 0 else ("#b91c1c" if fcst_gap < 0 else "#2563eb")
 
-    # Learning values
-    hit_rate = rolling.get("composite_success_pct")
-    hit_rate_str = f"{hit_rate:.1f}%" if hit_rate is not None else "100.0%"
+    # Learning values (avoid misleading 100.0% fallback when CSS/Hit Rate is available or pending)
+    hit_rate = rolling.get("css_7d")
+    if hit_rate is None:
+        hit_rate = rolling.get("hit_rate_7d")
+    if hit_rate is None:
+        hit_rate = rolling.get("composite_success_pct")
+    hit_rate_str = f"{float(hit_rate):.1f}%" if hit_rate is not None else "N/A"
     bias_offset = rolling.get("current_bias_offset") if rolling.get("current_bias_offset") is not None else rolling.get("rolling_bias_offset", 0.0)
     streak = rolling.get("streak_count", 0)
     pring_k = ((kpis.get("inter_interval_feedback") or {}).get("pring_special_k") or {})
@@ -251,6 +267,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     accum_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
     hold_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "HOLD")
     exit_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
+    exited_today_cnt = len(kpis.get("realized_swings") or [])
 
     # Derivatives
     basis = deriv.get("nifty_basis", 0.0)
@@ -310,18 +327,23 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
             col1_color = "#2563eb"
     elif is_after_hours:
         col1_header = "OVERNIGHT GAP FCST (NEXT OPEN)"
-        col1_val = f"{fcst_bias} ({fcst_gap:+.1f} pts)"
-        gann_tag = ""
-        if fcst.get("gann_support") and fcst.get("gann_resistance"):
-            gann_tag = f" &bull; Gann S/R: ₹{float(fcst['gann_support']):,.0f}/₹{float(fcst['gann_resistance']):,.0f}"
-        gift_src = fcst.get("gift_source", "FUT_BASIS_FALLBACK")
-        gift_pill = (
-            '<span style="color:#15803d; font-weight:700;">GIFT: LIVE</span>'
-            if gift_src == "LIVE_GIFT"
-            else '<span style="color:#b45309; font-weight:700;">GIFT: BASIS FALLBACK</span>'
-        )
-        col1_sub = f"CI: {ci_low:,.0f} &ndash; {ci_high:,.0f} <span style=\"font-weight:700; color:#2563eb;\">({conf:.0f}% conf)</span>{gann_tag} &bull; {gift_pill}"
-        col1_color = fcst_color
+        if not fcst:
+            col1_val = "PENDING (08:45 PM)"
+            col1_sub = "Awaiting 08:45 PM Overnight Gap Run"
+            col1_color = "#64748b"
+        else:
+            col1_val = f"{fcst_bias} ({fcst_gap:+.1f} pts)"
+            gann_tag = ""
+            if fcst.get("gann_support") and fcst.get("gann_resistance"):
+                gann_tag = f" &bull; Gann S/R: ₹{float(fcst['gann_support']):,.0f}/₹{float(fcst['gann_resistance']):,.0f}"
+            gift_src = fcst.get("gift_source", "FUT_BASIS_FALLBACK")
+            gift_pill = (
+                '<span style="color:#15803d; font-weight:700;">GIFT: LIVE</span>'
+                if gift_src == "LIVE_GIFT"
+                else '<span style="color:#b45309; font-weight:700;">GIFT: BASIS FALLBACK</span>'
+            )
+            col1_sub = f"CI: {ci_low:,.0f} &ndash; {ci_high:,.0f} <span style=\"font-weight:700; color:#2563eb;\">({conf:.0f}% conf)</span>{gann_tag} &bull; {gift_pill}"
+            col1_color = fcst_color
     else:
         # Intraday
         col1_header = "INTRADAY TREND &amp; CORRIDOR"
@@ -404,7 +426,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
             <span style="color:#15803d;">{entry_cnt} Entry</span> &bull; <span style="color:#2563eb;">{accum_cnt} Accum</span>
           </div>
           <div style="font-size:11px; color:#475569; margin-top:2px;">
-            {hold_cnt} Hold &bull; {exit_cnt} Trim/Exit
+            {hold_cnt} Hold &bull; {exit_cnt} Trim/Exit{f' &bull; <strong style="color:#b45309;">{exited_today_cnt} Exited Today</strong>' if exited_today_cnt > 0 else ''}
           </div>
         </td>
 

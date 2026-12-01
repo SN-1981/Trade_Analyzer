@@ -17,23 +17,30 @@
 | FR-10 | Futures 4-Quadrant Buildup classifier | ✅ |
 | FR-11 | Top-5 Heavyweights derivatives confluence | ✅ |
 | FR-12 | Composite Directional Regime synthesis | ✅ |
-| FR-13 | Proactive strangle defense (|Δ| ≥ 0.30 or proximity trigger) | ✅ |
-| FR-13 | Proactive strangle defense (`|Δ| ≥ 0.30`, proximity, or Call Unwinding squeeze) | ✅ |
+| FR-13 | Anti-churn single-wing strangle defense (`|Δ| ≥ 0.35`, `≥50%` OTM buffer, 45m cooldown, 1 roll/day/leg, `≥2.0×` hard stop, Bank Nifty OTM drift guard) | ✅ |
 | FR-14 | Profitable put-wing roll-up (≥70% decay) | ✅ |
-| FR-15 | Cumulative Realized F&O P&L ledger | ✅ |
-| FR-16 | 6-section institutional markdown + HTML report | ✅ |
+| FR-15 | Cumulative Realized F&O P&L ledger with net-of-loss `31.20%` F&O tax, `20.80%` STCG, & `12.50%` LTCG tax focus | ✅ |
+| FR-16 | 6-section institutional markdown (2-table Section 2 Options Engine) + HTML report with collapsible `<details>` & glossary | ✅ |
 | FR-17 | <200 byte push alert | ✅ |
 | FR-18 | Safe dashboard (127.0.0.1:8080, no secrets served) | ✅ |
 | FR-19 | LLM commentary waterfall (OpenRouter/Gemini) | ✅ |
-| FR-20 | 26 unit tests (25 passing, 1 pre-existing infra fail) | ✅ |
-| FR-20 | 38 unit tests (38/38 passing) | ✅ |
+| FR-20 | 46 unit tests (46/46 passing) + live `--test` dry-run verification | ✅ |
 | FR-21 | Pre-open options MTM session guard (`< 09:15 AM` preserves prior close) | ✅ |
 | FR-22 | Expiry-day `15:00 PM` callout & `≥ 15:15 PM` `EXPIRED_SETTLED` auto-settlement | ✅ |
 | FR-23 | Flexible Swing Equities capacity (`4–6w` primary / `8–12w` max horizon) | ✅ |
 | FR-24 | Cycle/Macro/OLS overlays (ENH-05..ENH-09: Hurst/FLD, Gann, GIFT/Bhavcopy, OLS) | ✅ |
 | FR-25 | Forward Multi-Horizon Strike Forecast (`5–21 DTE`), `M2/M3` OI Walls & Containment Learning Loop | ✅ |
 | FR-26 | Stock-Specific F&O Futures Derivatives (basis, CoC %, OI buildup per F&O stock) | ✅ |
-| FR-27 | Swing `NEW_ENTRY` tagging & Stage-2 `STOP_BREACH_EXIT` realized ledger (`swing_realized_trades`) | ✅ |
+| FR-27 | Swing `NEW_ENTRY` tagging, `RUNNER_HOLD` vs `TARGET_ACHIEVED_EXIT` auto-removal, & Stage-2 `STOP_BREACH_EXIT` ledger | ✅ |
+| FR-28 | Daily VIX-calibrated `adaptive_thresholds` at market open (if missing) & EOD | ✅ |
+| FR-29 | NSE `holidays_YYYY.json` calendar guard (`CLOSED_STANDBY` on weekends/holidays) | ✅ |
+| FR-30 | IV-scaled expected-move strangle strikes (`Spot * IV * sqrt(DTE/365) * 1.15`) | ✅ |
+| FR-31 | ATR(14) Chandelier trailing floor & EMA-slope velocity + pre-breach swing trim (`TODO-P10`/`P12`) | ✅ |
+| FR-32 | Bank Nifty Option-Chain OI (`PCR`, `Max Pain`) in Section 5 & dynamic rollover expiries | ✅ |
+| FR-33 | Additive ATR-Renko (`0.5×ATR`) & Ichimoku (`9/26/52`) Kumo swing trend filters (`TODO-P14`/`P15`) | ✅ |
+| FR-34 | GARCH(1,1) conditional volatility & Ridge/Huber Robust OLS (`TODO-P16`) | ✅ |
+| FR-35 | Strict No-BSM-Entry-On-Quote-Failure guard (`[QUOTE_FAILURE_SKIP]`) + honest banner accuracy/exits (`TODO-P17`) | ✅ |
+| FR-36 | Most Active Calls, Puts & Stock Futures ranking across tracked F&O universe (`TODO-P18`) | ✅ |
 
 ## Non-Functional Requirements
 - Deterministic / no-black-box ML

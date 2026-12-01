@@ -94,13 +94,14 @@ class RolloverTransitionAnalyzer:
                 except Exception:
                     pass
         spot_price = spot_price or 25000.0
-        # Load from live Kite MCP catalog cache if present
+        today = date.today()
+        # Dynamic baseline expiries if options_term_expiries.json is absent
         known_expiries = [
-            "2026-11-17",  # W0: Current Weekly
-            "2026-11-23",  # W1: Next Weekly
-            "2026-12-01",  # M1: Near-Month
-            "2026-12-29",  # M2: Next-Month (1.5 months out)
-            "2027-01-25"   # M3: Far-Month (2.5 months out)
+            (today + timedelta(days=2)).strftime("%Y-%m-%d"),   # W0: Current Weekly
+            (today + timedelta(days=9)).strftime("%Y-%m-%d"),   # W1: Next Weekly
+            (today + timedelta(days=23)).strftime("%Y-%m-%d"),  # M1: Near-Month
+            (today + timedelta(days=51)).strftime("%Y-%m-%d"),  # M2: Next-Month (1.5 months out)
+            (today + timedelta(days=86)).strftime("%Y-%m-%d"),  # M3: Far-Month (2.5 months out)
         ]
         cache_path = os.path.join(os.path.dirname(__file__), "options_term_expiries.json")
         if os.path.exists(cache_path):
@@ -114,7 +115,6 @@ class RolloverTransitionAnalyzer:
         
         horizons = self.categorize_expiries(known_expiries)
 
-        today = date.today()
         def _calc_dte(exp_date_str: str) -> int:
             try:
                 ed = datetime.strptime(exp_date_str, "%Y-%m-%d").date()
@@ -123,11 +123,11 @@ class RolloverTransitionAnalyzer:
                 return 0
 
         # Grounded in official NSE Term Rollover statistics with dynamic DTE
-        w0_exp = horizons.get("W0", "2026-11-23")
-        w1_exp = horizons.get("W1", "2026-12-01")
-        m1_exp = horizons.get("M1", "2026-12-29")
-        m2_exp = horizons.get("M2", "2027-01-25")
-        m3_exp = horizons.get("M3", "2027-03-30")
+        w0_exp = horizons.get("W0", known_expiries[0])
+        w1_exp = horizons.get("W1", known_expiries[1])
+        m1_exp = horizons.get("M1", known_expiries[2])
+        m2_exp = horizons.get("M2", known_expiries[3])
+        m3_exp = horizons.get("M3", known_expiries[4])
 
         term_data = [
             {

@@ -1,0 +1,201 @@
+# SuTrAna — Trading Strategy Specification & Low-Level Design (LLD)
+
+> **Version:** v19+ (Dec 2026) | **Parent HLD:** [ARCHITECTURE_HLD.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ARCHITECTURE_HLD.md) | **Backlog:** [sutrana_fix_status_and_todo.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/sutrana_fix_status_and_todo.md)
+
+---
+
+## PART I — TRADING STRATEGY SPECIFICATION
+
+### 1. Options Short Strangle Strategy (4–5% Post-Tax Decay Target)
+
+#### 1.1 Core Objective & Philosophy
+The Options Engine runs **non-directional short strangles** on **NIFTY** (lot size `75`) and **BANKNIFTY** (lot size `30`) designed to harvest **4–5% post-tax theta decay** per cycle on deployed margin—**not** to scalp 15-minute intraday noise. Excessive 15-minute churning destroys edge through bid-ask slippage, NSE STT/exchange charges, and un-netted tax distortion.
+
+#### 1.2 Strike Selection & Entry Rules
+1. **Strict OTM Buffer Validation (`TODO-P7` & `TODO-P11`):**
+   - **Call / Put Strike:** Uses **IV-scaled expected move** `Spot * IV * sqrt(DTE/365) * 1.15`, bounded to `[250, 600]` pts for NIFTY (`50` step) and `[700, 1600]` pts for BANKNIFTY (`100` step), aligned with nearest **Gann Square of 9** S/R and **Live OI Call/Put Wall**.
+   - **Hard Sanity Guard:** Never select an ITM or same-strike CE/PE pair (preventing the `01-Dec-2026` Bank Nifty `63,000 CE / 63,000 PE` anomaly when spot was `64,787.15`). If live option chain strike resolution fails, skip entry and log a `[STRIKE_RESOLUTION_WARN]` rather than falling back to a stale/default strike.
+2. **Delta & IV Regime Filter:**
+   - Target initial short leg Delta in `0.14 – 0.22` range (`|Δ| <= 0.25`).
+   - Prefer entries when `IV Rank` / `ATM IV` compensates for overnight gap risk (`sigma_estimated`) and `Hurst H <= 0.55` (mean-reverting or neutral regime) or wide quantile bands.
+3. **Pre-Open Guard:** No MTM valuation, entry, or defensive roll before `09:15 AM IST`.
+
+#### 1.3 Anti-Churn & Defensive Roll Rules (`TODO-P7`)
+To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed on `01-Dec-2026`):
+1. **Single-Wing Roll Only:** When one side is tested, close and roll **only the tested wing** (`CE` or `PE`), keeping the untested profitable wing open to continue decaying—unless the entire strangle hits a portfolio-level hard stop.
+2. **Tested-Wing Trigger Thresholds (either condition):**
+   - Short leg `|Delta| >= 0.35` (or `>= 0.30` with `[OI_SQUEEZE_ALERT]` Call/Put unwinding against the leg), **OR**
+   - Spot consumes `>= 50%` of the entry OTM buffer toward that strike.
+3. **Cooldown & Roll Budget:**
+   - Minimum **`45–60 minutes`** cooldown between consecutive rolls on the same underlying/leg.
+   - Maximum **`1 defensive roll per leg per trading day`**.
+   - **Hard Stop-Loss Override:** Cooldown is bypassed *only* if leg loss reaches `>= 2.0x` initial credit received (catastrophic gap/squeeze protection).
+4. **Target Profit & Decay Exit:**
+   - Take profit on a strangle cycle when **net post-tax decay reaches `4–5%`** on margin (or `>= 55–65%` of total collected credit decays with `< 3` DTE).
+5. **Expiry-Day Lifecycle:**
+   - `15:00 PM IST`: Mandatory `[EXPIRY_CALLOUT]` to close open expiry-day legs before final 30-min gamma/settlement spike.
+   - `>= 15:15 PM IST`: Auto-settle remaining expiry-day legs in SQLite as `EXPIRED_SETTLED`.
+
+---
+
+### 2. Statutory Tax Focus (`F&O 31.20%`, `STCG 20.80%`, `LTCG 12.50%`) & No-BSM Quote Guard (`TODO-P17`)
+
+1. **No Silent BSM Entry on Quote Failure:** `rebalance_or_roll_strangle()` must **never** open a new option leg using a theoretical Black-Scholes-Merton (`BSM`) fallback price when live Kite MCP quotes fail (preventing phantom entries like `₹39.02` vs `₹840` live). If live option quotes are unavailable, the entry/roll is skipped and logged loudly as `[QUOTE_FAILURE_SKIP]`. If BSM is ever used for *existing-leg* MTM valuation during a feed outage, it is explicitly flagged `[BSM_FALLBACK_ESTIMATE]`.
+2. **Brokerage-Agnostic Statutory Tax Focus:** Because brokerage/platform fees vary by broker, Section 2 and Portfolio ledgers highlight **Statutory Tax Deductions**:
+   - **F&O Options & Futures (`31.20%`):** `30%` slab + `4%` cess applied to **aggregate net realized pre-tax P&L** (`max(0, sum(gross_pnl) * 0.312)`), so losing rolls offset winning rolls before tax accrues.
+   - **Equity Swings (`20.80%` STCG):** Section 111A Short-Term Capital Gains (`20%` + `4%` cess) for holdings `< 12 months`.
+   - **Long-Term Equity (`12.50%` LTCG):** For holdings `>= 12 months` (above ₹1.25L exemption).
+
+---
+
+### 2B. Acronym & Metric Glossary (Used Across Reports & Desk Banner)
+
+| Acronym / Term | Full Meaning & Plain-English Explanation |
+|---|---|
+| **BSM** | **Black-Scholes-Merton Model** — theoretical option pricing formula using spot, strike, time to expiry, risk-free rate, and volatility. Used for Greeks (`Δ, Γ, Θ, ν`), never as a blind entry price when live quotes fail. |
+| **CSS** | **Composite Success Score** — weighted overnight forecast accuracy (`0–100%`) combining **Directional Hit** (right sign `+/-`) and **Amplitude Accuracy** (how close predicted pts were to realized pts). |
+| **STCG / LTCG** | **Short-Term / Long-Term Capital Gains** — Indian equity tax slabs (`20.80%` STCG for `< 12m`, `12.50%` LTCG for `>= 12m`). |
+| **MTM** | **Mark-to-Market** — unrealized profit/loss calculated at live market price (not booked cash yet). |
+| **OI / PCR / Max Pain** | **Open Interest / Put-Call Ratio / Max Pain** — total open contracts, `Put OI ÷ Call OI` sentiment ratio, and the expiry strike where option sellers face minimum payout. |
+| **GEX** | **Gamma Exposure** — net dealer gamma sensitivity (`₹ Cr`); positive GEX dampens moves, negative GEX amplifies intraday swings. |
+| **CoC** | **Cost of Carry** — annualized futures premium/discount vs cash spot (`%`). |
+| **IV / Δ / Γ / Θ / ν** | **Implied Volatility / Delta / Gamma / Theta / Vega** — option market volatility, directional sensitivity (`Δ`), delta acceleration (`Γ`), daily time decay earned (`Θ`), and volatility sensitivity (`ν`). |
+| **FLD / Pring K / Hurst H** | **Future Line of Demarcation / Pring Special K / Hurst Exponent** — cycle timing (`FLD`), multi-day momentum (`Pring K`), and trend persistence (`H > 0.5` trending vs `H < 0.5` mean-reverting). |
+
+---
+
+### 3. Equity Swing Strategy & Stock-Specific F&O (`STOCK_FNO`)
+
+1. **Flexible Portfolio Capacity:** No artificial 10-stock cap; positions are sized and held based on conviction and regime rather than forced rotation.
+2. **Holding Horizons:**
+   - **Primary Horizon:** `4–6 weeks`
+   - **Maximum Horizon:** `8–12 weeks` (reviewed for time-stop if thesis stalls)
+3. **Stock-Specific Derivatives Confluence (`STOCK_FNO` & Stock Options — `TODO-P10`):**
+   - Every F&O-listed equity candidate pulls its own stock futures **Basis (pts & %)**, **Cost of Carry (CoC %)**, and **OI Delta** via `fetch_stock_futures_derivatives()` (fixing the `get_dynamic_expiry_date` import guard so it never silently drops to `INDEX_FALLBACK`), plus per-stock **Options OI / Put-Call Wall** support where available.
+   - **Pre-Breach Exit Discipline:** Instead of waiting until `spot < safe_floor` (`compute_floor_score` staying `>= 0` down to `0.01%` cushion) and delaying settlement until `15:30 PM`, swings approaching their floor (`cushion <= 3.0%`) with bearish `STOCK_FNO` buildup (`Short Buildup` / `Long Unwinding`), breached stock-option Put Wall, or per-stock technical breakdown (RSI/20-DMA) trigger early `PARTIALLY_EXIT` (`Trim 50%`) before hitting the floor.
+4. **Same-Day Lifecycle, Strong Hold Runner & Stage-2 Realized Ledger:**
+   - Fresh entries on the current trading date are tagged `🟢 NEW_ENTRY`.
+   - When a swing reaches `>= 100%` of target, `AdaptiveThresholdEngine` checks `composite_score >= entry_threshold`: strong-momentum runners stay open as **`🚀 RUNNER_HOLD`** with a ratcheted `97%` trailing floor, whereas weaker target-met swings (`FULL_SETTLE`) are auto-exited during live market hours (`>= 09:15 AM`) into `swing_realized_trades` (`TARGET_ACHIEVED_EXIT`) and marked `CLOSED` so they drop out of subsequent 15-min runs.
+   - Floor-breached swings (`PRE_REMOVAL_WARNING`) settle at `>= 15:30 PM` (`STOP_BREACH_EXIT`) into `swing_realized_trades` with `20.80%` STCG tax.
+
+---
+
+### 4. Overnight Gap & Multi-Horizon Strike Forecast Strategy
+
+1. **Production Grading Cadence:** Only `08:45 AM` and `20:45 PM` (`is_overnight_prod = True`) forecasts enter the `overnight_forecasts` evaluation table.
+2. **Signal Stack (Deterministic):**
+   - **GIFT Nifty Spread & Macro Shifts:** Live GIFT Nifty via NSE CM-Market MCP + overnight global macro shifts sourced from `mcp_live_feed.json`.
+   - **Walk-Forward OLS + Bayesian Bias:** Fits feature weights via `np.linalg.lstsq` once `>= 5` clean evaluation pairs exist; updates directional bias via conjugate Normal-Normal posterior (`bayesian_bias_update`) and residual volatility via EWMA (`update_residual_sigma`).
+   - **Quantile Confidence Bands:** Uses empirical `np.percentile` of recent forecast residuals (`>= 5` samples), scaled by `CycleRegimeAnalyzer` Hurst `band_width_factor` (`0.90x–1.10x`).
+   - **Gann Square of 9 + FLD Context Gate (`ENH-08`):** Applies bounded `±8 pts` proximity fade near Gann S/R levels, **suppressed** when `FLD_BULLISH_GO` + bullish VWAP (or `FLD_BEARISH_GO` + bearish VWAP) confirms breakout momentum.
+   - **Multi-Horizon Forward Strike Containment (`WK1_NEXT`, `WK2_MID`, `M1_MONTHLY`) & `M2_FAR` / `M3_FAR` Walls:** Projects expected index ranges and tracks containment accuracy in `forward_strike_forecasts`.
+
+---
+
+## PART II — LOW-LEVEL DESIGN (LLD)
+
+### 5. Module-by-Module Design Map
+
+| File | Key Classes / Functions | Exact Responsibilities & State |
+|---|---|---|
+| `mobile_desktop_runner.py` | `refresh_mcp_bridge()`, `run_interval()`, `SafeHTTPHandler`, scheduler loop | Refreshes Kite Remote MCP (`15s` timeout) & NSE MCPs into `mcp_live_feed.json`; flags `STALE_BRIDGE_CACHE` / `WARN` on fallback; runs `08:45`/`20:45` and `09:15–15:30` intervals; serves loopback HTTP `127.0.0.1:8080`. |
+| `kite_mcp_server.py` | `ReadOnlyKiteConnectProxy`, `query_kite_remote_mcp()`, `fetch_nifty_option_chain_with_oi()`, `fetch_forward_horizon_chains()`, `fetch_stock_futures_derivatives()` | Enforces read-only Kite access; fetches `ATM ± 8` option chain OI, multi-expiry `WK1`–`M3` chains, and stock-specific futures OI/basis with `15s` MCP timeout. |
+| `forecast_engine.py` | `ForecastEngine`, `GannSquare9`, `walkforward_ols()`, `quantile_bands()`, `evaluate_realized_forecast()` | Computes overnight gap prediction, stores `previous_close` explicitly, updates EWMA sigma & Bayesian bias, and applies context-aware Gann Square of 9 modifiers. |
+| `cycle_regime_analyzer.py` | `CycleRegimeAnalyzer`, `compute_hurst_exponent()`, `compute_fld_indicator()` | Computes Hurst $H$ from 6M Nifty daily closes (seeded via Bhavcopy MCP) for `band_width_factor`, plus FLD opening bias (`FLD_BULLISH_GO` / `FLD_BEARISH_GO` / fade). |
+| `derivatives_engine.py` | `DerivativesEngine` | Builds live OI matrix, `PCR_OI`, `PCR_Vol`, true OI Max Pain, Call/Put walls, heavyweight confluence, `[OI_SQUEEZE_ALERT]` signals, and Most Active Calls/Puts/Futures ranking (`TODO-P18`). |
+| `options_greeks.py` | `OptionsGreeks` | Black-Scholes IV solver, Delta, Gamma, Theta, Vega, and gamma-risk scoring for open strangle legs and candidate strikes. |
+| `rollover_transition_analyzer.py` | `RolloverTransitionAnalyzer` | Analyzes `WK1`/`WK2`/`M1`/`M2`/`M3` term structure, rollover cost/carry, and far-month institutional walls. |
+| `stock_action_engine.py` | `StockActionEngine` | Evaluates swing equities (`4–6w` / `8–12w`), fuses `STOCK_FNO` derivatives data, emits `🟢 NEW_ENTRY` and exit calls. |
+| `portfolio_manager.py` | `PortfolioManager`, `rebalance_or_roll_strangle()`, `calculate_fno_charges()`, `settle_expired_options()` | SQLite WAL manager (`portfolio.db`); tracks open/closed strangles, enforces anti-churn cooldowns & single-wing rolls, computes NSE F&O charges + net `31.20%` tax / `20.80%` STCG, auto-settles expiry (`EXPIRED_SETTLED`), and writes `swing_realized_trades`. |
+| `interval_feedback_loop.py` | `IntervalFeedbackLoop`, `compute_pring_special_k()` | Grades intraday drift, tracks forward strike containment (`forward_strike_forecasts`), computes Pring Special K regime, and feeds adaptive adjustments. |
+| `adaptive_thresholds_engine.py` | `AdaptiveThresholdsEngine` | Adjusts intraday sensitivity thresholds based on recent interval accuracy and volatility regime. |
+| `llm_market_analyst.py` | `LLMMarketAnalyst` | Generates 4 concise desk bullets via Gemini Direct with OpenRouter (`nvidia/nemotron-3.5-lightning:free`) fallback. |
+| `trading_automation_engine.py` | `CanonicalReportAssembler.assemble_report()` | Assembles the 6-section canonical markdown report (including Section 2 Options Engine consolidation into 2 tables) and persists `current_interval.json`. |
+| `report_html_renderer.py` | `convert_report_markdown_to_html()` | Converts canonical markdown into self-contained dark/light-safe email HTML with Top Intelligence Banner (Gann, Hurst, FLD, Pring K). |
+
+---
+
+### 6. Data Persistence (`portfolio.db` & JSON State)
+
+All persistent state lives in SQLite WAL mode (`portfolio.db`) plus two runtime JSON snapshots:
+
+```mermaid
+erDiagram
+    positions {
+        int id PK
+        text symbol
+        text asset_class
+        text status
+        real entry_price
+        real current_price
+        int qty
+        text expiry
+        text opened_at
+    }
+    realized_trades {
+        int id PK
+        text symbol
+        real gross_pnl
+        real charges
+        real net_pretax_pnl
+        real tax_allocated
+        text exit_reason
+        text closed_at
+    }
+    swing_realized_trades {
+        int id PK
+        text symbol
+        real entry_price
+        real exit_price
+        int qty
+        real gross_pnl
+        real stcg_tax_20_8
+        text exit_reason
+        text closed_at
+    }
+    overnight_forecasts {
+        int id PK
+        text forecast_date
+        real previous_close
+        real predicted_gap_pts
+        real realized_gap_pts
+        real sigma_estimated
+        int is_overnight_prod
+    }
+    forward_strike_forecasts {
+        int id PK
+        text horizon
+        real low_strike
+        real high_strike
+        real realized_close
+        int contained
+    }
+```
+
+- **`mcp_live_feed.json`:** Latest snapshot from `refresh_mcp_bridge()`, carrying `source` (`MCP_BRIDGE` vs `STALE_BRIDGE_CACHE`), timestamp, Nifty/BankNifty spots, macro shifts, stock quotes, and option chains.
+- **`current_interval.json`:** Latest assembled report payload consumed by the local HTTP dashboard (`127.0.0.1:8080`) and HTML email renderer.
+
+---
+
+### 7. Section 2 Report Consolidation Spec (`TODO-P9`)
+
+To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O EXECUTION DIRECTIVE & TRADE ADVISORY TICKET`, Active Open Strangle Book, `EXECUTIVE F&O RECONCILIATION & POSITION ARCHITECTURE`, `🚨 RECENT DEFENSIVE ROLL / EXIT`), Section 2 is standardized to **exactly 2 tables**:
+
+1. **Table 2.1 — Active Strangle Book & Action Plan**
+   - Columns: `Underlying | Leg (Strike / Expiry) | Qty | Entry Credit | Live LTP | Delta | OTM Buffer | 4–5% Decay Progress | Action / Cooldown Status`
+   - Purpose: Single operational view of live open legs, margin/credit efficiency, proximity to roll triggers, and whether cooldown is active.
+2. **Table 2.2 — Realized Closed Rolls & Net Post-Tax P&L Ledger**
+   - Columns: `Closed Leg | Reason / Roll Type | Qty | Gross P&L | NSE Charges (Brok/STT/Exch/GST) | Net Pre-Tax P&L | Net Tax (31.20%) | Post-Tax Cash`
+   - Footer Summary Row: Totals across all closed legs in the cycle, showing exact **Net-of-Loss 31.20% Tax** and **True Post-Tax Return % on Margin**.
+
+---
+
+### 8. Daily Execution Timeline (IST)
+
+| Time (IST) | Trigger | Actions Executed |
+|---|---|---|
+| **08:45 AM / 09:02 AM** | Pre-Market Overnight Eval | Refresh MCP bridge → grade prior `20:45` forecast → emit `08:45` `is_overnight_prod` forecast, opening FLD/Gann levels, and calibrate today's `adaptive_thresholds` if missing. |
+| **09:15 AM – 15:30 PM** | 15-Min Intraday Cycle | Refresh MCP bridge (`15s` Kite timeout) → MTM open strangles & swings → evaluate anti-churn roll rules (only if `>= 09:15` and outside cooldown) → update OI Matrix / `STOCK_FNO` / Feedback Loop → assemble 6-section report → send HTML email + `<200B` push alert. |
+| **15:00 PM** | Expiry-Day Callout | Emit `[EXPIRY_CALLOUT]` warning for any same-day expiring options legs. |
+| **15:15 PM** | Expiry Auto-Settlement | Auto-settle remaining expiry-day legs as `EXPIRED_SETTLED` with full NSE charges + net `31.20%` tax. |
+| **20:45 PM** | Post-Market Overnight Forecast | Seed/refresh Bhavcopy 6M closes → evaluate realized close vs morning forecast → run Walk-Forward OLS / Bayesian Bias / EWMA Sigma / Gann Sq9 / Forward Strike forecasts (`WK1`/`WK2`/`M1`). |

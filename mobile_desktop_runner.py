@@ -750,22 +750,23 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     heavyweights = portfolio.get_heavyweights()
     swing_assets = portfolio.get_swing_assets()
 
-    # Phase E: Automated 09:15 AM Strangle Entry or Proactively Breached Leg Roll (TODO-U5)
-    # Disciplined proximity barrier: roll only when tested wing is within 25 pts of strike or Delta >= 0.30
+    # Phase E: Automated 09:15 AM Strangle Entry (or ITM sanity repair if an open leg is already ITM)
     today_str = get_ist_now().strftime("%Y-%m-%d")
     has_fresh_today_legs = any(str(leg.get("updated_at", ""))[:10] == today_str for leg in options_legs)
 
+    # Only trigger early repair here if an existing leg is strictly ITM (e.g. legacy 63,000 CE when spot is 64,787);
+    # normal defensive rolls are handled in Step 3b with Delta + 50% buffer + 45m cooldown + single-wing isolation.
     nifty_needs_roll = any(
         leg.get("strike_price", 0) > 0 and leg.get("underlying") == "NIFTY" and (
-            (leg.get("option_type") == "CE" and (nifty_spot - leg.get("strike_price", 0)) > -25)
-            or (leg.get("option_type") == "PE" and (leg.get("strike_price", 0) - nifty_spot) > -25)
+            (leg.get("option_type") == "CE" and nifty_spot >= float(leg.get("strike_price", 0)))
+            or (leg.get("option_type") == "PE" and nifty_spot <= float(leg.get("strike_price", 0)))
         )
         for leg in options_legs
     )
     bn_needs_roll = any(
         leg.get("strike_price", 0) > 0 and "BANK" in leg.get("underlying", "") and (
-            (leg.get("option_type") == "CE" and (banknifty_spot - leg.get("strike_price", 0)) > -75)
-            or (leg.get("option_type") == "PE" and (leg.get("strike_price", 0) - banknifty_spot) > -75)
+            (leg.get("option_type") == "CE" and banknifty_spot >= float(leg.get("strike_price", 0)))
+            or (leg.get("option_type") == "PE" and banknifty_spot <= float(leg.get("strike_price", 0)))
         )
         for leg in options_legs
     )
@@ -779,11 +780,29 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot)
         else:
             if nifty_needs_roll:
-                log_telemetry("OPTIONS_CALIBRATION", f"Nifty wing proximity breach: rebalancing ONLY Nifty strangle around spot ₹{nifty_spot:,.2f}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="NIFTY")
+                for _ot in ("CE", "PE"):
+                    _itm = any(
+                        l.get("underlying") == "NIFTY" and l.get("option_type") == _ot and l.get("strike_price", 0) > 0
+                        and ((_ot == "CE" and nifty_spot >= float(l["strike_price"])) or (_ot == "PE" and nifty_spot <= float(l["strike_price"])))
+                        for l in options_legs
+                    )
+                    if _itm:
+                        _ok, _why = portfolio.can_roll_wing("NIFTY", _ot, hard_stop_breached=True)
+                        if _ok:
+                            log_telemetry("OPTIONS_CALIBRATION", f"Nifty {_ot} ITM repair: rolling ONLY Nifty {_ot} around spot ₹{nifty_spot:,.2f}...")
+                            options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="NIFTY", option_types=[_ot])
             if bn_needs_roll:
-                log_telemetry("OPTIONS_CALIBRATION", f"Bank Nifty wing proximity breach: rebalancing ONLY Bank Nifty strangle around spot ₹{banknifty_spot:,.2f}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="BANKNIFTY")
+                for _ot in ("CE", "PE"):
+                    _itm = any(
+                        "BANK" in l.get("underlying", "") and l.get("option_type") == _ot and l.get("strike_price", 0) > 0
+                        and ((_ot == "CE" and banknifty_spot >= float(l["strike_price"])) or (_ot == "PE" and banknifty_spot <= float(l["strike_price"])))
+                        for l in options_legs
+                    )
+                    if _itm:
+                        _ok, _why = portfolio.can_roll_wing("BANKNIFTY", _ot, hard_stop_breached=True)
+                        if _ok:
+                            log_telemetry("OPTIONS_CALIBRATION", f"Bank Nifty {_ot} ITM repair: rolling ONLY Bank Nifty {_ot} around spot ₹{banknifty_spot:,.2f}...")
+                            options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="BANKNIFTY", option_types=[_ot])
 
     # Phase D: Mark stocks to market using Live MCP Feed / NSE quote API
     _all_tickers = set()
@@ -808,12 +827,14 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             except Exception as _e:
                 log_telemetry("MARK_TO_MARKET", f"update_spot({_ticker}) failed: {_e}", level="WARN")
 
-    # Stage-2 Swing Exit Settlement (>= 15:30 PM on trading days, never --test):
+    # Stage-2 Swing Exit Settlement (>= 09:15 AM on trading days, never --test):
     # Closes PRE_REMOVAL_WARNING swings that breached Safe Floor into swing_realized_trades.
     _ist_mtm = get_ist_now()
-    if "--test" not in sys.argv and is_trading_day and (_ist_mtm.hour * 60 + _ist_mtm.minute) >= (15 * 60 + 30):
+    if "--test" not in sys.argv and is_trading_day and (_ist_mtm.hour * 60 + _ist_mtm.minute) >= (9 * 60 + 15):
         try:
             _settled_sw = portfolio.settle_breached_swings(session_date=_ist_mtm.strftime("%Y-%m-%d"))
+            if _settled_sw:
+                swing_assets = portfolio.get_swing_assets()
             for _sw in _settled_sw:
                 log_telemetry(
                     "SWING_EXIT_SETTLED",
@@ -891,6 +912,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                         missing_legs.append(leg)
 
                 # 2. For legs missing in mcp_options, query Kite Remote MCP directly or compute BSM price
+                bsm_fallback_legs = []
                 if missing_legs:
                     inst_list = [leg.get("instrument_id") for leg in missing_legs if leg.get("instrument_id")]
                     direct_quotes = {}
@@ -913,7 +935,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                             )
                             updated_count += 1
                         elif OptionGreeksEngine is not None:
-                            # Dynamic Black-Scholes pricing fallback (continuous session only — guard above ensures this)
+                            # Dynamic Black-Scholes-Merton (BSM) pricing fallback (loudly flagged)
                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
                             stk = float(leg.get("strike_price", 0.0))
                             opt_t = str(leg.get("option_type", "CE")).upper()
@@ -929,9 +951,16 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                                 (p_prem, float(bs_prem), _now_str, l_name)
                             )
                             updated_count += 1
+                            bsm_fallback_legs.append(l_name)
 
                 _conn.commit()
-                log_telemetry("OPTIONS_LIVE_QUOTE", f"Updated {updated_count} active option legs from live Kite MCP feed / BSM pricing.", level="INFO")
+                if bsm_fallback_legs:
+                    log_telemetry(
+                        "BSM_FALLBACK_WARNING",
+                        f"Live Kite quote failed for {len(bsm_fallback_legs)} leg(s) ({', '.join(bsm_fallback_legs)}) — using Black-Scholes-Merton (BSM) theoretical estimate.",
+                        level="WARN",
+                    )
+                log_telemetry("OPTIONS_LIVE_QUOTE", f"Updated {updated_count} active option legs ({len(bsm_fallback_legs)} via BSM fallback).", level="INFO")
         except Exception as _oe:
             log_telemetry("OPTIONS_LIVE_QUOTE", f"Could not update option premiums: {_oe}", level="WARN")
 
@@ -1112,40 +1141,48 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             log_telemetry("ASYMMETRIC_PUT_ROLL", f"Rolled Put wing: {put_roll_res['old_strike']} -> {put_roll_res['new_strike']} | Harvested Net: +₹{put_roll_res['harvested_net']:,.2f}")
             options_legs = portfolio.get_options_legs()
 
-    # 3b. Proactive Strangle Rebalance if tested wing has Delta >= 0.30, proximity < 25 pts (or 75 Bank), or CRITICAL directive
-    should_proactive_roll = (
-        "--test" not in sys.argv
-        and bool(options_legs)
-        and (
-            has_proactive_crit
-            or any(
-                leg.get("strike_price", 0) > 0 and (
-                    (leg.get("option_type") == "CE" and (spot - leg.get("strike_price", 0)) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
-                    or (leg.get("option_type") == "PE" and (leg.get("strike_price", 0) - spot) >= -(75 if "BANK" in leg.get("underlying", "") else 25))
-                )
-                for leg in options_legs
-                for spot in [(banknifty_spot if "BANK" in leg.get("underlying", "") else nifty_spot)]
-            )
-            or any(
-                abs(gl.get("contract_delta", 0.0)) >= 0.30
-                for gl in (portfolio_greeks or {}).get("legs", [])
-            )
-        )
-    )
-
-    if should_proactive_roll and not (nifty_needs_roll or bn_needs_roll or "--rebalance-options" in sys.argv):
-        if is_trading_day or "--rebalance-options" in sys.argv:
-            n_crit = any(gl.get("underlying") == "NIFTY" and abs(gl.get("contract_delta", 0.0)) >= 0.30 for gl in (portfolio_greeks or {}).get("legs", [])) or nifty_needs_roll
-            bn_crit = any("BANK" in gl.get("underlying", "") and abs(gl.get("contract_delta", 0.0)) >= 0.30 for gl in (portfolio_greeks or {}).get("legs", [])) or bn_needs_roll
-            if n_crit and not bn_crit:
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Proactive defense: rolling ONLY Nifty wings around spot ₹{nifty_spot:,.2f}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="NIFTY")
-            elif bn_crit and not n_crit:
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Proactive defense: rolling ONLY Bank Nifty wings around spot ₹{banknifty_spot:,.2f}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="BANKNIFTY")
+    # 3b. Anti-Churn Single-Wing Defensive Roll (Delta >= 0.35, >=50% OTM buffer consumed, or >=2.0x credit hard stop)
+    # Enforces 45-min cooldown and max 1 roll/day/leg (bypassed only on >=2.0x hard stop).
+    if "--test" not in sys.argv and bool(options_legs) and not "--rebalance-options" in sys.argv:
+        _greek_map = {}
+        for gl in (portfolio_greeks or {}).get("legs", []):
+            _gl_u = str(gl.get("underlying", "")).upper()
+            _gl_norm = "BANKNIFTY" if "BANK" in _gl_u else "NIFTY"
+            _gl_ot = str(gl.get("option_type") or gl.get("opt_type") or "").upper().strip()
+            if _gl_ot:
+                _d_val = abs(float(gl.get("contract_delta", 0.0)))
+                _greek_map[(_gl_u, _gl_ot)] = _d_val
+                _greek_map[(_gl_norm, _gl_ot)] = _d_val
+        _rolled_any = False
+        for leg in list(options_legs):
+            _u_raw = str(leg.get("underlying", "")).upper()
+            _u_norm = "BANKNIFTY" if "BANK" in _u_raw else "NIFTY"
+            _ot = str(leg.get("option_type", "")).upper()
+            _k = float(leg.get("strike_price", 0.0))
+            if _k <= 0 or _ot not in ("CE", "PE"):
+                continue
+            _spot = banknifty_spot if _u_norm == "BANKNIFTY" else nifty_spot
+            _buf_limit = 350.0 if _u_norm == "BANKNIFTY" else 125.0
+            _dist = (_k - _spot) if _ot == "CE" else (_spot - _k)
+            _delta = _greek_map.get((_u_raw, _ot), _greek_map.get((_u_norm, _ot), 0.0))
+            _ent_p = float(leg.get("entry_prem", 0.0))
+            _cur_p = float(leg.get("curr_prem", _ent_p))
+            _hard_stop = (_ent_p > 0 and _cur_p >= _ent_p * 2.0)
+            _tested = (_delta >= 0.35) or (_dist <= _buf_limit) or _hard_stop
+            if not _tested:
+                continue
+            if not is_trading_day:
+                log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but exchange session is closed ({session_desc}).", level="INFO")
+                continue
+            _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
+            if _allowed:
+                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}...")
+                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying=_u_norm, option_types=[_ot])
+                _rolled_any = True
             else:
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Proactive defense on both indices: rolling Nifty & Bank Nifty...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot)
+                log_telemetry("ANTI_CHURN_HOLD", f"Skipped rolling {_u_norm} {_ot}: {_reason} (Delta {_delta:.2f}, Dist {_dist:+.0f} pts).", level="INFO")
+
+        if _rolled_any:
             try:
                 portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
                     options_legs=options_legs,
@@ -1156,8 +1193,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
             except Exception:
                 pass
-        else:
-            log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached, but exchange session is closed ({session_desc}). Live book maintained without mutation.", level="INFO")
 
     # Compute live PCR (OI & Volume) and OI Max Pain from chain_data when populated
     live_pcr_oi = 1.15
@@ -1193,6 +1228,32 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         except Exception as _oic_err:
             log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
 
+    # Optional Bank Nifty live OI summary for Section 5 (non-blocking)
+    bn_pcr_oi = None
+    bn_max_pain = None
+    _bn_sm = None
+    try:
+        from kite_mcp_server import fetch_option_chain_mcp
+        _bn_ch = fetch_option_chain_mcp("BANKNIFTY", limit=8, timeout=5)
+        _bn_sm = _bn_ch.get("strike_map") if isinstance(_bn_ch, dict) else None
+        if _bn_sm:
+            _bn_ce = sum(float((v.get("CE") or {}).get("oi") or 0.0) for v in _bn_sm.values())
+            _bn_pe = sum(float((v.get("PE") or {}).get("oi") or 0.0) for v in _bn_sm.values())
+            if _bn_ce > 0:
+                bn_pcr_oi = round(_bn_pe / _bn_ce, 2)
+            _bn_ks = sorted(float(k) for k in _bn_sm.keys())
+            if _bn_ks:
+                bn_max_pain = min(
+                    _bn_ks,
+                    key=lambda s: sum(
+                        float((_bn_sm[k].get("CE") or {}).get("oi") or 0.0) * max(0.0, s - k)
+                        + float((_bn_sm[k].get("PE") or {}).get("oi") or 0.0) * max(0.0, k - s)
+                        for k in _bn_ks
+                    ),
+                )
+    except Exception:
+        pass
+
     snapshot_dict = {
         "trading_date": current_date_str,
         "interval_id": interval_num,
@@ -1205,6 +1266,13 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "banknifty_fut": bn_fut_val,
         "banknifty_basis": bn_basis,
         "banknifty_coc": bn_coc,
+        "bn_pcr_oi": bn_pcr_oi,
+        "bn_max_pain": bn_max_pain,
+        "most_active_fno": derivatives_engine.build_most_active_tracked_fno(
+            nifty_chain=chain_data,
+            bn_strike_map=_bn_sm,
+            stock_derivatives=mcp_data.get("stock_derivatives", {}),
+        ),
         "pcr_oi": live_pcr_oi,
         "pcr_vol": live_pcr_vol,
         "max_pain_strike": live_max_pain,
@@ -1217,8 +1285,10 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     except Exception as _dse:
         log_telemetry("DERIV_SNAPSHOT_NOTE", f"record_derivatives_snapshot notice: {_dse}", level="WARN")
 
-    # 2. Calibrate Adaptive Session Thresholds at After-Hours Close
-    if "16:30" in timestamp_str or "20:45" in timestamp_str or "04:30" in timestamp_str or "08:45" in timestamp_str or interval_num == 25:
+    # 2. Calibrate Adaptive Session Thresholds at market open (if missing for today) or After-Hours Close
+    active_thresholds = portfolio.get_active_thresholds(current_date_str)
+    _needs_today_thresh = not active_thresholds or str(active_thresholds.get("trading_date", ""))[:10] != current_date_str
+    if _needs_today_thresh or "16:30" in timestamp_str or "20:45" in timestamp_str or "04:30" in timestamp_str or "08:45" in timestamp_str or interval_num == 25:
         calibrated_thresh = adaptive_threshold_engine.calibrate_session_thresholds(
             current_vix=live_vix_val,
             trading_date=current_date_str
@@ -1228,8 +1298,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             log_telemetry("ADAPTIVE_THRESHOLDS", f"Calibrated Fibonacci thresholds (Multiplier: {calibrated_thresh['vol_multiplier']}x | Regime: {calibrated_thresh['regime_type']})")
         except Exception as _ate:
             log_telemetry("ADAPTIVE_THRESHOLDS_WARN", f"record_adaptive_thresholds notice: {_ate}", level="WARN")
-
-    active_thresholds = portfolio.get_active_thresholds(current_date_str)
+        active_thresholds = portfolio.get_active_thresholds(current_date_str)
 
     # 3. Multi-Factor Stock Decision Matrix for all 20 assets
     all_assets = heavyweights + swing_assets
@@ -1249,6 +1318,30 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     except Exception as _sde:
         log_telemetry("STOCK_DECISIONS_WARN", f"record_stock_decisions notice: {_sde}", level="WARN")
 
+    # Target-Achieved Swing Settlement (>= 09:15 AM on trading days, never --test):
+    # Exits TARGET_ACHIEVED swings marked FULL_SETTLE (no strong hold signal) into
+    # swing_realized_trades and marks them CLOSED so they drop out of future runs.
+    if "--test" not in sys.argv and is_trading_day and _now_hhmm >= (9 * 60 + 15):
+        try:
+            _dec_map = {
+                d.get("ticker", ""): (d.get("action_directive") or d.get("action") or "")
+                for d in stock_decisions if d.get("ticker")
+            }
+            _settled_tgt = portfolio.settle_target_achieved_swings(
+                decisions_by_ticker=_dec_map,
+                session_date=current_date_str,
+            )
+            if _settled_tgt:
+                swing_assets = portfolio.get_swing_assets()
+                for _sw in _settled_tgt:
+                    log_telemetry(
+                        "SWING_TARGET_SETTLED",
+                        f"Exited {_sw['ticker']} ({_sw['close_reason']}) | Entry ₹{_sw['entry_price']:,.2f} → Exit ₹{_sw['exit_price']:,.2f} | Net ₹{_sw['net_pnl']:+,.2f}",
+                        level="INFO",
+                    )
+        except Exception as _swe:
+            log_telemetry("SWING_TARGET_SETTLED", f"Target settlement notice: {_swe}", level="WARN")
+
     # 4. Morning Reconciliation & 09:10 AM Locked Pre-Open Convergence
     latest_eval = None
     pre_market_audit = None
@@ -1264,6 +1357,26 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 continue
             if gen_date and gen_date > current_date_str:
                 continue
+            # Missed-session guard: if > 2 trading days elapsed (excluding weekends & NSE holidays),
+            # at least 1 trading session was missed — mark EXPIRED_UNGRADED instead of corrupting bias/sigma.
+            if gen_date:
+                try:
+                    from portfolio_manager import count_trading_days
+                    _gen_dt = datetime.strptime(gen_date[:10], "%Y-%m-%d").date()
+                    _cur_dt = datetime.strptime(current_date_str[:10], "%Y-%m-%d").date()
+                    _td_gap = count_trading_days(_gen_dt, _cur_dt)
+                    if _td_gap > 2:
+                        _fcst_id = p_fcst.get("forecast_id")
+                        if _fcst_id and "--test" not in sys.argv:
+                            portfolio.mark_forecast_status(_fcst_id, "EXPIRED_UNGRADED")
+                        log_telemetry(
+                            "FORECAST_EVAL",
+                            f"Skipped stale overnight forecast {_fcst_id or gen_date} ({gen_date} → {current_date_str}, {_td_gap} trading days): marked EXPIRED_UNGRADED.",
+                            level="WARN",
+                        )
+                        continue
+                except Exception:
+                    pass
             # ENH-05: Reconstruct prev_close from actual DB snapshot (never band_low + 60 - gap)
             prev_close = portfolio.get_snapshot_close_for_date(gen_date or current_date_str)
             if not prev_close:
@@ -1564,6 +1677,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "push_alert": push_alert,
         "options_net": opt_sum.get("total_net", 0.0),
         "options_gross": opt_sum.get("total_gross", 0.0),
+        "realized_swings": portfolio.get_realized_swing_trades(current_date_str),
         "options_tax": opt_sum.get("total_tax", 0.0),
         "options_roi": f"{opt_sum.get('net_roi_pct', 0.0):+.2f}%",
         "options_detail": options_detail_str,

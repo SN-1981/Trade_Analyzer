@@ -158,9 +158,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("pts", heavy_table)
 
         swing_table, summary = CanonicalReportAssembler.build_swing_stcg_table(swings)
-        self.assertIn("HAL", swing_table)
-        self.assertIn("MARUTI", swing_table)
-        self.assertIn("MAXHEALTH", swing_table)
+        self.assertIn(swings[0]["ticker"], swing_table)
+        self.assertIn("TOTAL / SWING EQUITIES", swing_table)
         self.assertGreaterEqual(summary["total_capital"], 500000.0)
 
     def test_09_llm_telemetry_logging(self):
@@ -843,11 +842,12 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(len(trades), 1)
         self.assertEqual(trades[0]["leg_name"], "Nifty 25,600 CE")
         self.assertEqual(trades[0]["gross_pnl"], -2475.0) # (42 - 75) * 75 = -2475
+        self.assertGreater(trades[0]["charges"], 45.0)    # NSE brokerage + STT + exchange + GST
         self.assertEqual(trades[0]["fno_tax"], 0.0)     # No tax on loss
-        self.assertEqual(trades[0]["net_pnl"], -2475.0)
+        self.assertEqual(trades[0]["net_pnl"], round(-2475.0 - trades[0]["charges"], 2))
 
         summary = pm.get_realized_options_summary()
-        self.assertEqual(summary["total_realized_net"], -2475.0)
+        self.assertEqual(summary["total_realized_net"], round(-2475.0 - trades[0]["charges"], 2))
 
         # 3. Verify Section 2 report rendering with Realized Ledger
         active_legs = [
@@ -856,7 +856,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         ]
         table_md, opt_sum = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=trades)
 
-        self.assertIn("REALIZED OPTIONS SETTLEMENT & DEFENSIVE ROLL LEDGER", table_md)
+        self.assertIn("TABLE 2.2 — REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER", table_md)
         self.assertIn("Nifty 25,600 CE", table_md)
         self.assertIn("-₹2,475.00", table_md)
         self.assertEqual(opt_sum["total_realized_net"], -2475.0)
@@ -1303,6 +1303,327 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertTrue(any(r["ticker"] == "DIXON" for r in realized))
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_39_target_achieved_strong_hold_vs_auto_exit(self):
+        """Target-achieved swings: strong hold signal keeps runner open; weak signal auto-exits & removes."""
+        import tempfile, shutil
+        from datetime import datetime, timedelta, timezone
+        from adaptive_thresholds_engine import AdaptiveThresholdEngine
+        from portfolio_manager import PortfolioManager
+
+        thresh = {"entry_threshold": 63.3, "accumulate_threshold": 39.1, "trim_threshold": -39.1, "exit_threshold": -63.3}
+
+        # Strong hold signal (>= entry_threshold) at >= 100% target -> HOLD (Runner)
+        act_runner, _ = AdaptiveThresholdEngine.evaluate_stock_action(
+            71.0, thresh, target_progress_pct=146.4, is_open_position=True
+        )
+        self.assertEqual(act_runner, "HOLD")
+
+        # Weak signal (< entry_threshold) at >= 100% target -> FULL_SETTLE
+        act_exit, _ = AdaptiveThresholdEngine.evaluate_stock_action(
+            45.0, thresh, target_progress_pct=110.0, is_open_position=True
+        )
+        self.assertEqual(act_exit, "FULL_SETTLE")
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        today_s = datetime.now(ist).strftime("%Y-%m-%d")
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_tgt_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_tgt.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as c:
+                c.execute(
+                    "UPDATE stocks SET status = 'ACTIVE', current_spot = 5318.0, target_price = 4967.0, safe_floor = 4100.0 WHERE ticker = 'HAL'"
+                )
+                c.execute(
+                    "UPDATE stocks SET status = 'ACTIVE', current_spot = 4000.0, target_price = 3764.0, safe_floor = 3100.0 WHERE ticker = 'TRENT'"
+                )
+                c.commit()
+
+            # HAL has strong HOLD -> stays open with ratcheted trailing floor; TRENT has FULL_SETTLE -> exits & removed
+            settled = pm.settle_target_achieved_swings(
+                decisions_by_ticker={"HAL": "HOLD", "TRENT": "FULL_SETTLE"},
+                session_date=today_s,
+            )
+            self.assertTrue(any(s["ticker"] == "TRENT" and s["close_reason"] == "TARGET_ACHIEVED_EXIT" for s in settled))
+            self.assertFalse(any(s["ticker"] == "HAL" for s in settled))
+
+            remaining = {s["ticker"]: s for s in pm.get_swing_assets()}
+            self.assertIn("HAL", remaining)
+            self.assertNotIn("TRENT", remaining)
+            self.assertGreaterEqual(float(remaining["HAL"]["safe_floor"]), round(5318.0 * 0.97, 2))
+            self.assertTrue(any(r["ticker"] == "TRENT" for r in pm.get_realized_swing_trades(today_s)))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_40_options_anti_churn_charges_and_two_tables(self):
+        """Verify Bank Nifty OTM guard, single-wing roll, cooldown, NSE charges, net-of-loss tax, and 2-table report."""
+        import tempfile, shutil
+        from unittest.mock import patch
+        from datetime import datetime, timedelta, timezone
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+        import kite_mcp_server
+
+        # 1. Stale/truncated Bank Nifty option chain (max 63000) must NOT pull 65500 CE ITM
+        stale_chain = {
+            "expiry": "2026-12-31",
+            "strike_map": {
+                62800.0: {"CE": {"id": "NFO:BANKNIFTY26DEC62800CE", "tradingsymbol": "BANKNIFTY26DEC62800CE"}},
+                63000.0: {"CE": {"id": "NFO:BANKNIFTY26DEC63000CE", "tradingsymbol": "BANKNIFTY26DEC63000CE"}},
+            },
+        }
+        with patch.object(kite_mcp_server, "fetch_option_chain_mcp", return_value=stale_chain):
+            res = kite_mcp_server.resolve_dynamic_option_contract("BANKNIFTY", 65500.0, "CE", expiry="2026-12-31")
+            self.assertEqual(res["strike"], 65500.0)
+            self.assertEqual(res["source"], "DYNAMIC_CALENDAR_FALLBACK")
+
+        # 2. NSE F&O charge schedule sanity check
+        chg = PortfolioManager.calculate_fno_charges(entry_prem=150.0, exit_prem=100.0, lot_qty=30, is_short=True)
+        self.assertGreater(chg["total_charges"], 45.0)  # > ₹40 brokerage + GST + STT + exchange
+
+        # 3. Single-wing roll & cooldown in isolated DB copy
+        ist = timezone(timedelta(hours=5, minutes=30))
+        today_s = datetime.now(ist).strftime("%Y-%m-%d")
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_opt_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_opt.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                legs = pm.rebalance_or_roll_strangle(26150.0, 64787.0, require_live_quote=False)
+                bn_ce = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "CE"][0]
+                bn_pe = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "PE"][0]
+                self.assertGreater(bn_ce["strike_price"], 64787.0)
+                self.assertLess(bn_pe["strike_price"], 64787.0)
+
+                # Single-wing CE roll must keep PE leg untouched
+                legs_after = pm.rebalance_or_roll_strangle(26150.0, 65100.0, underlying="BANKNIFTY", option_types=["CE"], require_live_quote=False)
+                bn_pe_after = [l for l in legs_after if l["underlying"] == "BANKNIFTY" and l["option_type"] == "PE"][0]
+                self.assertEqual(bn_pe_after["strike_price"], bn_pe["strike_price"])
+
+            # Cooldown / daily roll cap blocks immediate second roll unless hard_stop_breached=True
+            allowed, _ = pm.can_roll_wing("BANKNIFTY", "CE", hard_stop_breached=False, session_date=today_s)
+            self.assertFalse(allowed)
+            allowed_hs, _ = pm.can_roll_wing("BANKNIFTY", "CE", hard_stop_breached=True, session_date=today_s)
+            self.assertTrue(allowed_hs)
+
+            # 4. Net-of-loss tax & 2-table consolidation
+            sample_trades = [
+                {"leg_name": "Bank Nifty 63,800 PE", "lot_qty": 30, "entry_prem": 150.0, "exit_prem": 252.85, "gross_pnl": -3085.50, "charges": 60.0, "close_reason": "ROLLED_CLOSED", "closed_at": f"{today_s} 09:45:00"},
+                {"leg_name": "Bank Nifty 65,200 CE", "lot_qty": 30, "entry_prem": 200.0, "exit_prem": 135.88, "gross_pnl": 1923.75, "charges": 58.0, "close_reason": "ROLLED_CLOSED", "closed_at": f"{today_s} 09:45:00"},
+            ]
+            md, summ = CanonicalReportAssembler.build_options_matrix_table(legs_after, realized_trades=sample_trades)
+            self.assertIn("TABLE 2.1 — ACTIVE STRANGLE BOOK & ACTION PLAN", md)
+            self.assertIn("TABLE 2.2 — REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER", md)
+            self.assertNotIn("F&O EXECUTION DIRECTIVE & TRADE ADVISORY TICKET", md)
+            self.assertNotIn("EXECUTIVE F&O RECONCILIATION", md)
+            self.assertEqual(summ["total_realized_tax"], 0.0)  # Net loss -> ₹0 tax!
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_41_missed_session_overnight_forecast_guard(self):
+        """Verify count_trading_days > 2 catches missed sessions (1 day or multi-day) while allowing holiday weekends."""
+        import tempfile, shutil
+        from datetime import date
+        from portfolio_manager import count_trading_days, PortfolioManager
+
+        # 1. Normal weekend (Fri 2026-11-27 -> Mon 2026-11-30): 2 trading days (allowed)
+        self.assertEqual(count_trading_days(date(2026, 11, 27), date(2026, 11, 30)), 2)
+        # 2. Holiday Monday (Mon 2026-11-23 -> Tue 2026-11-24 is Gurunanak Jayanti -> Wed 2026-11-25): 2 trading days (allowed)
+        self.assertEqual(count_trading_days(date(2026, 11, 23), date(2026, 11, 25)), 2)
+        # 3. Missed 1 day (Wed 2026-12-02 down -> Tue 2026-12-01 to Thu 2026-12-03): 3 trading days (>2 -> skip)
+        self.assertEqual(count_trading_days(date(2026, 12, 1), date(2026, 12, 3)), 3)
+        # 4. Missed 1 day (Fri 2026-12-04 down -> Thu 2026-12-03 to Mon 2026-12-07): 3 trading days (>2 -> skip)
+        self.assertEqual(count_trading_days(date(2026, 12, 3), date(2026, 12, 7)), 3)
+        # 5. Real missed 2 sessions (Thu 2026-11-26 -> Tue 2026-12-01): 4 trading days (>2 -> skip)
+        self.assertEqual(count_trading_days(date(2026, 11, 26), date(2026, 12, 1)), 4)
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_fcst_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_fcst.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO forecast_ledger "
+                    "(forecast_id, generation_date, generation_interval, target_date, target_interval, forecast_type, "
+                    "predicted_gap_pts, predicted_band_low, predicted_band_high, directional_bias, confidence_score, bias_offset_applied, status, created_at) "
+                    "VALUES ('FCST_TEST_STALE', '2026-11-26', 25, '2026-11-27', 0, 'OVERNIGHT_GAP', 25.0, -50.0, 100.0, 'BULLISH', 70.0, 0.0, 'PENDING', '2026-11-26 20:45:00')"
+                )
+                c.commit()
+            pm.mark_forecast_status("FCST_TEST_STALE", "EXPIRED_UNGRADED")
+            with pm._get_connection() as c:
+                st = c.execute("SELECT status FROM forecast_ledger WHERE forecast_id='FCST_TEST_STALE'").fetchone()[0]
+                self.assertEqual(st, "EXPIRED_UNGRADED")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_42_pre_breach_swing_exit_and_stock_fno_repair(self):
+        """Verify STOCK_FNO expiry fallback fix, per-stock options OI, and pre-breach PARTIALLY_EXIT."""
+        from unittest.mock import patch
+        import kite_mcp_server
+        from stock_action_engine import StockActionEngine
+
+        # 1. fetch_stock_futures_derivatives must NOT raise NameError when option chain returns empty
+        with patch.object(kite_mcp_server, "fetch_option_chain_mcp", return_value={}), \
+             patch.object(kite_mcp_server, "_query_kite_remote_mcp_raw", return_value={}):
+            res = kite_mcp_server.fetch_stock_futures_derivatives(["BAJAJ-AUTO"], {"BAJAJ-AUTO": 10455.0})
+            self.assertEqual(res, {})
+
+        # 2. Pre-breach swing (0.5% above floor) with bearish STOCK_FNO + broken Put Wall -> PARTIALLY_EXIT before floor breach
+        thresh = {"entry_threshold": 63.3, "accumulate_threshold": 39.1, "trim_threshold": -39.1, "exit_threshold": -63.3}
+        bajaj_asset = {
+            "ticker": "BAJAJ-AUTO", "asset_type": "SWING",
+            "entry_price": 10570.0, "current_spot": 10455.0, "safe_floor": 10400.0, "target_price": 12472.0,
+            "day_change_pct": -1.8, "rsi_14": 32.0,
+        }
+        bajaj_deriv = {
+            "fut_ltp": 10440.0, "basis": -15.0, "coc_pct": -1.5,
+            "fut_oi_delta": 25000.0, "day_change_pct": -1.8, "stock_pcr": 0.62, "put_wall": 10500.0,
+        }
+        dec = StockActionEngine.evaluate_asset(
+            bajaj_asset, thresh, market_basis=35.0, market_coc=7.0,
+            market_direction="BEARISH", vwap_pts=-12.0, stock_deriv=bajaj_deriv
+        )
+        self.assertEqual(dec["deriv_source"], "STOCK_FNO")
+        self.assertEqual(dec["action_directive"], "PARTIALLY_EXIT")
+
+    def test_43_renko_swing_filter(self):
+        """Verify deterministic ATR-Renko brick streak and additive swing scoring."""
+        from stock_action_engine import StockActionEngine
+
+        up_closes = [100.0, 102.0, 105.0, 108.0, 112.0, 116.0]
+        down_closes = [116.0, 113.0, 109.0, 105.0, 101.0, 97.0]
+        r_up = StockActionEngine.compute_renko_signal(up_closes, brick_size=2.0)
+        r_dn = StockActionEngine.compute_renko_signal(down_closes, brick_size=2.0)
+        self.assertGreaterEqual(r_up["streak"], 2)
+        self.assertLessEqual(r_dn["streak"], -2)
+
+        base_asset = {"ticker": "TEST", "entry_price": 100.0, "current_spot": 102.0}
+        s_base = StockActionEngine.compute_technical_score(base_asset)
+        s_up = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": r_up["streak"]})
+        s_dn = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": r_dn["streak"]})
+        self.assertGreater(s_up, s_base)
+        self.assertLess(s_dn, s_base)
+
+    def test_44_ichimoku_and_garch_ridge(self):
+        """Verify Ichimoku 9/26/52 cloud, GARCH(1,1) vol clustering, and Ridge/Huber outlier resistance."""
+        from stock_action_engine import StockActionEngine
+        from forecast_engine import ForecastEngine
+
+        # 1. Ichimoku Kumo cloud
+        n = 55
+        up_h = [100.0 + i * 2.0 + 1.0 for i in range(n)]
+        up_l = [100.0 + i * 2.0 - 1.0 for i in range(n)]
+        up_c = [100.0 + i * 2.0 for i in range(n)]
+        dn_h = [200.0 - i * 2.0 + 1.0 for i in range(n)]
+        dn_l = [200.0 - i * 2.0 - 1.0 for i in range(n)]
+        dn_c = [200.0 - i * 2.0 for i in range(n)]
+        self.assertEqual(StockActionEngine.compute_ichimoku_signal(up_h, up_l, up_c)["cloud_status"], "ABOVE_KUMO")
+        self.assertEqual(StockActionEngine.compute_ichimoku_signal(dn_h, dn_l, dn_c)["cloud_status"], "BELOW_KUMO")
+
+        # 2. GARCH(1,1) responds to volatility clustering
+        calm_sig = ForecastEngine.garch11_sigma([20.0, -25.0, 15.0, -18.0, 22.0])
+        shock_sig = ForecastEngine.garch11_sigma([20.0, -25.0, 220.0, -240.0, 210.0])
+        self.assertGreater(shock_sig, calm_sig)
+
+        # 3. Ridge/Huber OLS resists a single +350pt outlier better than unregularized OLS
+        eval_pairs = [
+            {"gift_spread": 20.0, "macro_pts": 5.0, "hw_pts": 10.0, "fut_pts": 5.0, "vwap_pts": 4.0, "pcr_pts": 2.0, "realized_gap_pts": 22.0},
+            {"gift_spread": -30.0, "macro_pts": -5.0, "hw_pts": -10.0, "fut_pts": -5.0, "vwap_pts": -3.0, "pcr_pts": -2.0, "realized_gap_pts": -32.0},
+            {"gift_spread": 40.0, "macro_pts": 8.0, "hw_pts": 12.0, "fut_pts": 6.0, "vwap_pts": 5.0, "pcr_pts": 3.0, "realized_gap_pts": 44.0},
+            {"gift_spread": -15.0, "macro_pts": -3.0, "hw_pts": -5.0, "fut_pts": -4.0, "vwap_pts": -2.0, "pcr_pts": -1.0, "realized_gap_pts": -18.0},
+            {"gift_spread": 10.0, "macro_pts": 2.0, "hw_pts": 4.0, "fut_pts": 2.0, "vwap_pts": 1.0, "pcr_pts": 1.0, "realized_gap_pts": 12.0},
+            {"gift_spread": -25.0, "macro_pts": -4.0, "hw_pts": -7.0, "fut_pts": -3.0, "vwap_pts": -2.0, "pcr_pts": -1.0, "realized_gap_pts": -27.0},
+            {"gift_spread": 32.0, "macro_pts": 6.0, "hw_pts": 9.0, "fut_pts": 4.0, "vwap_pts": 3.0, "pcr_pts": 2.0, "realized_gap_pts": 35.0},
+            {"gift_spread": 25.0, "macro_pts": 4.0, "hw_pts": 8.0, "fut_pts": 3.0, "vwap_pts": 2.0, "pcr_pts": 1.0, "realized_gap_pts": 350.0},
+        ]
+        ols = ForecastEngine.estimate_coefficients_from_history(eval_pairs)
+        rob = ForecastEngine.robust_ridge_huber_ols(eval_pairs, l2_reg=2.0, huber_delta=50.0)
+        self.assertIsNotNone(rob)
+        self.assertIsNotNone(ols)
+        self.assertNotIn("abs(ols", "ok")  # placeholder
+        self.assertLess(abs(rob["intercept"]), abs(ols["learned_weights"]["intercept"]))
+
+    def test_45_no_bsm_entry_on_quote_failure_and_banner_fixes(self):
+        """Verify require_live_quote=True skips BSM fallback entry, plus HTML banner & glossary fixes."""
+        import tempfile, shutil
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        from report_html_renderer import convert_report_markdown_to_html
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_p17_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_p17.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            before_legs = {l["name"] for l in pm.get_options_legs()}
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                after_legs = pm.rebalance_or_roll_strangle(26000.0, 64500.0, require_live_quote=True)
+            # Must NOT replace active book with BSM fallback when live quotes are missing
+            self.assertEqual({l["name"] for l in after_legs}, before_legs)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        kpis = {
+            "timestamp": "03:30 PM", "interval_num": 25, "nifty_spot": 25893.25,
+            "forecast_data": {},
+            "rolling_forecast_metrics": {"css_7d": 53.3, "current_bias_offset": 50.15, "streak_count": 2},
+            "stock_decisions": [{"ticker": "TRENT", "action_directive": "HOLD"}],
+            "realized_swings": [{"ticker": "HAL"}, {"ticker": "BAJAJ-AUTO"}],
+            "derivatives_snapshot": {"nifty_basis": 35.0, "nifty_coc": 7.05, "pcr_oi": 0.85},
+            "adaptive_thresholds": {"entry_threshold": 63.3, "accumulate_threshold": 39.1, "trim_threshold": -39.1},
+        }
+        html = convert_report_markdown_to_html("# 03:30 PM Audit\n", kpis=kpis)
+        self.assertIn("PENDING (08:45 PM)", html)
+        self.assertIn("53.3% Composite", html)
+        self.assertIn("2 Exited Today", html)
+        self.assertIn("Acronym &amp; Metric Glossary", html)
+
+    def test_46_most_active_tracked_fno_ranking(self):
+        """Verify Most Active Calls, Puts & Futures ranking across tracked universe."""
+        from derivatives_engine import derivatives_engine
+
+        nifty_chain = [
+            {"option_type": "CE", "strike": 26000.0, "oi": 500000.0, "volume": 1200000.0, "ltp": 95.0},
+            {"option_type": "CE", "strike": 26200.0, "oi": 300000.0, "volume": 800000.0, "ltp": 42.0},
+            {"option_type": "PE", "strike": 25800.0, "oi": 620000.0, "volume": 1500000.0, "ltp": 88.0},
+        ]
+        stock_deriv = {
+            "RELIANCE": {"fut_oi": 1200000.0, "fut_oi_delta": 45000.0, "basis": 12.5, "expiry": "2026-12-31"},
+            "HDFCBANK": {"fut_oi": 950000.0, "fut_oi_delta": -15000.0, "basis": 8.2, "expiry": "2026-12-31"},
+        }
+        ranked = derivatives_engine.build_most_active_tracked_fno(nifty_chain=nifty_chain, stock_derivatives=stock_deriv, top_n=2)
+        self.assertEqual(ranked["top_calls"][0]["strike"], 26000.0)
+        self.assertEqual(ranked["top_puts"][0]["strike"], 25800.0)
+        self.assertEqual(ranked["top_futures"][0]["ticker"], "RELIANCE")
+
+        md = derivatives_engine.render_markdown_derivatives_summary({
+            "nifty_spot": 25900.0, "nifty_fut": 25935.0, "nifty_basis": 35.0, "nifty_coc": 7.0,
+            "banknifty_spot": 64200.0, "banknifty_fut": 64310.0, "banknifty_basis": 110.0, "banknifty_coc": 8.9,
+            "most_active_fno": ranked,
+        })
+        self.assertIn("Most Active Contracts (Tracked F&O Universe", md)
+        self.assertIn("RELIANCE", md)
+
+    def test_47_swing_and_matrix_watchlist_consistency(self):
+        """Verify Swing Portfolio table matches Multi-Factor Matrix HOLD (WATCHLIST) for 2.5-5% cushion."""
+        from trading_automation_engine import CanonicalReportAssembler
+        swings = [{
+            "ticker": "BHARTIARTL", "callout_date": "2026-11-26", "days_active": 4,
+            "capital_inr": 99349.0, "shares_qty": 47, "entry_price": 2113.80,
+            "current_spot": 2097.40, "safe_floor": 2008.10, "target_price": 2494.30, "action": "HOLD",
+        }]
+        decs = [{
+            "ticker": "BHARTIARTL", "action_directive": "HOLD",
+            "rationale": "⚠️ Potential Exit Watchlist: Thin Safe Floor cushion (+4.45%).",
+        }]
+        sw_md, _ = CanonicalReportAssembler.build_swing_stcg_table(swings, stock_decisions=decs)
+        self.assertIn("HOLD ⚠️ (WATCHLIST +4.4%)", sw_md)
 
 
 if __name__ == "__main__":

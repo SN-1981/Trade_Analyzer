@@ -67,9 +67,10 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
   * Statutory capital gains deduction: **Section 111A STCG @ 20.80%** (20% base + 4% cess).
   * Action callouts: `HOLD`, `TARGET_ACHIEVED`, `PRE_REMOVAL_WARNING`.
 * **Flexible-Capacity Swing Equities (`4–6w` primary / `8–12w` max horizon)**: DIXON, HAL, MARUTI, BEL, TRENT, M&M, EICHERMOT, BAJAJ-AUTO, POWERGRID, MAXHEALTH, BHARTIARTL, SUNPHARMA, LTM (live-tracked with no fixed 10-stock cap).
-  * Capital allocated: Standard tranche of ₹1,00,000 per setup (₹10,00,000 total).
+  * Capital allocated: Standard tranche of ₹1,00,000 per setup.
   * Section 111A STCG (20.80%) deduction.
-  * Days active counter skipping weekends and official exchange holidays.
+  * Target-achieved lifecycle: Strong-momentum swings (`composite_score >= entry_threshold`) hold as **`🚀 RUNNER_HOLD`** with a `97%` trailing floor; weaker target-achieved swings auto-exit (`TARGET_ACHIEVED_EXIT`) into `swing_realized_trades` and drop out of subsequent scheduled runs.
+  * Days active counter skipping weekends and official exchange holidays (`holidays_2026.json`).
 * **Section 6A Unified Floor Breach Surveillance**:
   * Monitors **both** Index Pillars and Swings for structural safe-floor breaches.
 
@@ -83,9 +84,9 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
   * **Vega (ν)**: Sensitivity to a 1.0% shift in Implied Volatility (-₹/1% IV expansion).
   * **Implied Volatility (IV)**: Numerical Newton-Raphson solver to extract market-implied volatility from live premiums.
   * **Gamma Risk Level Badges**: Classifies each leg into `SAFE (Deep Extrinsic OTM)`, `MODERATE`, `ELEVATED`, or `EXTREME (ATM Breach Zone)`.
-* **Intelligent Loss-Cutting**: When a short option wing is breached In-The-Money (ITM), premium expands > 2.0x entry, or Gamma explodes, the feedback loop issues an immediate **`CUT_LOSS_AND_ROLL`** directive, preventing unhedged paper losses.
-* **Profit Harvesting**: When an unthreatened wing decays by > 75%, issues a **`HARVEST_PROFIT_AND_ROLL`** directive to lock in realized gains and roll closer to spot.
-* **Automated 09:15 AM Strangle Calibration**: Dynamically calculates and centers fresh Out-Of-The-Money (OTM) wings around opening spot (Nifty ±250 pts, Bank Nifty ±700 pts).
+* **Anti-Churn Single-Wing Defense & OTM Sanity Guard**: Rolls **only the tested wing** (`|Δ| ≥ 0.35` or `≥ 50%` OTM buffer breached) with a **45-minute cooldown** and **max 1 roll/day/leg** (bypassed only on `≥ 2.0×` credit hard stop). Rejects stale/truncated option-chain matches (`resolve_dynamic_option_contract` OTM drift guard).
+* **Statutory Tax Focus (`F&O 31.20%`, `STCG 20.80%`, `LTCG 12.50%`) & No-BSM Quote Guard**: Never opens option legs on theoretical Black-Scholes-Merton (`BSM`) fallback when live Kite quotes fail (`[QUOTE_FAILURE_SKIP]`). Highlights net-of-loss statutory taxes rather than broker-specific fees, with collapsible `<details>` commentary and an acronym glossary (`BSM`, `CSS`, `STCG`, `LTCG`, `GEX`, `PCR`, `FLD`).
+* **Automated 09:15 AM Strangle Calibration**: Dynamically calculates IV-scaled Out-Of-The-Money (OTM) expected-move wings around opening spot (`Spot * IV * sqrt(DTE/365) * 1.15`, bounded `[250, 600]` Nifty / `[700, 1600]` Bank Nifty) and consolidates Section 2 into **2 clean tables** (`Table 2.1 Active Strangle Book & Action Plan` and `Table 2.2 Realized Closed Rolls & Net Post-Tax P&L Ledger`).
 
 ### D. Quantitative Technical Indicators & Directional Regime Engine
 * **Relative Strength Index (RSI - 14 Period)**: Measures momentum velocity across Nifty 50 and Bank Nifty (Overbought >65, Oversold <35, Centerline 50 baseline).
@@ -133,7 +134,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 ### I. Fibonacci-Volatility Adaptive Thresholds & 6-Action Stock Decision Matrix
 * **Harmonic Base Anchors**: Derived from Fibonacci proportions: $+61.8$ (Golden Pocket Entry), $+38.2$ (Accumulation), $-23.6$ to $+38.2$ (Consolidation Hold), $-38.2$ (Defensive Trim), and $-61.8$ (Structural Invalidation Exit).
 * **Volatility Elasticity Multiplier ($\mathcal{M}_{vol}$)**:
-  $\mathcal{M}_{vol}(T) = \text{clamp}\left( (VIX/14.5)^{0.35}, 0.786, 1.272 \right)$. Evaluated periodically at after-hours session settlement (04:30 PM / 08:45 PM), completely avoiding intra-day threshold jitter.
+  $\mathcal{M}_{vol}(T) = \text{clamp}\left( (VIX/14.5)^{0.35}, 0.786, 1.272 \right)$. Calibrated at market open (whenever no row exists for the current trading date) and refreshed at after-hours settlement (`04:30 PM` / `08:45 PM`), avoiding intra-day threshold jitter.
 * **6 Discrete Action Directives**: Maps each of the 20 assets into `ENTRY`, `PARTIALLY_ACCUMULATE`, `HOLD`, `PARTIALLY_EXIT`, `EXIT`, or `FULL_SETTLE`.
 
 ### J. Predictive Multi-Factor Overnight Gap Forecasting & Closed-Loop Learning Audit
