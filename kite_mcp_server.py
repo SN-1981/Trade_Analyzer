@@ -620,7 +620,7 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     Returns a dict mapping instrument -> last_price (e.g. {'NSE:RELIANCE': 1366.7, ...}).
     Returns {} if connection fails, times out, or authentication is missing.
     """
-    data_obj = _query_kite_remote_mcp_raw("ltp", instruments, timeout=min(timeout, 5))
+    data_obj = _query_kite_remote_mcp_raw("ltp", instruments, timeout=max(timeout, 15))
     out: Dict[str, float] = {}
     for inst, quote in data_obj.items():
         if isinstance(quote, dict) and "last_price" in quote:

@@ -1,4 +1,4 @@
-﻿# SuTrAna — Fix Status & Architecture Roadmap
+# SuTrAna — Fix Status & Architecture Roadmap
 **Updated:** 19-Nov-2026, 05:37 PM IST  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
@@ -342,3 +342,29 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | F-A7 | Circular realized-gap reference: `prev_close = predicted_band_low + 60.0 - predicted_gap` rather than storing actual previous close. | `execute_0845pm_analysis.py` runner, `forecast_engine.py:evaluate_realized_forecast` | Forecast dict now stores `previous_close`; `evaluate_realized_forecast` reads it from dict first. |
 | F-A8 | No quantile regression — bands were `±1.96σ` theoretical only, not empirical. | `forecast_engine.py:140-148` | New `quantile_bands` classmethod uses `np.percentile` of recent residuals; Gaussian fallback when <5 samples. |
 ---
+
+
+---
+
+## 9. Post-ENH-09 Stabilization & Open Polish Backlog (Updated: 01-Dec-2026)
+
+### 9.1 Completed Milestones (26-Nov-2026 — 38/38 Unit Tests Passing)
+| Item | Summary | Status |
+|---|---|---|
+| **ENH-05..ENH-09** | Forecast ledger pollution guard (`08:45`/`20:45` only), live GIFT/Macro & Bhavcopy seeding, context-aware Gann Square of 9, Walk-Forward OLS (`>= 5` clean pairs), Pring K & HTML/Email intelligence banner updates. | ✅ **COMPLETE** |
+| **Live Kite Option Chain OI** | `fetch_nifty_option_chain_with_oi()` (`ATM ± 8`), live `PCR_OI` / `PCR_Vol`, true OI Max Pain, Call/Put Walls, and `[OI_SQUEEZE_ALERT]` Call Unwinding directives. | ✅ **COMPLETE** |
+| **Forward Strike Forecast & 2–3M Walls** | `fetch_forward_horizon_chains()` (`WK1_NEXT`, `WK2_MID`, `M1_MONTHLY`, `M2_FAR`, `M3_FAR`) + `forward_strike_forecasts` closed-loop containment learning table. | ✅ **COMPLETE** |
+| **Stock-Specific F&O Derivatives** | `fetch_stock_futures_derivatives()` (`STOCK_FNO` basis, CoC %, OI delta per F&O stock in `stock_action_engine.py`), replacing index-level fallback masking. | ✅ **COMPLETE** |
+| **Options & Swing Lifecycle Parity** | Pre-open options MTM guard (`< 09:15 AM`), expiry-day `15:00 PM` callout & `≥ 15:15 PM` `EXPIRED_SETTLED` auto-settlement, flexible swing capacity (`4–6w` / `8–12w`), `🟢 NEW_ENTRY` tags, and `swing_realized_trades` Stage-2 exit ledger. | ✅ **COMPLETE** |
+| **ADR Implementation Plans & Docs** | Created `docs/ADR-001-IMPLEMENTATION-PLAN.md` & `docs/ADR-002-IMPLEMENTATION-PLAN.md`; synced `README.md`, `docs/README_PROJECT.md`, and `docs/REQUIREMENTS.md` (`FR-01`–`FR-27`). | ✅ **COMPLETE** |
+
+### 9.2 Open Polish & Future Enhancement TODOs
+
+| ID | Priority | Item | Description | Target File(s) | Status |
+|---|---|---|---|---|---|
+| **TODO-P1** | **MEDIUM** | **Strip LLM Thinking Preamble** | When `gemini-3-flash-preview` times out and OpenRouter (`nvidia/nemotron-3.5-lightning:free`) responds, strip any `"Here's a thinking process:"` / `<think>...</think>` preamble so only the 4 clean desk bullets appear in reports/emails. | `llm_market_analyst.py` | ⏳ PENDING |
+| **TODO-P2** | **MEDIUM** | **Persist Bhavcopy 6M Closes in `portfolio.db`** | Cache daily `Nifty 50` closes fetched via `query_nse_index_history()` into SQLite so Hurst $H$ never falls back to `0.500` (`RANDOM_WALK`) if Bhavcopy MCP times out after-hours. | `portfolio_manager.py`, `mobile_desktop_runner.py` | ⏳ PENDING |
+| **TODO-P3** | **LOW** | **Compact HTML Email Body (`< 102 KB`)** | Move repeated inline cell styles in `report_html_renderer.py` into `<style>` classes to slim `~292 KB` HTML below Gmail's `102 KB` inline clipping threshold (pending user review of live email). | `report_html_renderer.py` | ⏳ PENDING |
+| **TODO-P4** | **LOW** | **FLD Time-Cycle & Trough-to-Trough Upgrade** | Upgrade `CycleRegimeAnalyzer.compute_fld_indicator()` from 3-bar micro-peaks to 5-bar/ZigZag trough-to-trough cycles + cycle-phase % (`early` vs `late-cycle turn window`) + nested `20d`/`40d` FLD confluence & symmetric price projection. | `cycle_regime_analyzer.py` | ⏳ PENDING |
+| **TODO-P5** | **LOW** | **Live OI Wiring into `RolloverTransitionAnalyzer`** | Feed live `WK1`/`WK2`/`M1`/`M2`/`M3` OI totals from `fetch_forward_horizon_chains()` into Section 3 (`rollover_transition_analyzer.py`) to replace static term-structure shares. | `rollover_transition_analyzer.py`, `trading_automation_engine.py` | ⏳ PENDING |
+| **TODO-P6** | **BACKLOG** | **ADR-002 Modularization (Phase 0–6)** | Execute Strangler-Fig `sutrana/` package extraction (`AppPaths`, `Notifier`, `runner/`, `storage/`, `mcp/`) with root compatibility shims as prerequisite for ADR-001 Android port. | `docs/ADR-002-IMPLEMENTATION-PLAN.md` | 📋 PLANNED |
