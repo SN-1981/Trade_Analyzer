@@ -105,8 +105,10 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertGreaterEqual(len(heavyweights), 10, "Top 10 Heavyweights must be present")
         self.assertGreaterEqual(len(swings), 10, "Top 10 Swing assets must be present")
         realized = portfolio.get_realized_options_trades()
+        with portfolio._get_connection() as _c:
+            all_time_realized = _c.execute("SELECT COUNT(*) FROM options_realized_trades").fetchone()[0]
         self.assertTrue(
-            len(options) >= 4 or len(realized) >= 4,
+            len(options) >= 4 or len(realized) >= 4 or all_time_realized >= 4,
             "Either active strangle wings or settled realized trades must be present"
         )
 

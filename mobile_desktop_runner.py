@@ -186,7 +186,7 @@ def refresh_mcp_bridge() -> bool:
         # 2. Try Primary Batch Query via Kite Remote MCP
         remote_quotes = {}
         try:
-            remote_quotes = query_kite_remote_mcp(kite_instruments, timeout=10)
+            remote_quotes = query_kite_remote_mcp(kite_instruments, timeout=15)
         except Exception:
             remote_quotes = {}
 
@@ -317,10 +317,15 @@ def refresh_mcp_bridge() -> bool:
             except Exception as _bse:
                 log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
 
+        used_stale_fallback = False
         if nifty is None or bnifty is None:
             # Final fallback to existing bridge values if available
-            nifty = nifty or existing_data.get("nifty_50")
-            bnifty = bnifty or existing_data.get("bank_nifty")
+            if nifty is None and existing_data.get("nifty_50") is not None:
+                nifty = existing_data.get("nifty_50")
+                used_stale_fallback = True
+            if bnifty is None and existing_data.get("bank_nifty") is not None:
+                bnifty = existing_data.get("bank_nifty")
+                used_stale_fallback = True
 
         if nifty is None or bnifty is None:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
@@ -363,8 +368,8 @@ def refresh_mcp_bridge() -> bool:
         payload = {
             "nifty_50":    nifty,
             "bank_nifty":  bnifty,
-            "timestamp":   get_ist_now().isoformat(),
-            "source":      "MCP_BRIDGE",
+            "timestamp":   existing_data.get("timestamp", get_ist_now().isoformat()) if used_stale_fallback else get_ist_now().isoformat(),
+            "source":      "STALE_BRIDGE_CACHE" if used_stale_fallback else "MCP_BRIDGE",
             "latency_sec": latency,
             "nifty_data":  {
                 "indexName":    "NIFTY 50",
@@ -394,11 +399,11 @@ def refresh_mcp_bridge() -> bool:
         with open(MCP_BRIDGE_PATH, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
 
-        data_src = "Kite Remote MCP" if remote_quotes else "NSE India HTTP / BS Greeks"
+        data_src = "STALE CACHE FALLBACK (prior session)" if used_stale_fallback else ("Kite Remote MCP" if remote_quotes else "NSE India HTTP / BS Greeks")
         log_telemetry(
             "MCP_BRIDGE_REFRESH",
-            f"SUCCESS ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Options: {len(payload['options_data'])} | Latency: {latency}s",
-            level="SUCCESS"
+            f"{'WARN' if used_stale_fallback else 'SUCCESS'} ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Options: {len(payload['options_data'])} | Latency: {latency}s",
+            level="WARN" if used_stale_fallback else "SUCCESS"
         )
         return True
 
