@@ -577,15 +577,88 @@ class DerivativesEngine:
         bn_basis_str = f"+{bn_basis:.2f} pts" if bn_basis >= 0 else f"{bn_basis:.2f} pts"
         bn_coc_str = f"+{bn_coc:.2f}%" if bn_coc >= 0 else f"{bn_coc:.2f}%"
 
+        bn_pcr_s = f"{float(snapshot['bn_pcr_oi']):.2f}" if snapshot.get("bn_pcr_oi") else "—"
+        bn_mp_s = f"{float(snapshot['bn_max_pain']):,.0f}" if snapshot.get("bn_max_pain") else "—"
+        bn_gex_s = f"{float(snapshot['bn_net_gex_cr']):+.2f}" if snapshot.get("bn_net_gex_cr") is not None else "—"
         md = [
             "| Underlying / Metric | Live Spot (₹) | Futures (₹) | Basis (Pts) | Cost of Carry (CoC %) | PCR (OI) | Net GEX (₹ Cr) | Max Pain Strike |",
             "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
             f"| **NIFTY 50** | ₹{snapshot.get('nifty_spot', 0.0):,.2f} | ₹{snapshot.get('nifty_fut', 0.0):,.2f} | **{n_basis_str}** | **{n_coc_str}** | {pcr:.2f} | {gex:+.2f} | {pain:,.0f} |",
-            f"| **BANK NIFTY** | ₹{snapshot.get('banknifty_spot', 0.0):,.2f} | ₹{snapshot.get('banknifty_fut', 0.0):,.2f} | **{bn_basis_str}** | **{bn_coc_str}** | — | — | — |",
+            f"| **BANK NIFTY** | ₹{snapshot.get('banknifty_spot', 0.0):,.2f} | ₹{snapshot.get('banknifty_fut', 0.0):,.2f} | **{bn_basis_str}** | **{bn_coc_str}** | {bn_pcr_s} | {bn_gex_s} | {bn_mp_s} |",
             "",
             f"**Derivatives Regime Intelligence**: 25Δ IV Skew: `{skew:+.2f}%` | 2–3 Month Expiry Rollover Pace: `{roll:.1f}%`"
         ]
+        most_active = snapshot.get("most_active_fno")
+        if isinstance(most_active, dict) and any(most_active.get(k) for k in ("top_calls", "top_puts", "top_futures")):
+            md.append("")
+            md.append("**Most Active Contracts (Tracked F&O Universe — by Live OI / Volume):**")
+            md.append("| Category | Top Contract / Ticker | Strike / Expiry | Live OI | Volume / ΔOI | LTP / Basis |")
+            md.append("| :--- | :--- | :---: | :---: | :---: | :---: |")
+            for c_row in most_active.get("top_calls", [])[:3]:
+                md.append(f"| **Index Call** | {c_row['label']} | {c_row['strike']:,.0f} CE | {c_row['oi']:,.0f} | Vol {c_row['volume']:,.0f} | ₹{c_row['ltp']:,.2f} |")
+            for p_row in most_active.get("top_puts", [])[:3]:
+                md.append(f"| **Index Put** | {p_row['label']} | {p_row['strike']:,.0f} PE | {p_row['oi']:,.0f} | Vol {p_row['volume']:,.0f} | ₹{p_row['ltp']:,.2f} |")
+            for f_row in most_active.get("top_futures", [])[:3]:
+                md.append(f"| **Stock Future** | **{f_row['ticker']}** | {f_row['expiry']} | {f_row['oi']:,.0f} | ΔOI {f_row['oi_delta']:+,.0f} | Basis {f_row['basis']:+.2f} |")
         return "\n".join(md)
+
+    @staticmethod
+    def build_most_active_tracked_fno(
+        nifty_chain: Optional[List[Dict[str, Any]]] = None,
+        bn_strike_map: Optional[Dict[Any, Any]] = None,
+        stock_derivatives: Optional[Dict[str, Dict[str, Any]]] = None,
+        top_n: int = 3,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Ranks most active Calls, Puts (by OI/Volume), and Stock Futures (by OI) in our tracked F&O universe."""
+        calls: List[Dict[str, Any]] = []
+        puts: List[Dict[str, Any]] = []
+        for r in (nifty_chain or []):
+            ot = str(r.get("option_type", "")).upper()
+            item = {
+                "label": "NIFTY",
+                "strike": float(r.get("strike") or 0.0),
+                "oi": float(r.get("oi") or 0.0),
+                "volume": float(r.get("volume") or 0.0),
+                "ltp": float(r.get("ltp") or 0.0),
+            }
+            if ot == "CE" and item["oi"] > 0:
+                calls.append(item)
+            elif ot == "PE" and item["oi"] > 0:
+                puts.append(item)
+        if isinstance(bn_strike_map, dict):
+            for k, legs in bn_strike_map.items():
+                for ot, lst in (("CE", calls), ("PE", puts)):
+                    info = (legs or {}).get(ot) or {}
+                    oi_v = float(info.get("oi") or 0.0)
+                    if oi_v > 0:
+                        lst.append({
+                            "label": "BANKNIFTY",
+                            "strike": float(k),
+                            "oi": oi_v,
+                            "volume": float(info.get("volume") or 0.0),
+                            "ltp": float(info.get("ltp") or info.get("last_price") or 0.0),
+                        })
+        futures: List[Dict[str, Any]] = []
+        for tkr, sd in (stock_derivatives or {}).items():
+            if not isinstance(sd, dict):
+                continue
+            oi_v = float(sd.get("fut_oi") or 0.0)
+            if oi_v > 0:
+                futures.append({
+                    "ticker": tkr,
+                    "expiry": str(sd.get("expiry") or "—")[:10],
+                    "oi": oi_v,
+                    "oi_delta": float(sd.get("fut_oi_delta") or 0.0),
+                    "basis": float(sd.get("basis") or 0.0),
+                })
+        calls.sort(key=lambda x: (x["oi"], x["volume"]), reverse=True)
+        puts.sort(key=lambda x: (x["oi"], x["volume"]), reverse=True)
+        futures.sort(key=lambda x: (x["oi"], abs(x["oi_delta"])), reverse=True)
+        return {
+            "top_calls": calls[:top_n],
+            "top_puts": puts[:top_n],
+            "top_futures": futures[:top_n],
+        }
 
 
 # Singleton instance

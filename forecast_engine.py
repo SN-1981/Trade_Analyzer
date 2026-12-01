@@ -181,6 +181,91 @@ class ForecastEngine:
     DEFAULT_SIGMA = 120.0      # Baseline Nifty daily gap standard deviation in points
 
     @classmethod
+    def garch11_sigma(
+        cls,
+        residuals: List[float],
+        alpha: float = 0.10,
+        beta: float = 0.85,
+        base_sigma: float = DEFAULT_SIGMA,
+    ) -> float:
+        """
+        Deterministic GARCH(1,1) conditional volatility estimator:
+        sigma_t^2 = omega + alpha * eps_{t-1}^2 + beta * sigma_{t-1}^2.
+        Captures volatility clustering without external dependencies.
+        """
+        if not residuals:
+            return round(float(base_sigma), 2)
+        long_var = float(base_sigma) ** 2
+        omega = max(1e-6, (1.0 - alpha - beta) * long_var)
+        var_t = long_var
+        for eps in residuals:
+            e_val = float(eps)
+            var_t = omega + alpha * (e_val * e_val) + beta * var_t
+        sigma = math.sqrt(max(1.0, var_t))
+        return round(max(40.0, min(450.0, sigma)), 2)
+
+    @classmethod
+    def robust_ridge_huber_ols(
+        cls,
+        eval_pairs: List[Dict[str, Any]],
+        l2_reg: float = 1.0,
+        huber_delta: float = 150.0,
+        irls_iters: int = 5,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Small-N Robust Ridge + Huber IRLS regression (additive companion to estimate_coefficients_from_history).
+        Dampens outlier gap shocks (e.g. >150 pts) and stabilizes collinear features via L2 penalty.
+        """
+        if not eval_pairs or len(eval_pairs) < 5:
+            return None
+        features = ["gift_spread", "macro_pts", "hw_pts", "fut_pts", "vwap_pts", "pcr_pts"]
+        X_rows: List[List[float]] = []
+        y_vals: List[float] = []
+        for ep in eval_pairs:
+            if ep.get("realized_gap_pts") is None:
+                continue
+            row = [ep.get(f) for f in features]
+            if any(v is None for v in row):
+                continue
+            X_rows.append([1.0] + [float(v) for v in row])
+            y_vals.append(float(ep["realized_gap_pts"]))
+        n = len(X_rows)
+        if n < 5:
+            return None
+        m = len(features) + 1
+        weights = [1.0] * n
+        beta = [0.0] * m
+        for _ in range(max(1, irls_iters)):
+            XT_W_X = [[sum(weights[r] * X_rows[r][i] * X_rows[r][j] for r in range(n)) for j in range(m)] for i in range(m)]
+            for i in range(1, m):  # Do not regularize intercept
+                XT_W_X[i][i] += l2_reg
+            XT_W_y = [sum(weights[r] * X_rows[r][i] * y_vals[r] for r in range(n)) for i in range(m)]
+            aug = [XT_W_X[i][:] + [XT_W_y[i]] for i in range(m)]
+            for col in range(m):
+                pivot = max(range(col, m), key=lambda r: abs(aug[r][col]))
+                aug[col], aug[pivot] = aug[pivot], aug[col]
+                if abs(aug[col][col]) < 1e-12:
+                    return None
+                for row in range(m):
+                    if row == col:
+                        continue
+                    factor = aug[row][col] / aug[col][col]
+                    aug[row] = [aug[row][j] - factor * aug[col][j] for j in range(m + 1)]
+            beta = [aug[i][m] / aug[i][i] for i in range(m)]
+            # Update Huber IRLS weights
+            for r in range(n):
+                pred_r = sum(beta[j] * X_rows[r][j] for j in range(m))
+                abs_e = abs(y_vals[r] - pred_r)
+                weights[r] = 1.0 if abs_e <= huber_delta else (huber_delta / abs_e)
+        return {
+            "intercept": round(beta[0], 4),
+            "weights": {features[i]: round(beta[i + 1], 4) for i in range(len(features))},
+            "n_samples": n,
+            "l2_reg": l2_reg,
+            "huber_delta": huber_delta,
+        }
+
+    @classmethod
     def generate_overnight_gap_forecast(
         cls,
         nifty_spot: float,

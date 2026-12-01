@@ -1,38 +1,101 @@
-﻿# SuTrAna — High-Level Design (HLD)
+# SuTrAna — Overall System Architecture & High-Level Design (HLD)
 
-## System Architecture
+> **Version:** v19+ (Dec 2026) | **Companion Docs:** [STRATEGY_AND_LLD.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/STRATEGY_AND_LLD.md) · [REQUIREMENTS.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/REQUIREMENTS.md) · [ADR-002-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ADR-002-IMPLEMENTATION-PLAN.md) · [sutrana_fix_status_and_todo.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/sutrana_fix_status_and_todo.md)
+
+---
+
+## 1. Architectural Vision & Core Principles
+
+**SuTrAna (Sunil's Trade Analyzer)** is a deterministic, closed-loop Indian derivatives & swing-equity decision-support system built around five non-negotiable architectural principles:
+
+1. **Deterministic Alpha First (No ML Black Boxes):** Overnight gap forecasts, option Greeks, OI walls, cycle indicators (Hurst, FLD, Pring Special K, Gann Square of 9), and walk-forward OLS run locally with pure math (`numpy`/`pandas`). The LLM layer (`llm_market_analyst.py`) is strictly narrative commentary on top of verified numbers.
+2. **Unconditional Read-Only Execution Safety:** `ReadOnlyKiteConnectProxy` blocks any order placement, modification, or cancellation at the proxy boundary. SuTrAna generates auditable execution directives and simulated/tracked paper-or-desk books—never autonomous live orders.
+3. **Zero Silent Stale or BSM Disguise:** If Kite Remote MCP (`15s` timeout) or NSE CM-Market/Bhavcopy MCP degrades, fallback data is explicitly tagged `STALE_BRIDGE_CACHE` / `[STALE - prior close]` in logs and reports. New options strangle entries **never** enter silently on Black-Scholes-Merton (`BSM`) theoretical fallback when live Kite quotes fail (`[QUOTE_FAILURE_SKIP]`).
+4. **Closed-Loop Accountability:** Every `08:45 AM` / `20:45 PM` overnight forecast, every 15-minute intraday interval, every forward-horizon strike range (`WK1`/`WK2`/`M1`), and every closed options roll or equity swing exit is persisted in SQLite (`portfolio.db`) and graded against realized market closes.
+5. **Post-Tax Net-Return Discipline & Clean Collapsible Reporting:** Options strangles target **4–5% post-tax theta decay** per cycle with anti-churn cooldowns. Tax reporting focuses on statutory slabs (`31.20%` F&O net-of-loss, `20.80%` Equity STCG, `12.50%` LTCG) rather than brokerage-specific fees, with clean executive tables and collapsible `<details>` commentary/glossary blocks.
+
+---
+
+## 2. High-Level System Architecture
 
 ```mermaid
-graph TD
-    A[Scheduler mobile_desktop_runner.py] --> B[MCP Bridge refresh_mcp_bridge]
-    B --> C[Kite MCP / NSE HTTP #1 / NSE HTTP #2]
-    C --> D[Mark-to-Market: update_spot]
-    D --> E[Forecast Engine: generate_overnight_gap_forecast]
-    E --> F[Options Greeks: Black-Scholes]
-    F --> G[Derivatives: OI Matrix + Futures + Heavyweights]
-    G --> H[Interval Feedback Loop]
-    H --> I[Report Assembler: 6-section markdown]
-    I --> J[HTML Renderer: email-safe HTML]
-    J --> K[Push Alert (<200 bytes) + Email]
+flowchart TD
+    subgraph Ingestion ["1. Market Data & MCP Bridge Layer"]
+        KITE["Kite Remote MCP (option_chain, quote, 15s timeout)"]
+        NSE_CM["NSE CM-Market MCP (GIFT Nifty, breadth, movers)"]
+        NSE_BHAV["NSE Bhavcopy MCP (6M Nifty history, actions)"]
+        HTTP_FB["NSE HTTP Fallback (stale-labeled)"]
+        BRIDGE["MCP Bridge -> mcp_live_feed.json"]
+        KITE --> BRIDGE
+        NSE_CM --> BRIDGE
+        NSE_BHAV --> BRIDGE
+        HTTP_FB --> BRIDGE
+    end
+
+    subgraph Analytics ["2. Deterministic Analytics & Strategy Engines"]
+        FE["ForecastEngine (Walk-Forward OLS, Bayesian Bias, EWMA Sigma, Gann Sq9)"]
+        CRA["CycleRegimeAnalyzer (Hurst H, FLD Opening Bias, Pring Special K)"]
+        DE["DerivativesEngine (Live ATM+-8 OI Matrix, Max Pain, Call Unwinding, STOCK_FNO)"]
+        RTA["RolloverTransitionAnalyzer (WK1/WK2/M1/M2/M3 Term Structure & Carry)"]
+        OG["OptionsGreeks (Black-Scholes IV, Delta, Gamma, Theta, Vega)"]
+        SAE["StockActionEngine (Flexible 4-6w / 8-12w Swings + STOCK_FNO Confluence)"]
+        TI["TechnicalIndicators (VWAP, RSI, Bollinger, Heikin-Ashi)"]
+    end
+
+    subgraph Portfolio ["3. Portfolio, Anti-Churn & Tax Ledger (SQLite WAL)"]
+        PM["PortfolioManager (portfolio.db)"]
+        AC["Anti-Churn Strangle Guard (Single-Wing Roll, 45-60m Cooldown, OTM Validation)"]
+        TAX["NSE F&O Cost & Net-Loss Tax Engine (Brokerage+STT+GST + 31.20% Net Tax | 20.80% STCG)"]
+        EXP["Lifecycle Settlement (15:00 Callout, >=15:15 EXPIRED_SETTLED, Stage-2 Swing Ledger)"]
+        PM <--> AC
+        PM <--> TAX
+        PM <--> EXP
+    end
+
+    subgraph Feedback ["4. Closed-Loop Learning & Reporting"]
+        IFL["IntervalFeedbackLoop (Intraday drift, OI squeeze alerts, Forward Strike Eval)"]
+        ATE["AdaptiveThresholdsEngine (Regime-tuned bands)"]
+        LLM["LLMMarketAnalyst (Gemini Direct -> OpenRouter fallback)"]
+        CRA_REP["CanonicalReportAssembler (6-Section Markdown + 2-Table Options Engine)"]
+        HTML["ReportHTMLRenderer (Dark/Light Email HTML + Intelligence Banner)"]
+        ALERT["Dispatch Native Alert (<200B Push) + Email + Local HTTP (127.0.0.1:8080)"]
+    end
+
+    BRIDGE --> Analytics
+    Analytics --> Portfolio
+    Portfolio --> Feedback
+    Analytics --> Feedback
+    IFL --> CRA_REP
+    ATE --> CRA_REP
+    LLM --> CRA_REP
+    CRA_REP --> HTML --> ALERT
 ```
 
-## Component Boundaries
-- **Data Layer**: MCP bridge → `mcp_live_feed.json` → portfolio.db
-- **Forecast Layer**: `ForecastEngine` (deterministic, no ML)
-- **Analysis Layer**: `derivatives_engine`, `technical_indicators`, `options_greeks`
-- **Presentation Layer**: `trading_automation_engine.CanonicalReportAssembler` + `report_html_renderer`
-- **Persistence**: SQLite WAL mode, `portfolio.db`, `current_interval.json`
+---
 
-## Security Model
-- Kite read-only proxy (unconditional)
-- Safe HTTP handler on 127.0.0.1:8080 (403 on .env, *.py, logs/)
-- Stale data labeled `[STALE - prior close]`
-- No silent prior-close disguise
+## 3. Component Boundaries & Responsibilities
 
-## Data Flow (per 15-min interval)
-1. `refresh_mcp_bridge()` — live quotes (Kite → NSE #1 → NSE #2)
-2. `run_interval()` — mark-to-market, Greeks, derivatives, feedback
-3. `CanonicalReportAssembler.assemble_report()` — 6 sections + realized ledger
-4. `report_html_renderer.convert_report_markdown_to_html()` — email HTML
-5. `dispatch_native_alert()` — <200 byte push
-'
+| Layer | Core Modules | Primary Responsibility |
+|---|---|---|
+| **Orchestration & Scheduling** | `mobile_desktop_runner.py`, `execute_0845pm_analysis.py` | 15-min intraday loop (`09:15–15:30`), pre-open guard (`<09:15`), `holidays_YYYY.json` standby guard, daily `adaptive_thresholds` calibration (open + EOD), `08:45 AM` / `20:45 PM` forecast runs, MCP bridge refresh, local safe HTTP dashboard (`127.0.0.1:8080`). |
+| **Data & MCP Integration** | `kite_mcp_server.py`, `mcp_live_feed.json` | Read-only Kite Remote MCP (`option_chain`, `quote`), NSE CM-Market (GIFT Nifty, movers), NSE Bhavcopy (6M daily closes), and honest `STALE_BRIDGE_CACHE` fallback handling. |
+| **Forecast & Cycle Regime** | `forecast_engine.py`, `cycle_regime_analyzer.py` | Deterministic overnight gap prediction (`±` pts, quantile bands), walk-forward OLS, Bayesian bias, Gann Square of 9 (with FLD-aligned fade suppression), Hurst exponent, FLD opening bias, and Pring Special K. |
+| **Derivatives & Options** | `derivatives_engine.py`, `options_greeks.py`, `rollover_transition_analyzer.py` | Live `ATM ± 8` OI matrix, `PCR_OI`/`PCR_Vol`, true OI Max Pain, Call/Put walls, `[OI_SQUEEZE_ALERT]`, `WK1`/`WK2`/`M1`/`M2`/`M3` multi-horizon strike walls, `STOCK_FNO` futures basis/CoC/OI, and Black-Scholes Greeks. |
+| **Equity Swing Engine** | `stock_action_engine.py`, `technical_indicators.py` | Multi-factor swing scoring (`4–6w` primary / `8–12w` max, uncapped flexible capacity), `STOCK_FNO` futures + options OI confluence, pre-breach floor-approach trim, ATR(14) Chandelier trailing floor, EMA-slope velocity, `🟢 NEW_ENTRY` tagging, and exit directives. |
+| **Portfolio & Tax Ledger** | `portfolio_manager.py` | SQLite WAL persistence (`portfolio.db`), options strangle lifecycle & anti-churn roll rules, NSE F&O statutory charges + net-of-loss `31.20%` tax, `20.80%` equity STCG, `EXPIRED_SETTLED` auto-settlement, and Stage-2 `swing_realized_trades`. |
+| **Closed-Loop & Reporting** | `interval_feedback_loop.py`, `adaptive_thresholds_engine.py`, `llm_market_analyst.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Inter-interval accuracy grading, forward strike containment learning, 6-section canonical markdown report (with consolidated 2-table Options Engine), email-safe HTML rendering, and `<200B` native push alerts. |
+
+---
+
+## 4. Security, Reliability & Target Modular Topology
+
+### 4.1 Security & Data-Integrity Controls
+- **Read-Only Kite Proxy:** Unconditional proxy guard; zero write/order endpoints exposed.
+- **Local HTTP Dashboard (`127.0.0.1:8080`):** Bound to loopback only; returns `403 Forbidden` on `.env`, `*.py`, and `logs/` paths.
+- **Production Forecast Ledger Guard:** Only `08:45 AM` and `20:45 PM` (`is_overnight_prod`) runs write to the `overnight_forecasts` grading ledger, preventing intraday test runs from polluting OLS/bias history.
+- **Pre-Open & Expiry Guards:** Options MTM and roll logic are suppressed before `09:15 AM`; expiry-day positions trigger a `15:00 PM` close-out callout and auto-settle as `EXPIRED_SETTLED` at `>= 15:15 PM`.
+
+### 4.2 Target Evolution (`ADR-002` → `ADR-001`)
+Per [ADR-002-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ADR-002-IMPLEMENTATION-PLAN.md) and [ADR-001-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ADR-001-IMPLEMENTATION-PLAN.md):
+- **Phase 0–6 Modularization (`TODO-P6`):** Strangler-Fig extraction of root scripts into a clean `sutrana/` package (`AppPaths`, `Notifier`, `runner/`, `storage/`, `mcp/`) with root compatibility shims so existing CLI/scheduler entrypoints and `tests/test_sutrana.py` remain unbroken.
+- **Android / Chaquopy Port (`ADR-001`):** Once `sutrana/` decouples desktop file paths and OS notifications behind `AppPaths` and `Notifier`, the deterministic Python core embeds directly inside an Android host app.

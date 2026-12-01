@@ -129,9 +129,23 @@ class AdaptiveThresholdEngine:
         if composite_score <= -85.0:
             return "FULL_SETTLE", "Terminal score exhaustion (Full liquidation / settle)"
 
-        # 3. 100% Target Met (Full Profit Harvest & Position Settle)
+        entry_t = thresholds.get("entry_threshold", cls.BASE_ENTRY)
+        accum_t = thresholds.get("accumulate_threshold", cls.BASE_ACCUMULATE)
+        trim_t = thresholds.get("trim_threshold", cls.BASE_TRIM)
+        exit_t = thresholds.get("exit_threshold", cls.BASE_EXIT)
+
+        # 3. 100% Target Met: Strong Hold Runner override if composite_score >= entry_t;
+        # otherwise FULL_SETTLE so position is exited and removed from future schedules.
         if target_progress_pct >= 100.0:
-            return "FULL_SETTLE", f"🎯 Target Achieved ({target_progress_pct:.1f}% Met): Full profit harvest & capital release."
+            if is_open_position and composite_score >= entry_t:
+                return (
+                    "HOLD",
+                    f"🚀 Strong Hold Runner ({target_progress_pct:.1f}% Target Met, Score {composite_score:+.1f} >= {entry_t:+.1f}): Hold with trailing stop for further gains.",
+                )
+            return (
+                "FULL_SETTLE",
+                f"🎯 Target Achieved ({target_progress_pct:.1f}% Met, Score {composite_score:+.1f} < {entry_t:+.1f}): Full profit harvest & capital release.",
+            )
 
         # 4. 70% Target Progress Harvest Zone (Lock 50% Profit & Trail Stop)
         # For positions approaching target, profit taking MUST override momentum score!
@@ -140,12 +154,9 @@ class AdaptiveThresholdEngine:
 
         # 5. Immediate Stop Loss Proximity Alert (Within 2.5% of Floor)
         if 0.0 < cushion_pct <= 2.5:
+            if composite_score <= trim_t:
+                return "PARTIALLY_EXIT", f"⚠️ Pre-Breach Defensive Trim (Cushion +{cushion_pct:.2f}%, Score {composite_score:+.1f} <= {trim_t:+.1f}): Trim 50% before floor breach."
             return "DEFENSIVE_TRIM", f"⚠️ Floor Stop Alert: Cushion only +{cushion_pct:.2f}% above Safe Floor. Immediate defensive surveillance."
-
-        entry_t = thresholds.get("entry_threshold", cls.BASE_ENTRY)
-        accum_t = thresholds.get("accumulate_threshold", cls.BASE_ACCUMULATE)
-        trim_t = thresholds.get("trim_threshold", cls.BASE_TRIM)
-        exit_t = thresholds.get("exit_threshold", cls.BASE_EXIT)
 
         # 6. Standard Threshold Mapping
         if composite_score >= entry_t:

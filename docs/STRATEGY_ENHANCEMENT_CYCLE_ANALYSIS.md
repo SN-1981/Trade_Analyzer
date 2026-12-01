@@ -58,3 +58,16 @@ Current deterministic engine: GIFT spread, basis, macro, heavyweights, futures, 
 - [x] Unit Gann modifier: `GannSquare9.gap_modifier_from_gann(state, +100)`.
 - [x] Integration forecast output includes `gann_*` fields; predicted gap bounded near S/R without diluting VWAP/HW/Futures/PCR.
 - [x] Report rendering: Gann section in `render_markdown_forecast_audit`, `execute_0845pm_analysis.py`, and `report_html_renderer.py`, plus Pring Special K in `interval_feedback_loop.py`.
+
+---
+
+## Renko & Elliott Wave Evaluation (2026-12-01)
+*Git history check (`git log -S "renko"` / `git log -S "elliot"` across `7b7bac7..6b79a51`): neither Renko nor Elliott Wave was ever committed in this repository; all existing indicators (RSI, VWAP, BB, Heikin-Ashi, Greeks, Fibonacci, Gann Sq9, Hurst, FLD, Pring K) remain intact.*
+
+| Method | Verdict | Primary Role | Gap Forecast Impact | Accuracy Risk |
+|---|---|---|---|---|
+| **Renko Bricks** (`0.5 × ATR_14`) | **ADOPT AS ADDITIVE SWING FILTER** | Noise-filtered swing trend confirmation (`2+` reversal bricks for early trim; green bricks for `RUNNER_HOLD`) | **None** (do not inject into `ForecastEngine.predicted_gap_pts`) | **Low** (deterministic `O(N)` price-step bricks) |
+| **Elliott Wave** (5-Wave / ABC Counter) | **SKIP FULL COUNTER** (Use ZigZag HH/LL + existing Fibonacci/Gann/FLD) | Multi-swing structure | **Negative if forced** (repainting wave counts flip `1–5` vs `A–B–C`) | **High** (subjective/non-unique ZigZag labeling) |
+| **Ichimoku Kinko Hyo** (`9/26/52` Cloud) | **ADOPT LATER (Swing Cloud Filter)** | Multi-week swing regime (`Spot > Kumo` = runner hold; `Spot < Kumo` = early exit) | **None** (keep out of `ForecastEngine.predicted_gap_pts`) | **Low** (deterministic rolling midpoints) |
+| **Time-Series: Ridge/Huber OLS + GARCH(1,1)** | **RECOMMENDED NEXT** | Robust small-$N$ regression & asymmetric vol clustering for quantile bands / strangle sizing | **High** (reduces outlier sensitivity in OLS & EWMA $\sigma$) | **Low** (pure `numpy`/scipy) |
+| **Time-Series: ARIMA / LSTM** | **SKIP** | Autoregressive lag modeling | **Low/Negative** (overnight gaps driven by exogenous GIFT/macro, not AR lags) | **Medium** (overfitting at $N < 100$) |

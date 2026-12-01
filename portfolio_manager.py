@@ -164,6 +164,7 @@ class PortfolioManager:
                 entry_prem REAL NOT NULL,
                 exit_prem REAL NOT NULL,
                 gross_pnl REAL NOT NULL,
+                charges REAL DEFAULT 0.0,
                 fno_tax REAL NOT NULL,
                 net_pnl REAL NOT NULL,
                 close_reason TEXT NOT NULL,       -- 'ROLLED_CLOSED', 'CUT_LOSS', 'HARVEST_PROFIT', 'EXPIRED_SETTLED'
@@ -171,6 +172,10 @@ class PortfolioManager:
                 session_date TEXT NOT NULL
             )
             """)
+            # Safe migration for existing DBs lacking 'charges' on options_realized_trades
+            _ort_cols = {r[1] for r in cursor.execute("PRAGMA table_info(options_realized_trades)").fetchall()}
+            if "charges" not in _ort_cols:
+                cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN charges REAL DEFAULT 0.0")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
                 fcst_id TEXT PRIMARY KEY,
@@ -817,6 +822,17 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def mark_forecast_status(self, forecast_id: str, status: str = "EXPIRED_UNGRADED", conn: Optional[sqlite3.Connection] = None) -> None:
+        """Updates forecast_ledger status (e.g. EXPIRED_UNGRADED when trading sessions were missed)."""
+        def _run(c: sqlite3.Connection):
+            c.execute("UPDATE forecast_ledger SET status = ? WHERE forecast_id = ?", (status, forecast_id))
+            c.commit()
+        if conn is not None:
+            _run(conn)
+            return
+        with self._get_connection() as c:
+            _run(c)
+
     def record_forecast_evaluation(self, eval_data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> int:
         """Stores evaluation results and marks the corresponding forecast as EVALUATED."""
         def _run(c: sqlite3.Connection):
@@ -1081,21 +1097,143 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    @staticmethod
+    def calculate_fno_charges(
+        entry_prem: float,
+        exit_prem: float,
+        lot_qty: int,
+        is_short: bool = True,
+    ) -> Dict[str, float]:
+        """
+        Computes exact NSE Options round-trip statutory charges for a closed leg:
+        - Brokerage: ₹20/order (₹40 round-trip)
+        - STT: 0.10% on sell-side option premium value
+        - NSE Exchange Txn: 0.03503% on total premium turnover
+        - SEBI Fee: ₹10/Cr (0.000001) on total premium turnover
+        - Stamp Duty: 0.003% on buy-side premium value
+        - GST: 18% on (Brokerage + Exchange Txn + SEBI Fee)
+        """
+        qty = max(0, int(lot_qty))
+        ent_val = max(0.0, float(entry_prem)) * qty
+        ext_val = max(0.0, float(exit_prem)) * qty
+        sell_val = ent_val if is_short else ext_val
+        buy_val = ext_val if is_short else ent_val
+        turnover = ent_val + ext_val
+
+        brokerage = 40.0 if qty > 0 else 0.0
+        stt = round(sell_val * 0.001, 2)
+        exchange_txn = round(turnover * 0.0003503, 2)
+        sebi = round(turnover * 0.000001, 2)
+        stamp_duty = round(buy_val * 0.00003, 2)
+        gst = round((brokerage + exchange_txn + sebi) * 0.18, 2)
+        total = round(brokerage + stt + exchange_txn + sebi + stamp_duty + gst, 2)
+        return {
+            "brokerage": brokerage,
+            "stt": stt,
+            "exchange_txn": exchange_txn,
+            "sebi": sebi,
+            "stamp_duty": stamp_duty,
+            "gst": gst,
+            "total_charges": total,
+        }
+
+    def can_roll_wing(
+        self,
+        underlying: str,
+        option_type: str,
+        hard_stop_breached: bool = False,
+        cooldown_minutes: int = 45,
+        max_rolls_per_day: int = 1,
+        session_date: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Anti-churn guard: enforces a minimum cooldown (default 45m) and daily roll budget
+        (default 1 roll/day per underlying+option_type), bypassed ONLY on hard stop-loss (>= 2.0x credit).
+        """
+        if hard_stop_breached:
+            return True, "HARD_STOP_BYPASS"
+        u_clean = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+        opt_clean = str(option_type).upper().strip()
+        now_ist = datetime.now(IST_OFFSET)
+        today_s = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        with self._get_connection() as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                """
+                SELECT closed_at FROM options_realized_trades
+                WHERE session_date = ? AND underlying = ? AND option_type = ? AND close_reason = 'ROLLED_CLOSED'
+                ORDER BY id DESC
+                """,
+                (today_s, u_clean, opt_clean),
+            ).fetchall()
+        if len(rows) >= max_rolls_per_day:
+            return False, f"DAILY_ROLL_CAP ({len(rows)}/{max_rolls_per_day} today for {u_clean} {opt_clean})"
+        if rows:
+            try:
+                last_dt = datetime.strptime(str(rows[0]["closed_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                last_dt = last_dt.replace(tzinfo=IST_OFFSET)
+                mins_since = (now_ist - last_dt).total_seconds() / 60.0
+                if mins_since < cooldown_minutes:
+                    return False, f"COOLDOWN ({mins_since:.0f}m < {cooldown_minutes}m)"
+            except Exception:
+                pass
+        return True, "ALLOWED"
+
+    def _insert_realized_option_row(
+        self,
+        cur: sqlite3.Cursor,
+        leg_name: str,
+        underlying: str,
+        option_type: str,
+        strike_price: float,
+        lot_qty: int,
+        entry_prem: float,
+        exit_prem: float,
+        close_reason: str,
+        closed_at: str,
+        session_date: str,
+    ) -> Tuple[float, float, float, float]:
+        """Shared helper to compute NSE charges + insert into options_realized_trades."""
+        gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
+        chg = self.calculate_fno_charges(entry_prem, exit_prem, lot_qty, is_short=True)["total_charges"]
+        net_pretax = round(gross_pnl - chg, 2)
+        fno_tax = round(max(0.0, net_pretax * 0.312), 2)
+        net_pnl = round(net_pretax - fno_tax, 2)
+        cur.execute(
+            """
+            INSERT INTO options_realized_trades (
+                leg_name, underlying, option_type, strike_price, lot_qty,
+                entry_prem, exit_prem, gross_pnl, charges, fno_tax, net_pnl,
+                close_reason, closed_at, session_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                leg_name, underlying, option_type, strike_price, lot_qty,
+                entry_prem, exit_prem, gross_pnl, chg, fno_tax, net_pnl,
+                close_reason, closed_at, session_date,
+            ),
+        )
+        return gross_pnl, chg, fno_tax, net_pnl
+
     def rebalance_or_roll_strangle(
         self, 
         nifty_spot: float, 
         banknifty_spot: float, 
         underlying: Optional[str] = None,
+        option_types: Optional[List[str]] = None,
+        nifty_iv: float = 0.14,
+        banknifty_iv: float = 0.18,
+        require_live_quote: bool = True,
         conn: Optional[sqlite3.Connection] = None
     ) -> List[Dict[str, Any]]:
         """
-        Intelligent Options Strangle Calibration & Strike Roll:
-        1. Archives breached or historical wings to avoid unhedged legacy MTM distortion.
+        Intelligent Options Strangle Calibration & Single-Wing Strike Roll:
+        1. Archives only the targeted underlying/option_types (supporting single-wing defensive rolls).
         2. Dynamically centers fresh Out-Of-The-Money (OTM) wings around live spot:
            - Nifty: Spot +/- 250 pts (rounded to nearest 50 strike)
-           - Bank Nifty: Spot +/- 700 pts (rounded to nearest 100 strike)
-        3. Supports underlying-isolated rolls ('NIFTY' or 'BANKNIFTY') to prevent cross-index churn.
-        4. Persists rebalanced legs to portfolio.db and syncs portfolio_state.json.
+           - Bank Nifty: Spot +/- 800 pts (rounded to nearest 100 strike)
+        3. Enforces strict OTM sanity guard so CE strike > spot and PE strike < spot.
+        4. Persists rebalanced legs with NSE statutory charges into portfolio.db.
         """
         now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1108,31 +1246,52 @@ class PortfolioManager:
 
         dyn_exp = get_dynamic_expiry_date()
         target_underlying = underlying.upper() if underlying else None
+        target_types = {str(t).upper().strip() for t in option_types} if option_types else {"CE", "PE"}
+
+        def _resolve_otm(u_sym: str, raw_strike: float, opt_t: str, spot_val: float) -> Dict[str, Any]:
+            if resolve_dynamic_option_contract is not None:
+                c_res = resolve_dynamic_option_contract(u_sym, raw_strike, opt_t)
+            else:
+                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": dyn_exp}
+            # Hard OTM sanity guard: never accept an ITM/ATM fallback strike
+            s_val = float(c_res.get("strike") or raw_strike)
+            if (opt_t == "CE" and s_val <= spot_val) or (opt_t == "PE" and s_val >= spot_val):
+                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": dyn_exp}
+            return c_res
 
         inst_ids = []
         new_legs = []
+        c_nce = c_npe = c_bnce = c_bnpe = None
+
+        try:
+            dte_days = max(1, (datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
+        except Exception:
+            dte_days = 4
+        import math as _math
+        n_exp_move = nifty_spot * max(0.08, float(nifty_iv)) * _math.sqrt(dte_days / 365.0) * 1.15
+        n_offset = max(250.0, min(600.0, n_exp_move))
+        bn_exp_move = banknifty_spot * max(0.10, float(banknifty_iv)) * _math.sqrt(dte_days / 365.0) * 1.15
+        bn_offset = max(700.0, min(1600.0, bn_exp_move))
 
         if target_underlying is None or target_underlying == "NIFTY":
-            n_ce_strike = round((nifty_spot + 250) / 50) * 50
-            n_pe_strike = round((nifty_spot - 250) / 50) * 50
-            if resolve_dynamic_option_contract is not None:
-                c_nce = resolve_dynamic_option_contract("NIFTY", n_ce_strike, "CE")
-                c_npe = resolve_dynamic_option_contract("NIFTY", n_pe_strike, "PE")
-            else:
-                c_nce = {"instrument_id": f"NFO:NIFTY{int(n_ce_strike)}CE", "strike": n_ce_strike, "expiry": dyn_exp}
-                c_npe = {"instrument_id": f"NFO:NIFTY{int(n_pe_strike)}PE", "strike": n_pe_strike, "expiry": dyn_exp}
-            inst_ids.extend([c_nce.get("instrument_id"), c_npe.get("instrument_id")])
+            n_ce_strike = round((nifty_spot + n_offset) / 50) * 50
+            n_pe_strike = round((nifty_spot - n_offset) / 50) * 50
+            if "CE" in target_types:
+                c_nce = _resolve_otm("NIFTY", n_ce_strike, "CE", nifty_spot)
+                inst_ids.append(c_nce.get("instrument_id"))
+            if "PE" in target_types:
+                c_npe = _resolve_otm("NIFTY", n_pe_strike, "PE", nifty_spot)
+                inst_ids.append(c_npe.get("instrument_id"))
 
         if target_underlying is None or target_underlying == "BANKNIFTY":
-            bn_ce_strike = round((banknifty_spot + 700) / 100) * 100
-            bn_pe_strike = round((banknifty_spot - 700) / 100) * 100
-            if resolve_dynamic_option_contract is not None:
-                c_bnce = resolve_dynamic_option_contract("BANKNIFTY", bn_ce_strike, "CE")
-                c_bnpe = resolve_dynamic_option_contract("BANKNIFTY", bn_pe_strike, "PE")
-            else:
-                c_bnce = {"instrument_id": f"NFO:BANKNIFTY{int(bn_ce_strike)}CE", "strike": bn_ce_strike, "expiry": dyn_exp}
-                c_bnpe = {"instrument_id": f"NFO:BANKNIFTY{int(bn_pe_strike)}PE", "strike": bn_pe_strike, "expiry": dyn_exp}
-            inst_ids.extend([c_bnce.get("instrument_id"), c_bnpe.get("instrument_id")])
+            bn_ce_strike = round((banknifty_spot + bn_offset) / 100) * 100
+            bn_pe_strike = round((banknifty_spot - bn_offset) / 100) * 100
+            if "CE" in target_types:
+                c_bnce = _resolve_otm("BANKNIFTY", bn_ce_strike, "CE", banknifty_spot)
+                inst_ids.append(c_bnce.get("instrument_id"))
+            if "PE" in target_types:
+                c_bnpe = _resolve_otm("BANKNIFTY", bn_pe_strike, "PE", banknifty_spot)
+                inst_ids.append(c_bnpe.get("instrument_id"))
 
         # Query live entry quotes for dynamically resolved instruments
         live_quotes = {}
@@ -1153,36 +1312,60 @@ class PortfolioManager:
             except Exception:
                 bs_fair = 42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0
 
-            if inst and inst in live_quotes and live_quotes[inst] is not None:
+            if inst and inst in live_quotes and live_quotes[inst] is not None and float(live_quotes[inst]) > 0:
                 q_val = float(live_quotes[inst])
-                # Guard against outlier/illiquid penny ticks on near-the-money options
                 if bs_fair and bs_fair > 15.0 and q_val < (bs_fair * 0.25):
+                    if require_live_quote:
+                        print(f"[QUOTE_FAILURE_SKIP] Suspicious illiquid quote ₹{q_val:.2f} vs BSM ₹{bs_fair:.2f} for {inst} — skipping entry/roll.")
+                        return None
                     return bs_fair
                 return q_val
+            if require_live_quote:
+                print(f"[QUOTE_FAILURE_SKIP] Live Kite quote unavailable for {inst} — skipping entry/roll (never entering on BSM theoretical fallback).")
+                return None
             return bs_fair or (42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0)
 
-        if target_underlying is None or target_underlying == "NIFTY":
+        resolved_pairs = set()
+        if c_nce is not None:
             n_ce_prem = _get_entry_prem(c_nce, nifty_spot, "CE")
+            if n_ce_prem is not None:
+                resolved_pairs.add(("NIFTY", "CE"))
+                new_legs.append((f"Nifty {int(c_nce['strike']):,} CE", 75, n_ce_prem, n_ce_prem, n_ce_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_nce["expiry"], c_nce["strike"], "CE", 1, 75, c_nce.get("instrument_id", "")))
+        if c_npe is not None:
             n_pe_prem = _get_entry_prem(c_npe, nifty_spot, "PE")
-            new_legs.append((f"Nifty {int(c_nce['strike']):,} CE", 75, n_ce_prem, n_ce_prem, n_ce_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_nce["expiry"], c_nce["strike"], "CE", 1, 75, c_nce.get("instrument_id", "")))
-            new_legs.append((f"Nifty {int(c_npe['strike']):,} PE", 75, n_pe_prem, n_pe_prem, n_pe_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_npe["expiry"], c_npe["strike"], "PE", 1, 75, c_npe.get("instrument_id", "")))
-
-        if target_underlying is None or target_underlying == "BANKNIFTY":
+            if n_pe_prem is not None:
+                resolved_pairs.add(("NIFTY", "PE"))
+                new_legs.append((f"Nifty {int(c_npe['strike']):,} PE", 75, n_pe_prem, n_pe_prem, n_pe_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_npe["expiry"], c_npe["strike"], "PE", 1, 75, c_npe.get("instrument_id", "")))
+        if c_bnce is not None:
             bn_ce_prem = _get_entry_prem(c_bnce, banknifty_spot, "CE")
+            if bn_ce_prem is not None:
+                resolved_pairs.add(("BANKNIFTY", "CE"))
+                new_legs.append((f"Bank Nifty {int(c_bnce['strike']):,} CE", 30, bn_ce_prem, bn_ce_prem, bn_ce_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnce["expiry"], c_bnce["strike"], "CE", 1, 30, c_bnce.get("instrument_id", "")))
+        if c_bnpe is not None:
             bn_pe_prem = _get_entry_prem(c_bnpe, banknifty_spot, "PE")
-            new_legs.append((f"Bank Nifty {int(c_bnce['strike']):,} CE", 30, bn_ce_prem, bn_ce_prem, bn_ce_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnce["expiry"], c_bnce["strike"], "CE", 1, 30, c_bnce.get("instrument_id", "")))
-            new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", 30, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, 30, c_bnpe.get("instrument_id", "")))
+            if bn_pe_prem is not None:
+                resolved_pairs.add(("BANKNIFTY", "PE"))
+                new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", 30, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, 30, c_bnpe.get("instrument_id", "")))
+
+        if not new_legs:
+            return self.get_options_legs()
 
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            # Record realized trades for currently active legs before archiving them
             where_clause = "WHERE status != 'ARCHIVED'"
-            params = []
+            params: List[Any] = []
             if target_underlying:
                 where_clause += " AND underlying = ?"
                 params.append(target_underlying)
+            if option_types:
+                placeholders = ",".join("?" for _ in target_types)
+                where_clause += f" AND option_type IN ({placeholders})"
+                params.extend(sorted(target_types))
             cur.execute(f"SELECT * FROM options_legs {where_clause}", tuple(params))
-            active_legs = [dict(r) for r in cur.fetchall()]
+            active_legs = [
+                dict(r) for r in cur.fetchall()
+                if (str(r["underlying"]).upper(), str(r["option_type"]).upper()) in resolved_pairs
+            ]
             session_d = datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
             for leg in active_legs:
                 l_name = leg.get("name", "")
@@ -1192,37 +1375,28 @@ class PortfolioManager:
                 l_qty = int(leg.get("lot_qty", 75))
                 ent_p = float(leg.get("entry_prem", 0.0))
                 curr_p = float(leg.get("curr_prem", ent_p))
-                gross = round((ent_p - curr_p) * l_qty, 2)
-                tax = round(max(0.0, gross * 0.312), 2)
-                net = round(gross - tax, 2)
+                self._insert_realized_option_row(
+                    cur, l_name, u_lying, opt_t, k_strike, l_qty,
+                    ent_p, curr_p, "ROLLED_CLOSED", now_str, session_d,
+                )
+
+            for leg in active_legs:
                 cur.execute("""
-                INSERT INTO options_realized_trades (
-                    leg_name, underlying, option_type, strike_price, lot_qty,
-                    entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
-                    close_reason, closed_at, session_date
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    l_name, u_lying, opt_t, k_strike, l_qty,
-                    ent_p, curr_p, gross, tax, net,
-                    "ROLLED_CLOSED", now_str, session_d
-                ))
+                UPDATE options_legs 
+                SET name = name || ' [ARCHIVED ' || ? || ' #' || rowid || ']',
+                    status = 'ARCHIVED', 
+                    action = 'ROLLED_CLOSED',
+                    updated_at = ?
+                WHERE rowid = ?
+                """, (now_str, now_str, leg["rowid"]) if "rowid" in leg else None) if "rowid" in leg else cur.execute("""
+                UPDATE options_legs 
+                SET name = name || ' [ARCHIVED ' || ? || ' #' || rowid || ']',
+                    status = 'ARCHIVED', 
+                    action = 'ROLLED_CLOSED',
+                    updated_at = ?
+                WHERE name = ?
+                """, (now_str, now_str, leg["name"]))
 
-            # Archive old active legs
-            arch_where = "WHERE status != 'ARCHIVED'"
-            arch_params = [now_str, now_str]
-            if target_underlying:
-                arch_where += " AND underlying = ?"
-                arch_params.append(target_underlying)
-            cur.execute(f"""
-            UPDATE options_legs 
-            SET name = name || ' [ARCHIVED ' || ? || ']',
-                status = 'ARCHIVED', 
-                action = 'ROLLED_CLOSED',
-                updated_at = ?
-            {arch_where}
-            """, tuple(arch_params))
-
-            # Insert rebalanced wings using INSERT OR REPLACE to guarantee zero constraint violations
             for leg in new_legs:
                 cur.execute("""
                 INSERT OR REPLACE INTO options_legs
@@ -1252,26 +1426,16 @@ class PortfolioManager:
         closed_at: Optional[str] = None,
         conn: Optional[sqlite3.Connection] = None
     ) -> int:
-        """Explicitly logs a closed option trade into options_realized_trades with statutory F&O tax."""
+        """Explicitly logs a closed option trade into options_realized_trades with NSE charges & F&O tax."""
         now_str = closed_at or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
         session_d = now_str[:10]
-        gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
-        fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
-        net_pnl = round(gross_pnl - fno_tax, 2)
 
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            cur.execute("""
-            INSERT INTO options_realized_trades (
-                leg_name, underlying, option_type, strike_price, lot_qty,
-                entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
-                close_reason, closed_at, session_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                leg_name, underlying.upper(), option_type.upper(), float(strike_price), int(lot_qty),
-                float(entry_prem), float(exit_prem), gross_pnl, fno_tax, net_pnl,
-                close_reason, now_str, session_d
-            ))
+            self._insert_realized_option_row(
+                cur, leg_name, underlying.upper(), option_type.upper(), float(strike_price),
+                int(lot_qty), float(entry_prem), float(exit_prem), close_reason, now_str, session_d,
+            )
             c.commit()
             return cur.lastrowid
 
@@ -1498,21 +1662,10 @@ class PortfolioManager:
                 else:
                     exit_p = round(max(0.0, curr_p), 2)
 
-                gross_pnl = round((entry_p - exit_p) * lot_qty, 2)
-                fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
-                net_pnl = round(gross_pnl - fno_tax, 2)
-
-                cur.execute("""
-                INSERT INTO options_realized_trades (
-                    leg_name, underlying, option_type, strike_price, lot_qty,
-                    entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
-                    close_reason, closed_at, session_date
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    leg["name"], underlying, opt_type, strike, lot_qty,
-                    entry_p, exit_p, gross_pnl, fno_tax, net_pnl,
-                    "EXPIRED_SETTLED", now_str, today_str
-                ))
+                gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(
+                    cur, leg["name"], underlying, opt_type, strike, lot_qty,
+                    entry_p, exit_p, "EXPIRED_SETTLED", now_str, today_str,
+                )
 
                 cur.execute("""
                 UPDATE options_legs
@@ -1645,6 +1798,63 @@ class PortfolioManager:
             "safety_multiplier": mult,
         }
 
+    def _settle_swing_rows(
+        self,
+        c: sqlite3.Connection,
+        rows: List[Dict[str, Any]],
+        close_reason: str,
+        note_prefix: str,
+        now_str: str,
+        today_str: str,
+    ) -> List[Dict[str, Any]]:
+        """Shared helper to close SWING rows into swing_realized_trades and trade_history."""
+        if not rows:
+            return []
+
+        settled: List[Dict[str, Any]] = []
+        for r in rows:
+            ticker = r["ticker"]
+            entry_p = float(r.get("entry_price") or 0.0)
+            exit_p = float(r.get("current_spot") or 0.0)
+            cap = float(r.get("capital_inr") or 100000.0)
+            shares = int(cap // entry_p) if entry_p > 0 else 0
+            gross_pnl = round((exit_p - entry_p) * shares, 2)
+            stcg_tax = round(max(0.0, gross_pnl * 0.208), 2)
+            net_pnl = round(gross_pnl - stcg_tax, 2)
+
+            c.execute("""
+            INSERT INTO swing_realized_trades (
+                ticker, shares_qty, entry_price, exit_price, gross_pnl, stcg_tax, net_pnl,
+                close_reason, closed_at, session_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (ticker, shares, entry_p, exit_p, gross_pnl, stcg_tax, net_pnl, close_reason, now_str, today_str))
+
+            c.execute("""
+            INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
+            VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
+            """, (ticker, exit_p, now_str, f"{note_prefix} at ₹{exit_p:.2f} (Net ₹{net_pnl:+,.2f})"))
+
+            c.execute("""
+            UPDATE stocks
+            SET status = 'CLOSED', action = ?, updated_at = ?
+            WHERE ticker = ?
+            """, (close_reason, now_str, ticker))
+
+            settled.append({
+                "ticker": ticker,
+                "shares_qty": shares,
+                "entry_price": entry_p,
+                "exit_price": exit_p,
+                "gross_pnl": gross_pnl,
+                "stcg_tax": stcg_tax,
+                "net_pnl": net_pnl,
+                "close_reason": close_reason,
+                "closed_at": now_str,
+                "session_date": today_str,
+            })
+        c.commit()
+        return settled
+
     def settle_breached_swings(
         self,
         session_date: Optional[str] = None,
@@ -1664,52 +1874,61 @@ class PortfolioManager:
             rows = [dict(r) for r in c.execute(
                 "SELECT * FROM stocks WHERE asset_type = 'SWING' AND status = 'PRE_REMOVAL_WARNING' AND current_spot < safe_floor"
             ).fetchall()]
+            return self._settle_swing_rows(
+                c, rows, "STOP_BREACH_EXIT", "Stage-2 Stop Breach Exit", now_str, today_str
+            )
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def settle_target_achieved_swings(
+        self,
+        decisions_by_ticker: Dict[str, str],
+        session_date: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Target-Achieved Exit & Runner Promotion:
+        - Closes SWING stocks at >= 100% target when action_directive == 'FULL_SETTLE'
+          (no strong hold signal for further gains), moving them to swing_realized_trades
+          and marking status = 'CLOSED' so they drop out of future scheduled runs.
+        - If action_directive == 'HOLD' (Strong Hold Runner), keeps the position open
+          and ratchets safe_floor to max(safe_floor, 97% of current_spot) to lock gains.
+        """
+        now_ist = datetime.now(IST_OFFSET)
+        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            c.row_factory = sqlite3.Row
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM stocks WHERE asset_type = 'SWING' AND status IN ('ACTIVE', 'TARGET_ACHIEVED') AND current_spot >= target_price"
+            ).fetchall()]
             if not rows:
                 return []
 
-            settled: List[Dict[str, Any]] = []
+            to_close: List[Dict[str, Any]] = []
             for r in rows:
                 ticker = r["ticker"]
-                entry_p = float(r.get("entry_price") or 0.0)
-                exit_p = float(r.get("current_spot") or 0.0)
-                cap = float(r.get("capital_inr") or 100000.0)
-                shares = int(cap // entry_p) if entry_p > 0 else 0
-                gross_pnl = round((exit_p - entry_p) * shares, 2)
-                stcg_tax = round(max(0.0, gross_pnl * 0.208), 2)
-                net_pnl = round(gross_pnl - stcg_tax, 2)
-
-                c.execute("""
-                INSERT INTO swing_realized_trades (
-                    ticker, shares_qty, entry_price, exit_price, gross_pnl, stcg_tax, net_pnl,
-                    close_reason, closed_at, session_date
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (ticker, shares, entry_p, exit_p, gross_pnl, stcg_tax, net_pnl, "STOP_BREACH_EXIT", now_str, today_str))
-
-                c.execute("""
-                INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
-                VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
-                """, (ticker, exit_p, now_str, f"Stage-2 Stop Breach Exit at ₹{exit_p:.2f} < Floor ₹{float(r['safe_floor']):.2f} (Net ₹{net_pnl:+,.2f})"))
-
-                c.execute("""
-                UPDATE stocks
-                SET status = 'CLOSED', action = 'STOP_BREACH_EXIT', updated_at = ?
-                WHERE ticker = ?
-                """, (now_str, ticker))
-
-                settled.append({
-                    "ticker": ticker,
-                    "shares_qty": shares,
-                    "entry_price": entry_p,
-                    "exit_price": exit_p,
-                    "gross_pnl": gross_pnl,
-                    "stcg_tax": stcg_tax,
-                    "net_pnl": net_pnl,
-                    "close_reason": "STOP_BREACH_EXIT",
-                    "closed_at": now_str,
-                    "session_date": today_str,
-                })
-            c.commit()
-            return settled
+                directive = decisions_by_ticker.get(ticker, "")
+                if directive == "FULL_SETTLE":
+                    to_close.append(r)
+                elif directive == "HOLD":
+                    spot = float(r.get("current_spot") or 0.0)
+                    old_floor = float(r.get("safe_floor") or 0.0)
+                    trail_floor = max(old_floor, round(spot * 0.97, 2))
+                    c.execute(
+                        "UPDATE stocks SET action = 'RUNNER_HOLD', safe_floor = ?, updated_at = ? WHERE ticker = ?",
+                        (trail_floor, now_str, ticker)
+                    )
+            if not to_close:
+                c.commit()
+                return []
+            return self._settle_swing_rows(
+                c, to_close, "TARGET_ACHIEVED_EXIT", "Target Achieved Exit", now_str, today_str
+            )
 
         if conn is not None:
             return _run(conn)

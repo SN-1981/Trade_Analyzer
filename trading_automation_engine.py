@@ -450,11 +450,11 @@ class CanonicalReportAssembler:
         is_eod_comprehensive: bool = False,
         recent_cutoff_sec: int = 1500
     ) -> Tuple[str, Dict[str, float]]:
+        # ── TABLE 2.1: ACTIVE STRANGLE BOOK & ACTION PLAN ──
         headers = [
-            "Contract / Pair", "Expiry", "Min Margin Required (₹)", "Lot Qty", 
-            "Entry Prem (₹)", "Prev Prem (₹)", "Current Prem (₹)", 
-            "Interval Decay %", "Total Decay %", "Gross Profit (₹)", 
-            "F&O Tax (31.2%) (₹)", "Post-Tax Net Profit (₹)", "Status & Action"
+            "Contract / Pair", "Expiry", "Margin (₹)", "Qty",
+            "Entry → Live LTP (₹)", "Decay % (4–5% Target)", "Unrealized Gross (₹)",
+            "Est. Tax (31.2%)", "Net MTM (₹)", "Action & Defense Barrier"
         ]
         rows = []
         total_margin = 0.0
@@ -462,34 +462,35 @@ class CanonicalReportAssembler:
         total_tax = 0.0
         total_net = 0.0
         now_dt = datetime.now()
+        import re
+        expiring_today_legs = []
+        has_harvest_ready = False
+        today_iso = now_dt.strftime("%Y-%m-%d")
+        is_expiry_window = (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 0))
 
         for leg in options_legs:
-            # H8: Robust field name support across schema variants
+            name = leg.get("name", "Unknown")
             margin = float(leg.get("min_margin_inr", leg.get("margin_required_inr", leg.get("margin", 0.0))))
             lot_size = int(leg.get("lot_size", 75))
             lots = int(leg.get("lots", 1))
             lot_qty = int(leg.get("lot_qty", lot_size * lots))
-            
+
             entry_p = float(leg.get("entry_prem", leg.get("entry_premium", 0.0)))
-            prev_p = float(leg.get("prev_prem", leg.get("prev_premium", entry_p)))
             curr_p = float(leg.get("curr_prem", leg.get("current_premium", entry_p)))
-            
-            int_decay = round(((prev_p - curr_p) / prev_p) * 100.0, 2) if prev_p > 0 else 0.0
             tot_decay = round(((entry_p - curr_p) / entry_p) * 100.0, 2) if entry_p > 0 else 0.0
-            
-            # Phase B2: P&L calculated strictly using booked lot_qty
+
             gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
             tax = round(max(0.0, gross_pnl * 0.312), 2)
             net_pnl = round(gross_pnl - tax, 2)
 
             exp_raw = str(leg.get("expiry_date") or "2026-11-26")[:10]
+            if exp_raw <= today_iso and is_expiry_window:
+                expiring_today_legs.append(f"{name} (LTP ₹{curr_p:.2f})")
             try:
                 exp_date_fmt = datetime.strptime(exp_raw, "%Y-%m-%d").strftime("%d-%b-%Y")
             except Exception:
                 exp_date_fmt = exp_raw
 
-            # Highlight ONLY genuinely new entries (checked via created_at/entry_at, NOT updated_at
-            # which is overwritten every 15-min MTM quote refresh).
             created_str = str(leg.get("created_at") or leg.get("entry_at") or leg.get("entered_at") or "")
             is_new_entry = False
             entry_badge_ts = ""
@@ -501,11 +502,32 @@ class CanonicalReportAssembler:
                         entry_badge_ts = cr_dt.strftime("%d-%b %H:%M")
                 except Exception:
                     pass
-            raw_action = leg.get("action", "HOLD")
-            if is_new_entry:
-                action = f"🟢 NEW_ENTRY ({entry_badge_ts})" if entry_badge_ts else "🟢 NEW_ENTRY"
+
+            opt_type = leg.get("option_type", "CE" if "CE" in name else "PE")
+            strike = float(leg.get("strike_price", 0.0))
+            if strike <= 0:
+                m_st = re.search(r'(\d[\d,]+)', name)
+                if m_st:
+                    strike = float(m_st.group(1).replace(',', ''))
+            underlying = "BANKNIFTY" if "BANK" in name.upper() else "NIFTY"
+            buf_pts = 350.0 if underlying == "BANKNIFTY" else 125.0
+            barrier_str = (
+                f"Roll if Spot ≥ ₹{strike - buf_pts:,.0f} / Δ≥0.35"
+                if opt_type == "CE"
+                else f"Roll if Spot ≤ ₹{strike + buf_pts:,.0f} / Δ≥0.35"
+            )
+
+            if exp_raw <= today_iso and is_expiry_window:
+                leg_badge = "⏰ EXPIRY_SETTLE"
+            elif tot_decay >= 60.0 or (margin > 0 and (net_pnl / margin * 100.0) >= 4.0):
+                leg_badge = "🟠 HARVEST_READY"
+                has_harvest_ready = True
+            elif is_new_entry:
+                leg_badge = f"🟢 NEW_ENTRY ({entry_badge_ts})" if entry_badge_ts else "🟢 NEW_ENTRY"
+            elif tot_decay >= 0.0:
+                leg_badge = "🟢 HOLD_DECAY"
             else:
-                action = raw_action
+                leg_badge = "🟡 WATCH_DEFENSE"
 
             total_margin += margin
             total_gross += gross_pnl
@@ -516,11 +538,10 @@ class CanonicalReportAssembler:
             gross_pnl_str = f"+₹{gross_pnl:,.2f}" if gross_pnl >= 0 else f"-₹{abs(gross_pnl):,.2f}"
             net_pnl_str = f"+₹{net_pnl:,.2f}" if net_pnl >= 0 else f"-₹{abs(net_pnl):,.2f}"
             rows.append(
-                f"| **{leg['name']}** | {exp_date_fmt} | {margin_str} | {lot_qty} | ₹{entry_p:.2f} | ₹{prev_p:.2f} | **₹{curr_p:.2f}** | "
-                f"{int_decay:+.2f}% | {tot_decay:+.2f}% | {gross_pnl_str} | -₹{tax:,.2f} | **{net_pnl_str}** | `{action}` |"
+                f"| **{name}** | {exp_date_fmt} | {margin_str} | {lot_qty} | ₹{entry_p:.2f} → **₹{curr_p:.2f}** | "
+                f"{tot_decay:+.2f}% | {gross_pnl_str} | -₹{tax:,.2f} | **{net_pnl_str}** | `{leg_badge}` ({barrier_str}) |"
             )
 
-        # In-Table Portfolio Total Row
         total_margin_str = f"₹{total_margin:,.0f}" if total_margin > 0 else "—"
         total_gross_str = f"+₹{total_gross:,.2f}" if total_gross >= 0 else f"-₹{abs(total_gross):,.2f}"
         total_tax_str = f"-₹{total_tax:,.2f}" if total_tax > 0 else "₹0.00"
@@ -529,88 +550,27 @@ class CanonicalReportAssembler:
         avg_decay = round(sum(round(((float(l.get("entry_prem", 0)) - float(l.get("curr_prem", 0))) / float(l.get("entry_prem", 1))) * 100.0, 2) for l in options_legs if float(l.get("entry_prem", 0)) > 0) / len(options_legs), 2) if options_legs else 0.0
 
         rows.append(
-            f"| **TOTAL / OPTIONS BOOK** | — | **{total_margin_str}** | **{total_lot_qty}** | — | — | — | "
-            f"— | **{avg_decay:+.2f}%** | **{total_gross_str}** | **{total_tax_str}** | **{total_net_str}** | `ACTIVE_STRANGLE` |"
+            f"| **TOTAL / OPTIONS BOOK** | — | **{total_margin_str}** | **{total_lot_qty}** | — | "
+            f"**{avg_decay:+.2f}%** | **{total_gross_str}** | **{total_tax_str}** | **{total_net_str}** | `ACTIVE_STRANGLE` |"
         )
-
-        # Build F&O Execution Directive & Trade Advisory Ticket
-        directive_box = "#### 📋 F&O EXECUTION DIRECTIVE & TRADE ADVISORY TICKET\n"
-        directive_box += "| Monitored Leg | Expiry Date | Action Directive | Entry Prem (LTP) | Decay Captured | Profit-Take Exit Target | Stop / Defense Roll Barrier (Next Expiry) |\n"
-        directive_box += "| :--- | :---: | :---: | :---: | :---: | :--- | :--- |\n"
-        
-        has_harvest_ready = False
-        import re
-        expiring_today_legs = []
-        today_iso = now_dt.strftime("%Y-%m-%d")
-        is_expiry_window = (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 0))
-
-        for leg in options_legs:
-            name = leg.get("name", "Unknown")
-            entry_p = float(leg.get("entry_prem", leg.get("entry_premium", 0.0)))
-            curr_p = float(leg.get("curr_prem", leg.get("current_premium", entry_p)))
-            decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1) if entry_p > 0 else 0.0
-            opt_type = leg.get("option_type", "CE" if "CE" in name else "PE")
-            strike = float(leg.get("strike_price", 0.0))
-            if strike <= 0:
-                m_st = re.search(r'(\d[\d,]+)', name)
-                if m_st:
-                    strike = float(m_st.group(1).replace(',', ''))
-            
-            underlying = "BANKNIFTY" if "BANK" in name.upper() else "NIFTY"
-            buffer_pts = 75.0 if underlying == "BANKNIFTY" else 25.0
-            exp_raw = str(leg.get("expiry_date") or "2026-11-26")[:10]
-            if exp_raw <= today_iso and is_expiry_window:
-                expiring_today_legs.append(f"{name} (LTP ₹{curr_p:.2f})")
-            try:
-                exp_date_fmt = datetime.strptime(exp_raw, "%Y-%m-%d").strftime("%d-%b-%Y")
-            except Exception:
-                exp_date_fmt = exp_raw
-
-            next_exp_note = "03-Dec-2026 (Next Wkly) / 31-Dec-2026 (Monthly)"
-            if opt_type == "CE":
-                roll_trigger_str = f"Spot breaches above ₹{strike - buffer_pts:,.0f} → Roll out to {next_exp_note} (or Delta ≥ 0.30)"
-            else:
-                roll_trigger_str = f"Spot drops below ₹{strike + buffer_pts:,.0f} → Roll out to {next_exp_note} (or Delta ≥ 0.30)"
-                
-            profit_exit_str = f"Decay ≥ 85% (LTP ≤ ₹{entry_p * 0.15:.2f})"
-            
-            if exp_raw <= today_iso and is_expiry_window:
-                leg_action = "⏰ **EXPIRY SETTLEMENT**"
-            elif decay_pct >= 80.0:
-                leg_action = "🟠 **HARVEST PROFIT**"
-                has_harvest_ready = True
-            elif decay_pct >= 0.0:
-                leg_action = "🟢 **HOLD & DECAY**"
-            elif decay_pct >= -30.0:
-                leg_action = "🟡 **DEFENSIVE HOLD**"
-            else:
-                leg_action = "🟡 **DEFENSIVE WATCH**"
-
-            directive_box += (
-                f"| **{name}** | {exp_date_fmt} | {leg_action} | ₹{entry_p:.2f} (₹{curr_p:.2f}) | **{decay_pct:+.1f}%** | "
-                f"🎯 {profit_exit_str} | 🛡️ {roll_trigger_str} |\n"
-            )
 
         if expiring_today_legs:
             desk_advice = (
                 f"⏰ **EXPIRY SETTLEMENT WINDOW (≥ 15:00 IST)**: {len(expiring_today_legs)} contract(s) expiring today "
-                f"({', '.join(expiring_today_legs)}) — trending toward 15:15–15:30 PM settlement/square-off. "
-                "OTM wings settle at ₹0.00; watch any near-ATM leg for intrinsic settlement."
+                f"({', '.join(expiring_today_legs)}) — trending toward 15:15–15:30 PM settlement/square-off."
             )
         elif has_harvest_ready:
-            desk_advice = "One or more legs have achieved >= 80% theta decay. Consider locking profit or trailing runner stop."
+            desk_advice = "Target 4–5% post-tax decay zone reached on one or more legs. Lock profits or trail stop."
         else:
-            desk_advice = "**DO NOT EXIT ACTIVE STRIKES**. All live wings are safely within target delta bounds (0.12–0.18 Delta). Let theta decay work to harvest maximum time value."
+            desk_advice = "**HOLD & DECAY (Anti-Churn Active)**. Single-wing roll only if tested (`|Δ| ≥ 0.35`, ≥50% OTM buffer breached, or ≥2.0× credit stop) with 45m cooldown."
 
-        directive_box += f"\n> 💡 **Trading Desk Guidance**: {desk_advice}\n\n"
-
-        table_md = directive_box
+        table_md = "#### TABLE 2.1 — ACTIVE STRANGLE BOOK & ACTION PLAN\n"
         table_md += "| " + " | ".join(headers) + " |\n"
-        table_md += "| " + " | ".join([":---" if i in [0, 1] else ":---:" if i < 12 else ":---" for i in range(len(headers))]) + " |\n"
-        table_md += "\n".join(rows) + "\n"
-        table_md += "\n*Tax figures are indicative provisions on unrealized MTM — not realized withholding.*\n"
+        table_md += "| " + " | ".join([":---" if i in [0, 1, 9] else ":---:" for i in range(len(headers))]) + " |\n"
+        table_md += "\n".join(rows) + "\n\n"
+        table_md += f"> 💡 **Desk Guidance**: {desk_advice} *(Unrealized MTM tax is indicative only.)*\n\n"
 
-        # Realized trades retrieval & rendering (Phase U - TODO-U7)
+        # ── TABLE 2.2: REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER ──
         if realized_trades is not None:
             all_session_trades = realized_trades
             is_eod_comprehensive = True
@@ -621,54 +581,24 @@ class CanonicalReportAssembler:
             except Exception:
                 all_session_trades = []
 
-        tot_realized_gross = sum(float(t.get("gross_pnl", 0.0)) for t in all_session_trades)
-        tot_realized_tax = sum(float(t.get("fno_tax", 0.0)) for t in all_session_trades)
-        tot_realized_net = sum(float(t.get("net_pnl", 0.0)) for t in all_session_trades)
-        tot_realized_qty = sum(int(t.get("lot_qty", 75)) for t in all_session_trades)
-
-        combined_gross = round(total_gross + tot_realized_gross, 2)
-        combined_tax = round(total_tax + tot_realized_tax, 2)
-        combined_net = round(total_net + tot_realized_net, 2)
-
-        # Executive F&O Reconciliation & Architecture Card
-        comb_margin_str = f"₹{total_margin:,.0f}" if total_margin > 0 else "—"
-        act_mtm_g_str = f"+₹{total_gross:,.2f}" if total_gross >= 0 else f"-₹{abs(total_gross):,.2f}"
-        act_mtm_n_str = f"+₹{total_net:,.2f}" if total_net >= 0 else f"-₹{abs(total_net):,.2f}"
-        act_tax_str = f"-₹{total_tax:,.2f}" if total_tax > 0 else "₹0.00"
+        # Compute true net-of-loss 31.20% statutory F&O tax across the session (brokerage-agnostic)
+        tot_realized_gross = round(sum(float(t.get("gross_pnl", 0.0)) for t in all_session_trades), 2)
+        tot_realized_tax = round(max(0.0, tot_realized_gross * 0.312), 2)
+        tot_realized_net = round(tot_realized_gross - tot_realized_tax, 2)
 
         real_cash_g_str = f"+₹{tot_realized_gross:,.2f}" if tot_realized_gross >= 0 else f"-₹{abs(tot_realized_gross):,.2f}"
-        real_cash_n_str = f"+₹{tot_realized_net:,.2f}" if tot_realized_net >= 0 else f"-₹{abs(tot_realized_net):,.2f}"
         real_tax_str = f"-₹{tot_realized_tax:,.2f}" if tot_realized_tax > 0 else "₹0.00"
-
-        comb_g_str = f"+₹{combined_gross:,.2f}" if combined_gross >= 0 else f"-₹{abs(combined_gross):,.2f}"
-        comb_n_str = f"+₹{combined_net:,.2f}" if combined_net >= 0 else f"-₹{abs(combined_net):,.2f}"
-        comb_tax_str = f"-₹{combined_tax:,.2f}" if combined_tax > 0 else "₹0.00"
-
-        recon_card = "\n#### EXECUTIVE F&O RECONCILIATION & POSITION ARCHITECTURE\n"
-        recon_card += "> 💡 **How to Read Both F&O Sections**:\n"
-        recon_card += "> * **Live Active Strangle (Table 1 Above)**: Active contracts running in market. Margin is actively blocked; profits/losses represent unrealized MTM decay.\n"
-        recon_card += "> * **Settled Rolls / Ledger (Below)**: Past contracts squared off or defensively rolled to avoid delta expansion. Margin has been released; profits/losses are permanently settled cash in account.\n\n"
-        recon_card += "| Portfolio Book Category | Positions | Capital / Margin | Unrealized MTM (₹) | Booked Cash (₹) | Statutory Tax (31.2%) | Net F&O Balance (₹) | Operational Status |\n"
-        recon_card += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |\n"
-        recon_card += f"| **Active Open Strangle** | {len(options_legs)} Legs | {comb_margin_str} | {act_mtm_g_str} | — | {act_tax_str} | **{act_mtm_n_str}** | `LIVE_MARK_TO_MARKET` |\n"
-        recon_card += f"| **Realized Closed Rolls** | {len(all_session_trades)} Closed | ₹0 (Released) | — | {real_cash_g_str} | {real_tax_str} | **{real_cash_n_str}** | `SETTLED_CASH_LOCKED` |\n"
-        recon_card += f"| **Combined Session F&O** | **{len(options_legs) + len(all_session_trades)} Total** | **{comb_margin_str}** | **{act_mtm_g_str}** | **{real_cash_g_str}** | **{comb_tax_str}** | **{comb_n_str}** | `NET_SESSION_STANDING` |\n\n"
-
-        table_md += recon_card
+        real_cash_n_str = f"+₹{tot_realized_net:,.2f}" if tot_realized_net >= 0 else f"-₹{abs(tot_realized_net):,.2f}"
 
         r_headers = [
-            "Contract / Pair", "Lot Qty", "Entry Prem (₹)", "Exit Prem (₹)",
-            "Gross P&L (₹)", "F&O Tax (31.2%) (₹)", "Post-Tax Realized (₹)",
+            "Closed Contract", "Qty", "Entry → Exit (₹)",
+            "Gross P&L (₹)", "Net-of-Loss Tax (31.2%)", "Post-Tax Realized (₹)",
             "Trigger Reason", "Closed At"
         ]
 
-        if is_eod_comprehensive:
+        if is_eod_comprehensive or (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 30)):
             display_trades = all_session_trades
-            sec_title = "REALIZED OPTIONS SETTLEMENT & DEFENSIVE ROLL LEDGER (SESSION COMPREHENSIVE)"
-            sec_subtext = "*Consolidated end-of-day audit of all contracts closed, expired, or defensively rolled during today's trading session. Segregates booked cash P&L and statutory 31.20% F&O tax deductions from active unrealized MTM.*"
-            realized_section_md = f"#### {sec_title}\n{sec_subtext}\n\n"
         else:
-            # Intermediate 15-minute interval: highlight ONLY trades closed in the preceding interval (<25 mins)
             recent_trades = []
             for t in all_session_trades:
                 cl_s = str(t.get("closed_at", ""))
@@ -678,77 +608,55 @@ class CanonicalReportAssembler:
                         recent_trades.append(t)
                 except Exception:
                     pass
-            display_trades = recent_trades
-            if display_trades:
-                sec_title = "🚨 RECENT DEFENSIVE ROLL / EXIT (LAST 15-MIN INTERVAL)"
-                sec_subtext = "*Defensive adjustment executed: The contract below was closed to defend delta limits. Its replacement contract is now actively running in the Active Open Strangle table above.*"
-                realized_section_md = f"#### {sec_title}\n{sec_subtext}\n\n"
-            else:
-                realized_section_md = (
-                    f"> 🛡️ **Intraday Defensive Roll Status**: No options legs were rolled or exited during this 15-minute interval. "
-                    f"All {len(options_legs)} active legs are holding securely within target delta bounds (0.12–0.16 Delta). "
-                    f"Session booked cash from earlier rolls (**{real_cash_n_str} Net**) is locked in the account and tracked in the reconciliation card above.\n"
-                )
+            display_trades = recent_trades if recent_trades else all_session_trades
 
+        realized_section_md = "#### TABLE 2.2 — REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER\n"
         if display_trades:
             r_rows = []
-            disp_gross = 0.0
-            disp_tax = 0.0
-            disp_net = 0.0
-            disp_qty = 0
             for t in display_trades:
                 g = float(t.get("gross_pnl", 0.0))
-                tx = float(t.get("fno_tax", 0.0))
-                nt = float(t.get("net_pnl", 0.0))
+                tx_leg = round(max(0.0, g * 0.312), 2) if tot_realized_gross > 0 else 0.0
+                nt_leg = round(g - tx_leg, 2)
                 q = int(t.get("lot_qty", 75))
-                disp_gross += g
-                disp_tax += tx
-                disp_net += nt
-                disp_qty += q
                 g_str = f"+₹{g:,.2f}" if g >= 0 else f"-₹{abs(g):,.2f}"
-                nt_str = f"+₹{nt:,.2f}" if nt >= 0 else f"-₹{abs(nt):,.2f}"
+                nt_str = f"+₹{nt_leg:,.2f}" if nt_leg >= 0 else f"-₹{abs(nt_leg):,.2f}"
                 r_rows.append(
-                    f"| **{t.get('leg_name', '—')}** | {q} | ₹{float(t.get('entry_prem', 0.0)):.2f} | ₹{float(t.get('exit_prem', 0.0)):.2f} | "
-                    f"{g_str} | -₹{tx:,.2f} | **{nt_str}** | `{t.get('close_reason', 'ROLLED_CLOSED')}` | `{t.get('closed_at', '—')}` |"
+                    f"| **{t.get('leg_name', '—')}** | {q} | ₹{float(t.get('entry_prem', 0.0)):.2f} → ₹{float(t.get('exit_prem', 0.0)):.2f} | "
+                    f"{g_str} | -₹{tx_leg:,.2f} | **{nt_str}** | `{t.get('close_reason', 'ROLLED_CLOSED')}` | `{t.get('closed_at', '—')}` |"
                 )
-
-            d_g_str = f"+₹{disp_gross:,.2f}" if disp_gross >= 0 else f"-₹{abs(disp_gross):,.2f}"
-            d_tx_str = f"-₹{disp_tax:,.2f}" if disp_tax > 0 else "₹0.00"
-            d_nt_str = f"+₹{disp_net:,.2f}" if disp_net >= 0 else f"-₹{abs(disp_net):,.2f}"
-
             r_rows.append(
-                f"| **SUBTOTAL / TRANSITION** | **{disp_qty}** | — | — | "
-                f"**{d_g_str}** | **{d_tx_str}** | **{d_nt_str}** | `TRANSITION_SETTLED` | — |"
+                f"| **SESSION CLOSED TOTAL ({len(all_session_trades)} Legs)** | — | — | "
+                f"**{real_cash_g_str}** | **{real_tax_str}** | **{real_cash_n_str}** | `NET_OF_LOSS_TAX_31.2%` | — |"
             )
-
             realized_section_md += "| " + " | ".join(r_headers) + " |\n"
             realized_section_md += "| " + " | ".join([":---" if i == 0 else ":---:" for i in range(len(r_headers))]) + " |\n"
             realized_section_md += "\n".join(r_rows) + "\n"
-
-        tot_r_g_str = f"+₹{tot_realized_gross:,.2f}" if tot_realized_gross >= 0 else f"-₹{abs(tot_realized_gross):,.2f}"
-        tot_r_tx_str = f"-₹{tot_realized_tax:,.2f}" if tot_realized_tax > 0 else "₹0.00"
-        tot_r_nt_str = f"+₹{tot_realized_net:,.2f}" if tot_realized_net >= 0 else f"-₹{abs(tot_realized_net):,.2f}"
-        if is_eod_comprehensive:
-            realized_section_md += f"\n* **Session Realized Cumulative ({len(all_session_trades)} Closed Contracts):** Gross: **{tot_r_g_str}** | Statutory Tax (31.2%): **{tot_r_tx_str}** | **Net Realized Cash: {tot_r_nt_str}**\n"
+            realized_section_md += "\n*Brokerage/exchange fees vary by broker and are excluded; statutory tax is F&O 31.20% net-of-loss.*\n"
+        else:
+            realized_section_md += (
+                f"> 🛡️ **No Closed Rolls Today**: 0 closed legs in today's session. "
+                f"Active MTM Net: **{total_net_str}** on Margin **{total_margin_str}**.\n"
+            )
 
         table_md += realized_section_md
 
         combined_gross = round(total_gross + tot_realized_gross, 2)
         combined_tax = round(total_tax + tot_realized_tax, 2)
         combined_net = round(total_net + tot_realized_net, 2)
-        
+
         summary = {
             "total_margin": total_margin,
             "total_gross": total_gross,
             "total_tax": total_tax,
             "total_net": total_net,
             "net_roi_pct": round((total_net / total_margin) * 100.0, 2) if total_margin > 0 else 0.0,
-            "total_realized_gross": round(tot_realized_gross, 2),
-            "total_realized_tax": round(tot_realized_tax, 2),
-            "total_realized_net": round(tot_realized_net, 2),
+            "total_realized_gross": tot_realized_gross,
+            "total_realized_charges": 0.0,
+            "total_realized_tax": tot_realized_tax,
+            "total_realized_net": tot_realized_net,
             "combined_fno_gross": combined_gross,
             "combined_fno_tax": combined_tax,
-            "combined_fno_net": combined_net
+            "combined_fno_net": combined_net,
         }
         return table_md, summary
 
@@ -831,7 +739,11 @@ class CanonicalReportAssembler:
             cushion_pct = ((spot - floor) / floor * 100.0) if floor > 0 else 10.0
 
             if tpct >= 100.0:
-                lifecycle_str = "`🎯 TARGET_ACHIEVED (Book 100%)`"
+                if dec and dec.get("action_directive") == "HOLD":
+                    trail_stop_est = round(spot * 0.97, 2)
+                    lifecycle_str = f"`🚀 RUNNER_HOLD ({tpct:.1f}% Met | Trail ₹{trail_stop_est:,.0f})`"
+                else:
+                    lifecycle_str = "`🎯 TARGET_ACHIEVED (Exit & Remove)`"
             elif tpct >= 70.0:
                 trail_stop_est = round(spot * 0.97, 2)
                 lifecycle_str = f"`🎯 HARVEST_50% ({tpct:.1f}% Met | Stop ₹{trail_stop_est:,.0f})`"
@@ -839,6 +751,8 @@ class CanonicalReportAssembler:
                 lifecycle_str = "`🛑 STOP_BREACH (Exit Now)`"
             elif cushion_pct <= 2.5:
                 lifecycle_str = f"`⚠️ STOP_WATCH (+{cushion_pct:.1f}% to Floor)`"
+            elif cushion_pct <= 5.0 and dec and "Watchlist" in str(dec.get("rationale", "")):
+                lifecycle_str = f"`HOLD ⚠️ (WATCHLIST +{cushion_pct:.1f}%)`"
             elif days_active >= 30 and gross_pnl <= 0:
                 lifecycle_str = f"`⏳ HORIZON_REVIEW ({days_active}d Active)`"
             elif dec and dec.get("action_directive") == "PARTIALLY_ACCUMULATE":
@@ -902,7 +816,13 @@ class CanonicalReportAssembler:
             tpct_v = ((spot_v - entry_v) / span_v * 100.0) if span_v > 0 else 0.0
             days_v = asset.get("days_active", 0)
 
-            if tpct_v >= 70.0:
+            dec = dec_map.get(t_sym)
+            if tpct_v >= 100.0 and dec and dec.get("action_directive") == "HOLD":
+                runner_list.append(
+                    f"**{t_sym}**: Spot ₹{spot_v:,.2f} vs Target ₹{target_v:,.2f} (**{tpct_v:.1f}% Met | ROI: {pnl_pct_v:+.2f}%**). "
+                    f"*Action:* 🚀 Strong Hold Runner — hold with trailing stop at ₹{spot_v*0.97:,.2f} for further gains."
+                )
+            elif tpct_v >= 70.0:
                 harvest_list.append(f"**{t_sym}**: Spot ₹{spot_v:,.2f} vs Target ₹{target_v:,.2f} (**{tpct_v:.1f}% Met | Net ROI: {pnl_pct_v:+.2f}%**). *Action:* Harvest 50% profits; trail stop to ₹{spot_v*0.97:,.2f} to lock gains.")
             elif tpct_v >= 40.0:
                 runner_list.append(f"**{t_sym}**: Spot ₹{spot_v:,.2f} vs Target ₹{target_v:,.2f} (**{tpct_v:.1f}% Met | Net ROI: {pnl_pct_v:+.2f}%**). *Action:* Active trailing stop at ₹{entry_v*1.05:,.2f}.")

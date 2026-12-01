@@ -215,17 +215,21 @@ def resolve_dynamic_option_contract(
     if chain and chain.get("strike_map"):
         strikes = sorted(chain["strike_map"].keys())
         closest = min(strikes, key=lambda s: abs(s - float(target_strike)))
-        leg_info = chain["strike_map"][closest].get(opt_t, {})
-        inst_id = leg_info.get("id", "")
-        sym = leg_info.get("tradingsymbol", "")
-        if inst_id:
-            return {
-                "instrument_id": inst_id,
-                "tradingsymbol": sym,
-                "strike": closest,
-                "expiry": chain.get("expiry", expiry),
-                "source": "KITE_MCP_OPTION_CHAIN"
-            }
+        max_drift = 400.0 if u_clean == "BANKNIFTY" else 150.0
+        # Sanity guard: reject stale/truncated chain matches that pull an OTM target ITM/far away
+        otm_drift_ok = abs(float(closest) - float(target_strike)) <= max_drift
+        if otm_drift_ok:
+            leg_info = chain["strike_map"][closest].get(opt_t, {})
+            inst_id = leg_info.get("id", "")
+            sym = leg_info.get("tradingsymbol", "")
+            if inst_id:
+                return {
+                    "instrument_id": inst_id,
+                    "tradingsymbol": sym,
+                    "strike": closest,
+                    "expiry": chain.get("expiry", expiry),
+                    "source": "KITE_MCP_OPTION_CHAIN"
+                }
 
     # 2. Dynamic Fallback: Calendar Calculation
     try:
@@ -770,7 +774,11 @@ def fetch_stock_futures_derivatives(
             except Exception:
                 continue
     if not exp_date_str:
-        exp_date_str = get_dynamic_expiry_date()
+        try:
+            from portfolio_manager import get_dynamic_expiry_date
+            exp_date_str = get_dynamic_expiry_date()
+        except Exception:
+            exp_date_str = (today_d + timedelta(days=20)).strftime("%Y-%m-%d")
 
     try:
         exp_dt = datetime.strptime(exp_date_str[:10], "%Y-%m-%d").date()
@@ -798,7 +806,9 @@ def fetch_stock_futures_derivatives(
         coc_pct = round((basis / spot) * (365.0 / dte) * 100.0, 2) if spot > 0 else 0.0
         fut_oi = float(q.get("oi") or 0.0)
         oi_low = float(q.get("oi_day_low") or fut_oi)
-        out[t] = {
+        prev_c = float((q.get("ohlc") or {}).get("close") or 0.0)
+        day_chg_pct = round(((fut_ltp - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+        entry: Dict[str, Any] = {
             "instrument": inst,
             "expiry": exp_date_str,
             "dte": dte,
@@ -808,7 +818,26 @@ def fetch_stock_futures_derivatives(
             "fut_oi": fut_oi,
             "oi_day_low": oi_low,
             "fut_oi_delta": round(fut_oi - oi_low, 2),
+            "day_change_pct": day_chg_pct,
         }
+        # Optional non-blocking per-stock Options OI (PCR + Put/Call Wall) when available
+        try:
+            opt_ch = fetch_option_chain_mcp(t, expiry=exp_date_str, limit=5, timeout=3)
+            s_map = opt_ch.get("strike_map") if isinstance(opt_ch, dict) else None
+            if s_map:
+                tot_ce_oi = sum(float((v.get("CE") or {}).get("oi") or 0.0) for v in s_map.values())
+                tot_pe_oi = sum(float((v.get("PE") or {}).get("oi") or 0.0) for v in s_map.values())
+                if tot_ce_oi > 0:
+                    entry["stock_pcr"] = round(tot_pe_oi / tot_ce_oi, 2)
+                pe_strikes = [(float(k), float((v.get("PE") or {}).get("oi") or 0.0)) for k, v in s_map.items()]
+                ce_strikes = [(float(k), float((v.get("CE") or {}).get("oi") or 0.0)) for k, v in s_map.items()]
+                if pe_strikes:
+                    entry["put_wall"] = max(pe_strikes, key=lambda x: x[1])[0]
+                if ce_strikes:
+                    entry["call_wall"] = max(ce_strikes, key=lambda x: x[1])[0]
+        except Exception:
+            pass
+        out[t] = entry
     return out
 
 class ReadOnlyKiteConnectProxy:
