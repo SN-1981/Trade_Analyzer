@@ -461,9 +461,10 @@ class ForecastEngine:
         # 4. Composite Success Score (CSS %)
         css = round((0.50 * (directional_hit * 100.0)) + (0.50 * amp_acc), 2)
 
-        # 5. Continuous Exponential Bias Update
+        # 5. Continuous Exponential Bias Update (bounded to [-25.0, +25.0] pts against outage spikes)
         prior_bias = float(forecast.get("bias_offset_applied", 0.0))
-        new_bias = round(((1.0 - cls.ALPHA_BIAS) * prior_bias) + (cls.ALPHA_BIAS * error_pts), 2)
+        raw_new_bias = ((1.0 - cls.ALPHA_BIAS) * prior_bias) + (cls.ALPHA_BIAS * error_pts)
+        new_bias = round(max(-25.0, min(25.0, raw_new_bias)), 2)
 
         notes = f"Realized Gap: {realized_gap:+.2f} pts vs Pred: {predicted_gap:+.2f} pts | Error: {error_pts:+.2f} pts"
 
@@ -907,8 +908,12 @@ class ForecastEngine:
     def render_markdown_forward_strikes(
         fwd_analysis: Optional[Dict[str, Any]],
         learning_stats: Optional[Dict[str, Any]] = None,
+        options_legs: Optional[List[Dict[str, Any]]] = None,
+        realized_trades: Optional[List[Dict[str, Any]]] = None,
+        feedback: Optional[Dict[str, Any]] = None,
+        as_of: Optional[str] = None,
     ) -> str:
-        """Renders factual multi-horizon strike forecast & 2-3M institutional OI walls."""
+        """Renders factual multi-horizon strike forecast, breakevens, entry dates, & 2-3M institutional OI walls."""
         lines = ["\n#### 📅 FORWARD MULTI-HORIZON STRIKE FORECAST & 2–3M INSTITUTIONAL WALLS"]
         stats = learning_stats or {}
         n_eval = int(stats.get("total_evaluated", 0) or 0)
@@ -931,31 +936,107 @@ class ForecastEngine:
             lines.append("*Live forward Kite option chain quotes unavailable for this run — no assumed strike callouts generated.*\n")
             return "\n".join(lines)
 
+        legs_by_exp: Dict[str, List[Dict[str, Any]]] = {}
+        for l in (options_legs or []):
+            ek = str(l.get("expiry_date") or "")[:10]
+            if ek:
+                legs_by_exp.setdefault(ek, []).append(l)
+        real_by_exp: Dict[str, List[Dict[str, Any]]] = {}
+        for t in (realized_trades or []):
+            ek = str(t.get("expiry_date") or "")[:10]
+            if ek:
+                real_by_exp.setdefault(ek, []).append(t)
+
+        fb = feedback or {}
+        fb_dirs = {str(d.get("leg", "")).upper(): d for d in (fb.get("options_directives") or []) if d.get("leg")}
+        fb_esc = set((fb.get("self_healing") or {}).get("escalated_legs") or [])
+        as_of_lbl = str(fwd_analysis.get("as_of") or as_of or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M"))
+
+        def _desk_overlay(exp_key: str, created_hint: str = "") -> Tuple[str, str]:
+            a_legs = legs_by_exp.get(exp_key, [])
+            c_legs = real_by_exp.get(exp_key, [])
+            if a_legs:
+                ents = [str(l.get("entered_at") or "")[:16] for l in a_legs if l.get("entered_at")]
+                entry_col = f"`🟢 Entered {ents[-1]}`" if ents else f"`🟢 Active ({as_of_lbl[:16]})`"
+            elif c_legs:
+                cls = [str(t.get("closed_at") or "")[:16] for t in c_legs if t.get("closed_at")]
+                entry_col = f"`🔄 Closed {cls[-1]}`" if cls else f"`{created_hint or as_of_lbl}`"
+            else:
+                entry_col = f"`📋 {created_hint or as_of_lbl} (Enter ≥09:20)`"
+
+            if not a_legs and not c_legs:
+                return entry_col, "`📋 WATCHLIST (Enter ≥09:20)`"
+
+            parts = []
+            if a_legs:
+                d15 = []
+                dtr = []
+                has_crit = has_harv = has_watch = False
+                for l in a_legs:
+                    ep = float(l.get("entry_prem", 0.0) or 0.0)
+                    cp = float(l.get("curr_prem", ep) or ep)
+                    pp = float(l.get("prev_prem", cp) or cp)
+                    if pp > 0:
+                        d15.append(((pp - cp) / pp) * 100.0)
+                    if ep > 0:
+                        td = ((ep - cp) / ep) * 100.0
+                        dtr.append(td)
+                        if td >= 60.0:
+                            has_harv = True
+                        elif td < 0.0:
+                            has_watch = True
+                    u_n = "BANKNIFTY" if "BANK" in str(l.get("underlying", l.get("name", ""))).upper() else "NIFTY"
+                    ot = str(l.get("option_type", "PE" if "PE" in str(l.get("name", "")) else "CE")).upper()
+                    if f"{u_n}_{ot}" in fb_esc:
+                        has_crit = True
+                    dm = fb_dirs.get(str(l.get("name", "")).upper())
+                    if dm:
+                        if str(dm.get("severity", "")).upper() == "CRITICAL":
+                            has_crit = True
+                        elif "HARVEST" in str(dm.get("type", "")).upper() or str(dm.get("severity", "")).upper() == "OPPORTUNITY":
+                            has_harv = True
+                        elif str(dm.get("severity", "")).upper() == "WARNING":
+                            has_watch = True
+                d15_s = f"{sum(d15)/len(d15):+.1f}%" if d15 else "0.0%"
+                dtr_s = f"{sum(dtr)/len(dtr):+.1f}%" if dtr else "0.0%"
+                tag = "⚠️ CRITICAL" if has_crit else ("🟠 HARVEST" if has_harv else ("🟡 WATCH" if has_watch else "🟢 ON_TRACK"))
+                parts.append(f"`{tag}` {len(a_legs)}A (15m {d15_s} / Trd {dtr_s})")
+            if c_legs:
+                day_net = sum(float(t.get("net_pnl", 0.0) or 0.0) for t in c_legs)
+                parts.append(f"🔄 {len(c_legs)}X ({'+' if day_net >= 0 else '-'}₹{abs(day_net):,.0f})")
+            return entry_col, " / ".join(parts)
+
         sf = fwd_analysis.get("strike_forecasts") or []
         if sf:
-            lines.append("| Horizon | Expiry (DTE) | Forecast PE / CE Strikes | Live Credit (PE + CE) | Avg Decay / Day | Est. Δ (PE / CE) | Live OI Walls (Put / Call) | PCR |")
-            lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+            lines.append("| Horizon | Expiry (DTE) | Forecast / Entry Date | Forecast PE / CE Strikes | Live Credit (PE + CE) | Breakeven Band | Avg Decay / Day | Est. Δ (PE / CE) | Live OI Walls (Put / Call) | PCR | Desk Match & Feedback Callout |")
+            lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
             for r in sf:
+                exp_k = str(r.get("target_expiry") or "")[:10]
+                entry_col, desk_col = _desk_overlay(exp_k, str(r.get("created_at") or ""))
+                pe_be = int(round(float(r["pe_strike"]) - float(r["total_credit_pts"])))
+                ce_be = int(round(float(r["ce_strike"]) + float(r["total_credit_pts"])))
                 lines.append(
-                    f"| **{r['horizon_label']}** | {r['target_expiry']} ({r['dte']}d) | "
+                    f"| **{r['horizon_label']}** | {r['target_expiry']} ({r['dte']}d) | {entry_col} | "
                     f"**{int(r['pe_strike']):,} PE** / **{int(r['ce_strike']):,} CE** | "
                     f"₹{r['total_credit_pts']:.1f} (₹{r['pe_entry_prem']:.1f} + ₹{r['ce_entry_prem']:.1f}) | "
+                    f"{pe_be:,} – {ce_be:,} | "
                     f"**₹{r['daily_decay_pts']:.2f}/d** | {r['pe_delta']:.2f} / {r['ce_delta']:.2f} | "
-                    f"{int(r['put_wall_strike']):,} / {int(r['call_wall_strike']):,} | {r['pcr_oi']:.2f} |"
+                    f"{int(r['put_wall_strike']):,} / {int(r['call_wall_strike']):,} | {r['pcr_oi']:.2f} | {desk_col} |"
                 )
             lines.append("")
 
         fw = fwd_analysis.get("far_walls") or []
         if fw:
             lines.append("**2–3 Month Institutional Contracts (Live Kite OI Walls — Facts Only):**\n")
-            lines.append("| Horizon | Contract Expiry (DTE) | Put Wall Strike (OI / LTP) | Call Wall Strike (OI / LTP) | Term PCR |")
-            lines.append("| :--- | :---: | :---: | :---: | :---: |")
+            lines.append("| Horizon | Contract Expiry (DTE) | Put Wall Strike (OI / LTP) | Call Wall Strike (OI / LTP) | Term PCR | Desk Match |")
+            lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
             for w in fw:
+                _, w_desk = _desk_overlay(str(w.get("expiry") or "")[:10])
                 lines.append(
                     f"| **{w['horizon_label']}** | {w['expiry']} ({w['dte']}d) | "
                     f"**{int(w['put_wall_strike']):,} PE** ({int(w['put_wall_oi']):,} OI / ₹{w['put_wall_ltp']:.1f}) | "
                     f"**{int(w['call_wall_strike']):,} CE** ({int(w['call_wall_oi']):,} OI / ₹{w['call_wall_ltp']:.1f}) | "
-                    f"**{w['pcr_oi']:.2f}** |"
+                    f"**{w['pcr_oi']:.2f}** | {w_desk} |"
                 )
             lines.append("")
 

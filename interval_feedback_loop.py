@@ -609,14 +609,153 @@ class InterIntervalFeedbackLoop:
             pk_bars = pring_k.get("bars_used", 0)
             pring_md = f"\n* **Pring Special K (Multi-Day Positional Regime):** **{pk_val:+.2f}%** | Regime: `{pk_reg}` *(Window: {pk_bars} bars)*"
 
+        sh = feedback.get("self_healing") or {}
+        sh_md = ""
+        if sh:
+            sh_w = float(sh.get("width_scale", 1.15) or 1.15)
+            sh_esc = sh.get("escalated_legs") or []
+            sh_reasons = sh.get("reasons") or []
+            esc_str = ", ".join(sh_esc) if sh_esc else "NONE"
+            reason_suffix = f" — {'; '.join(sh_reasons)}" if sh_reasons else ""
+            sh_md = f"\n* **Self-Healing Guard (`TODO-P25`):** OTM Width Scale: `{sh_w:.2f}x` | Escalation Override: `{esc_str}`{reason_suffix}"
+
         return f"""### ADAPTIVE DESK FEEDBACK & INTER-INTERVAL LEARNING
 * **Prior Baseline Interval:** `{prev_t}`
 * **Benchmark Momentum Drift:** Nifty: **{d_nifty:+.2f} pts** ({d_nifty_pct:+.2f}%) | Bank Nifty: **{d_bn:+.2f} pts** ({d_bn_pct:+.2f}%)
 * **Theta Velocity Audit:** Interval Decay: **{decay_val:+.2f}%** (Target Band: 4.0% – 5.0%) | Verdict: `{decay_verdict}`
 * **P&L Momentum Delta:** Options Net: **{opt_sign}** | Swings Net: **{sw_sign}**
-{directives_md}{tech_md}{greeks_md}{deriv_md}{pring_md}
+{directives_md}{tech_md}{greeks_md}{deriv_md}{pring_md}{sh_md}
 * **Desk Learning & Calibration:** {summary}
 """
+
+    @staticmethod
+    def evaluate_self_healing_feedback(
+        prior_state: Optional[Dict[str, Any]],
+        feedback: Dict[str, Any],
+        options_legs: List[Dict[str, Any]],
+        realized_fno_net: float = 0.0,
+    ) -> Dict[str, Any]:
+        """
+        TODO-P25: Evaluates multi-interval persistence for autonomous self-healing:
+        1) If the same option leg is flagged critical/gamma-breach in 2 consecutive intervals
+           with negative decay (< -25% vs entry), escalate it (`FEEDBACK_ESCALATION_OVERRIDE`).
+        2) Widen strangle OTM expected-move multiplier (`1.15 -> 1.30`) when realized F&O P&L < 0
+           or PREMIUM_EXPANSION persists >= 2 intervals.
+        """
+        prior_fb = (prior_state or {}).get("inter_interval_feedback") or {}
+        prev_sh = prior_fb.get("self_healing") or {}
+        prev_dirs = prior_fb.get("options_directives") or []
+        curr_dirs = feedback.get("options_directives") or []
+
+        def _dir_key(d: Dict[str, Any]) -> Optional[str]:
+            leg_s = str(d.get("leg", "")).upper()
+            u = "BANKNIFTY" if "BANK" in leg_s else ("NIFTY" if "NIFTY" in leg_s else "")
+            ot = "PE" if " PE" in leg_s or leg_s.endswith("PE") else ("CE" if " CE" in leg_s or leg_s.endswith("CE") else "")
+            return f"{u}_{ot}" if u and ot else None
+
+        _escalation_types = {
+            "GAMMA_ACCELERATION_BREACH",
+            "PROACTIVE_PUT_DEFENSE",
+            "PROACTIVE_CALL_DEFENSE",
+            "CUT_LOSS_AND_ROLL_UP",
+            "CUT_LOSS_AND_ROLL_DOWN",
+        }
+        prev_flagged = {
+            _dir_key(d)
+            for d in prev_dirs
+            if _dir_key(d) and (d.get("severity") == "CRITICAL" or d.get("type") in _escalation_types)
+        }
+        curr_flagged = {
+            _dir_key(d)
+            for d in curr_dirs
+            if _dir_key(d) and (d.get("severity") == "CRITICAL" or d.get("type") in _escalation_types)
+        }
+
+        escalated_keys = []
+        reasons = []
+        for leg in (options_legs or []):
+            u_raw = str(leg.get("underlying", "")).upper()
+            u_norm = "BANKNIFTY" if "BANK" in u_raw else "NIFTY"
+            ot = str(leg.get("option_type", "")).upper()
+            key = f"{u_norm}_{ot}"
+            ent_p = float(leg.get("entry_prem", 0.0) or 0.0)
+            cur_p = float(leg.get("curr_prem", ent_p) or ent_p)
+            decay_pct = ((ent_p - cur_p) / ent_p) * 100.0 if ent_p > 0 else 0.0
+            if key in prev_flagged and key in curr_flagged and decay_pct < -25.0:
+                if key not in escalated_keys:
+                    escalated_keys.append(key)
+                    reasons.append(
+                        f"FEEDBACK_ESCALATION_OVERRIDE on {key}: persisted >=2 intervals with {decay_pct:+.1f}% decay."
+                    )
+
+        curr_verdict = str(feedback.get("decay_verdict", ""))
+        prev_verdict = str(prior_fb.get("decay_verdict", ""))
+        if curr_verdict == "PREMIUM_EXPANSION":
+            prev_streak = int(prev_sh.get("premium_expansion_streak", 1 if prev_verdict == "PREMIUM_EXPANSION" else 0) or 0)
+            streak = prev_streak + 1
+        else:
+            streak = 0
+
+        width_scale = 1.15
+        if float(realized_fno_net or 0.0) < 0.0 or streak >= 2:
+            width_scale = 1.30
+            why_parts = []
+            if float(realized_fno_net or 0.0) < 0.0:
+                why_parts.append(f"realized_fno_net=₹{float(realized_fno_net):,.2f}<0")
+            if streak >= 2:
+                why_parts.append(f"PREMIUM_EXPANSION streak={streak}")
+            reasons.append(f"Dynamic OTM width_scale widened 1.15x -> 1.30x ({', '.join(why_parts)}).")
+
+        return {
+            "escalated_legs": sorted(escalated_keys),
+            "width_scale": width_scale,
+            "premium_expansion_streak": streak,
+            "reasons": reasons,
+        }
+
+    @staticmethod
+    def evaluate_reversal_confluence(
+        option_type: str,
+        spot: float,
+        strike: float,
+        tech_dict: Optional[Dict[str, Any]] = None,
+        comp_regime: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """
+        TODO-P27: Checks whether a still-OTM short option wing has 3-way reversal/support confluence
+        (oversold/overbought RSI or %B + OI Wall + opposing institutional Composite Flow) so Tier-1
+        (1.50x / |Delta|>=0.40) avoids rolling at an intraday bottom/top. Never suppresses ITM/2.00x Tier-2.
+        """
+        ot = str(option_type or "").upper()
+        if ot not in ("CE", "PE") or spot <= 0 or strike <= 0:
+            return False, ""
+        dist = (strike - spot) if ot == "CE" else (spot - strike)
+        if dist <= 0.0:
+            return False, ""
+
+        tech = tech_dict or {}
+        rsi = float(tech.get("rsi", 50.0) or 50.0)
+        pct_b = float((tech.get("bollinger") or {}).get("percent_b", 0.5) or 0.5)
+        comp = comp_regime or {}
+        comp_score = float(comp.get("composite_score", 0.0) or 0.0)
+        comps = comp.get("components") or {}
+        put_wall = float(comps.get("put_wall", 0.0) or 0.0)
+        call_wall = float(comps.get("call_wall", 0.0) or 0.0)
+
+        if ot == "PE":
+            oversold = (rsi <= 32.0) or (pct_b <= 0.10)
+            at_put_wall = (put_wall > 0 and spot >= put_wall - 25.0)
+            bullish_flow = (comp_score >= 25.0)
+            if oversold and at_put_wall and bullish_flow:
+                return True, f"REVERSAL_SUPPORT_HOLD (RSI {rsi:.1f}, %B {pct_b:.2f}, PutWall {put_wall:,.0f}, Flow {comp_score:+.1f})"
+        else:
+            overbought = (rsi >= 68.0) or (pct_b >= 0.90)
+            at_call_wall = (call_wall > 0 and spot <= call_wall + 25.0)
+            bearish_flow = (comp_score <= -25.0)
+            if overbought and at_call_wall and bearish_flow:
+                return True, f"REVERSAL_RESISTANCE_HOLD (RSI {rsi:.1f}, %B {pct_b:.2f}, CallWall {call_wall:,.0f}, Flow {comp_score:+.1f})"
+
+        return False, ""
 
     @staticmethod
     def append_journal(feedback: Dict[str, Any], base_dir: Optional[str] = None):

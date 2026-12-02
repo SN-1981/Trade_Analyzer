@@ -167,6 +167,12 @@ class LLMMarketAnalyst:
         import urllib.request, urllib.error
         req_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_api_key}"
         headers = {"Content-Type": "application/json"}
+        gen_cfg: Dict[str, Any] = {
+            "temperature": 0.2,
+            "maxOutputTokens": 4096,
+        }
+        if "2.5" in model_name or "3" in model_name:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 256}
         payload = {
             "system_instruction": {
                 "parts": [{"text": "You are the Senior Quantitative Desk Strategist. Provide 3 structured bullets: Options Stance, Heavyweight Cushion, and Capital Allocation. Never recalculate or alter numbers. Under 150 words."}]
@@ -174,27 +180,44 @@ class LLMMarketAnalyst:
             "contents": [
                 {"parts": [{"text": prompt}]}
             ],
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 1000
-            }
+            "generationConfig": gen_cfg,
         }
         req = urllib.request.Request(req_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=12) as response:
+            with urllib.request.urlopen(req, timeout=15) as response:
                 if response.status == 200:
                     data = json.loads(response.read().decode("utf-8"))
                     candidates = data.get("candidates", [])
                     if candidates:
+                        finish_reason = str(candidates[0].get("finishReason", ""))
                         parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts and "text" in parts[0]:
+                        text_chunks = [p["text"] for p in parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
+                        raw_text = "\n".join(text_chunks).strip() if text_chunks else (parts[0]["text"].strip() if parts and "text" in parts[0] else "")
+                        cleaned = self._clean_and_validate_commentary(raw_text, finish_reason=finish_reason)
+                        if cleaned:
                             self._gemini_last_call = time.time()
                             _record_disk_call("gemini", model_name)
-                            return parts[0]["text"].strip()
+                            return cleaned
+                        self._log("LLM_TRUNCATED", f"Model {model_name} output rejected (truncated/too short: {len(raw_text.split())} words, finishReason={finish_reason}).", level="WARN")
                     return None
         except Exception as e:
             self._log("LLM_GEMINI_FAIL", f"Model {model_name} failed: {e}", level="WARN")
             return None
+
+    @staticmethod
+    def _clean_and_validate_commentary(raw_text: str, finish_reason: str = "") -> Optional[str]:
+        """Strips <think>/preamble blocks and rejects mid-sentence truncated (<25 word) outputs."""
+        import re as _re
+        if not raw_text:
+            return None
+        cleaned = _re.sub(r"<think>.*?</think>", "", raw_text, flags=_re.DOTALL | _re.IGNORECASE).strip()
+        cleaned = _re.sub(r"^(?:Here(?:'s| is) (?:a |the )?thinking process:.*?\n\n)", "", cleaned, flags=_re.DOTALL | _re.IGNORECASE).strip()
+        words = cleaned.split()
+        if len(words) < 25:
+            return None
+        if finish_reason == "MAX_TOKENS" and not cleaned.endswith((".", "!", ")", "`", "*")):
+            return None
+        return cleaned
 
     def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None):
         start_time = time.time()

@@ -27,9 +27,9 @@ To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed 
    - Short leg `|Delta| >= 0.35` (or `>= 0.30` with `[OI_SQUEEZE_ALERT]` Call/Put unwinding against the leg), **OR**
    - Spot consumes `>= 50%` of the entry OTM buffer toward that strike.
 3. **Cooldown & Roll Budget:**
-   - Minimum **`45–60 minutes`** cooldown between consecutive rolls on the same underlying/leg.
-   - Maximum **`1 defensive roll per leg per trading day`**.
-   - **Hard Stop-Loss Override:** Cooldown is bypassed *only* if leg loss reaches `>= 2.0x` initial credit received (catastrophic gap/squeeze protection).
+   - Minimum **`45 minutes`** cooldown between consecutive defensive rolls on the same underlying/leg.
+   - Maximum **`1 defensive roll per leg per trading day`** (excluding `09:15 AM` initial open calibration `< 09:20`).
+   - **Loss-Minimization Override:** Cooldown and daily cap are bypassed whenever leg loss reaches **`>= 1.50x` initial credit (`+50%` expansion)**, **`|Delta| >= 0.40`**, or **ITM breach (`dist <= 0`)**.
 4. **Target Profit & Decay Exit:**
    - Take profit on a strangle cycle when **net post-tax decay reaches `4–5%`** on margin (or `>= 55–65%` of total collected credit decays with `< 3` DTE).
 5. **Expiry-Day Lifecycle:**
@@ -100,17 +100,17 @@ To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed 
 |---|---|---|
 | `mobile_desktop_runner.py` | `refresh_mcp_bridge()`, `run_interval()`, `SafeHTTPHandler`, scheduler loop | Refreshes Kite Remote MCP (`15s` timeout) & NSE MCPs into `mcp_live_feed.json`; flags `STALE_BRIDGE_CACHE` / `WARN` on fallback; runs `08:45`/`20:45` and `09:15–15:30` intervals; serves loopback HTTP `127.0.0.1:8080`. |
 | `kite_mcp_server.py` | `ReadOnlyKiteConnectProxy`, `query_kite_remote_mcp()`, `fetch_nifty_option_chain_with_oi()`, `fetch_forward_horizon_chains()`, `fetch_stock_futures_derivatives()` | Enforces read-only Kite access; fetches `ATM ± 8` option chain OI, multi-expiry `WK1`–`M3` chains, and stock-specific futures OI/basis with `15s` MCP timeout. |
-| `forecast_engine.py` | `ForecastEngine`, `GannSquare9`, `walkforward_ols()`, `quantile_bands()`, `evaluate_realized_forecast()` | Computes overnight gap prediction, stores `previous_close` explicitly, updates EWMA sigma & Bayesian bias, and applies context-aware Gann Square of 9 modifiers. |
+| `forecast_engine.py` | `ForecastEngine`, `GannSquare9`, `walkforward_ols()`, `quantile_bands()`, `evaluate_realized_forecast()` | Computes overnight gap prediction, stores `previous_close` explicitly, updates EWMA sigma & bounded (`±25 pts`) EMA Bayesian bias (`TODO-P30`), applies context-aware Gann Square of 9 modifiers, and renders Forward Multi-Horizon Strike Forecasts with `Forecast / Entry Date`, `Breakeven Band`, and Desk/Feedback overlay (`TODO-P29`). |
 | `cycle_regime_analyzer.py` | `CycleRegimeAnalyzer`, `compute_hurst_exponent()`, `compute_fld_indicator()` | Computes Hurst $H$ from 6M Nifty daily closes (seeded via Bhavcopy MCP) for `band_width_factor`, plus FLD opening bias (`FLD_BULLISH_GO` / `FLD_BEARISH_GO` / fade). |
 | `derivatives_engine.py` | `DerivativesEngine` | Builds live OI matrix, `PCR_OI`, `PCR_Vol`, true OI Max Pain, Call/Put walls, heavyweight confluence, `[OI_SQUEEZE_ALERT]` signals, and Most Active Calls/Puts/Futures ranking (`TODO-P18`). |
 | `options_greeks.py` | `OptionsGreeks` | Black-Scholes IV solver, Delta, Gamma, Theta, Vega, and gamma-risk scoring for open strangle legs and candidate strikes. |
-| `rollover_transition_analyzer.py` | `RolloverTransitionAnalyzer` | Analyzes `WK1`/`WK2`/`M1`/`M2`/`M3` term structure, rollover cost/carry, and far-month institutional walls. |
+| `rollover_transition_analyzer.py` | `RolloverTransitionAnalyzer` | Analyzes `WK1`/`WK2`/`M1`/`M2`/`M3` term structure, rollover cost/carry, far-month institutional walls, and overlays expiry-matched desk Entry/Exit activity, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`). |
 | `stock_action_engine.py` | `StockActionEngine` | Evaluates swing equities (`4–6w` / `8–12w`), fuses `STOCK_FNO` derivatives data, emits `🟢 NEW_ENTRY` and exit calls. |
-| `portfolio_manager.py` | `PortfolioManager`, `rebalance_or_roll_strangle()`, `calculate_fno_charges()`, `settle_expired_options()` | SQLite WAL manager (`portfolio.db`); tracks open/closed strangles, enforces anti-churn cooldowns & single-wing rolls, computes NSE F&O charges + net `31.20%` tax / `20.80%` STCG, auto-settles expiry (`EXPIRED_SETTLED`), and writes `swing_realized_trades`. |
-| `interval_feedback_loop.py` | `IntervalFeedbackLoop`, `compute_pring_special_k()` | Grades intraday drift, tracks forward strike containment (`forward_strike_forecasts`), computes Pring Special K regime, and feeds adaptive adjustments. |
+| `portfolio_manager.py` | `PortfolioManager`, `rebalance_or_roll_strangle()`, `calculate_fno_charges()`, `settle_expired_options()` | SQLite WAL manager (`portfolio.db`); tracks open/closed strangles (`entered_at`, `expiry_date`), enforces anti-churn cooldowns & single-wing rolls, computes NSE F&O charges + net `31.20%` tax / `20.80%` STCG, auto-settles expiry (`EXPIRED_SETTLED`), and writes `swing_realized_trades`. |
+| `interval_feedback_loop.py` | `IntervalFeedbackLoop`, `compute_pring_special_k()` | Grades intraday drift, tracks forward strike containment (`forward_strike_forecasts`), computes Pring Special K regime, drives autonomous self-healing roll escalation & OTM `width_scale` (`TODO-P25`), and evaluates Oversold/OI-Wall reversal confluence (`TODO-P27`). |
 | `adaptive_thresholds_engine.py` | `AdaptiveThresholdsEngine` | Adjusts intraday sensitivity thresholds based on recent interval accuracy and volatility regime. |
-| `llm_market_analyst.py` | `LLMMarketAnalyst` | Generates 4 concise desk bullets via Gemini Direct with OpenRouter (`nvidia/nemotron-3.5-lightning:free`) fallback. |
-| `trading_automation_engine.py` | `CanonicalReportAssembler.assemble_report()` | Assembles the 6-section canonical markdown report (including Section 2 Options Engine consolidation into 2 tables) and persists `current_interval.json`. |
+| `llm_market_analyst.py` | `LLMMarketAnalyst` | Generates concise 3-bullet desk commentary via Gemini Direct (`maxOutputTokens=4096`, `thinkingBudget=256`, truncation/preamble guard) with OpenRouter & Pure Python fallback. |
+| `trading_automation_engine.py` | `CanonicalReportAssembler.assemble_report()` | Assembles the 6-section canonical markdown report (including Section 2 Options Engine consolidation into 2 tables with `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, and `ENTRY`/`EXIT` badges) and persists `current_interval.json`. |
 | `report_html_renderer.py` | `convert_report_markdown_to_html()` | Converts canonical markdown into self-contained dark/light-safe email HTML with Top Intelligence Banner (Gann, Hurst, FLD, Pring K). |
 
 ---
@@ -199,3 +199,14 @@ To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O
 | **15:00 PM** | Expiry-Day Callout | Emit `[EXPIRY_CALLOUT]` warning for any same-day expiring options legs. |
 | **15:15 PM** | Expiry Auto-Settlement | Auto-settle remaining expiry-day legs as `EXPIRED_SETTLED` with full NSE charges + net `31.20%` tax. |
 | **20:45 PM** | Post-Market Overnight Forecast | Seed/refresh Bhavcopy 6M closes → evaluate realized close vs morning forecast → run Walk-Forward OLS / Bayesian Bias / EWMA Sigma / Gann Sq9 / Forward Strike forecasts (`WK1`/`WK2`/`M1`). |
+
+---
+
+### 9. Kite Connect v3 Read-Only API Roadmap & Known Limitations (`TODO-P20`–`P23`)
+
+| Planned Endpoint | Role in SuTrAna | Rate Limit / Constraint | Optimization Plan |
+|---|---|---|---|
+| `GET /instruments/historical/:token/:interval` (`day`, `15minute`, `oi=1`, `continuous=1`) | Live OHLCV + OI for ATR(14) Chandelier, Renko, Ichimoku (9/26/52), RSI(14), 20-DMA, GARCH(1,1), Hurst | `3 req/sec`; intraday bar window limits | Cache `day` candles in `portfolio.db` (`TODO-P20`); fetch only missing tail bars per session. |
+| `GET /instruments/NFO` & `/NSE` | Authoritative `instrument_token`, `tradingsymbol`, `expiry`, `lot_size` | Large gzipped CSV (~MBs) | Download **once daily at ~08:30 AM** (`TODO-P21`) into local cache. |
+| `GET /quote` (`depth`, `average_price`) | 5-level bid/ask spread guard for options; intraday VWAP for swings | `1 req/sec`, max `500` instruments; **API capped at 5 depth levels** (20-level is UI-only) | Batch all tracked equities/options in a single `/quote` call (`TODO-P22`). |
+| `POST /margins/basket` | Exact live SPAN + Exposure margin for `4–5%` decay-on-margin target | Read-only calculation; requires active Kite session | Query only on strangle entry/roll, never every 15-min tick (`TODO-P23`). |

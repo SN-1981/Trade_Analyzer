@@ -24,7 +24,7 @@
 | FR-17 | <200 byte push alert | ✅ |
 | FR-18 | Safe dashboard (127.0.0.1:8080, no secrets served) | ✅ |
 | FR-19 | LLM commentary waterfall (OpenRouter/Gemini) | ✅ |
-| FR-20 | 46 unit tests (46/46 passing) + live `--test` dry-run verification | ✅ |
+| FR-20 | 48 unit tests (48/48 passing) + live `--test` dry-run verification | ✅ |
 | FR-21 | Pre-open options MTM session guard (`< 09:15 AM` preserves prior close) | ✅ |
 | FR-22 | Expiry-day `15:00 PM` callout & `≥ 15:15 PM` `EXPIRED_SETTLED` auto-settlement | ✅ |
 | FR-23 | Flexible Swing Equities capacity (`4–6w` primary / `8–12w` max horizon) | ✅ |
@@ -41,6 +41,13 @@
 | FR-34 | GARCH(1,1) conditional volatility & Ridge/Huber Robust OLS (`TODO-P16`) | ✅ |
 | FR-35 | Strict No-BSM-Entry-On-Quote-Failure guard (`[QUOTE_FAILURE_SKIP]`) + honest banner accuracy/exits (`TODO-P17`) | ✅ |
 | FR-36 | Most Active Calls, Puts & Stock Futures ranking across tracked F&O universe (`TODO-P18`) | ✅ |
+| FR-37 | LLM commentary truncation/thinking-budget guard & top collapsible `<details>` placement (`TODO-P19`) | ✅ |
+| FR-38 | Autonomous self-healing closed-loop feedback (`2`-slice escalation, dynamic OTM `width_scale`, `[SELF_AUDIT_WARN]`) (`TODO-P25`) | ✅ |
+| FR-39 | Options strike entry/exit timestamp (`entered_at`, `closed_at`), `expiry_date`, & dual decay (`15m Decay %` + `Trade Decay %`) in Table 2.1 & 2.2 (`TODO-P26`) | ✅ |
+| FR-40 | 2-Tier Hard Stop with Oversold/OI-Wall Reversal Guard (`REVERSAL_SUPPORT_HOLD` vs unconditional `2.00x`/ITM Tier-2) (`TODO-P27`) | ✅ |
+| FR-41 | Term-Structure Expiry Rollover overlay with `Desk Activity (Entry/Exit)`, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`) | ✅ |
+| FR-42 | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, and expiry-matched `Desk & Feedback Callout` overlay (`TODO-P29`) | ✅ |
+| FR-43 | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized-trade dedup, & `|Δ|<=0.25` strangle strike targeting (`TODO-P30`) | ✅ |
 
 ## Non-Functional Requirements
 - Deterministic / no-black-box ML

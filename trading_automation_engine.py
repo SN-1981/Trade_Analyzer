@@ -452,9 +452,9 @@ class CanonicalReportAssembler:
     ) -> Tuple[str, Dict[str, float]]:
         # ── TABLE 2.1: ACTIVE STRANGLE BOOK & ACTION PLAN ──
         headers = [
-            "Contract / Pair", "Expiry", "Margin (₹)", "Qty",
-            "Entry → Live LTP (₹)", "Decay % (4–5% Target)", "Unrealized Gross (₹)",
-            "Est. Tax (31.2%)", "Net MTM (₹)", "Action & Defense Barrier"
+            "Contract / Pair", "Expiry", "Entered At", "Margin (₹)", "Qty",
+            "Entry → Live LTP (₹)", "15m Decay % (4–5% Target)", "Trade Decay %",
+            "Unrealized Gross (₹)", "Est. Tax (31.2%)", "Net MTM (₹)", "Action & Defense Barrier"
         ]
         rows = []
         total_margin = 0.0
@@ -477,6 +477,8 @@ class CanonicalReportAssembler:
 
             entry_p = float(leg.get("entry_prem", leg.get("entry_premium", 0.0)))
             curr_p = float(leg.get("curr_prem", leg.get("current_premium", entry_p)))
+            prev_p = float(leg.get("prev_prem", leg.get("prev_premium", curr_p)))
+            interval_decay = round(((prev_p - curr_p) / prev_p) * 100.0, 2) if prev_p > 0 else 0.0
             tot_decay = round(((entry_p - curr_p) / entry_p) * 100.0, 2) if entry_p > 0 else 0.0
 
             gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
@@ -491,17 +493,19 @@ class CanonicalReportAssembler:
             except Exception:
                 exp_date_fmt = exp_raw
 
-            created_str = str(leg.get("created_at") or leg.get("entry_at") or leg.get("entered_at") or "")
+            created_str = str(leg.get("entered_at") or leg.get("created_at") or leg.get("entry_at") or "")
             is_new_entry = False
             entry_badge_ts = ""
+            entered_disp = "—"
             if created_str:
                 try:
                     cr_dt = datetime.strptime(created_str[:19], "%Y-%m-%d %H:%M:%S")
+                    entered_disp = cr_dt.strftime("%d-%b %H:%M")
                     if (now_dt - cr_dt).total_seconds() < recent_cutoff_sec:
                         is_new_entry = True
-                        entry_badge_ts = cr_dt.strftime("%d-%b %H:%M")
+                        entry_badge_ts = entered_disp
                 except Exception:
-                    pass
+                    entered_disp = created_str[:16]
 
             opt_type = leg.get("option_type", "CE" if "CE" in name else "PE")
             strike = float(leg.get("strike_price", 0.0))
@@ -538,8 +542,8 @@ class CanonicalReportAssembler:
             gross_pnl_str = f"+₹{gross_pnl:,.2f}" if gross_pnl >= 0 else f"-₹{abs(gross_pnl):,.2f}"
             net_pnl_str = f"+₹{net_pnl:,.2f}" if net_pnl >= 0 else f"-₹{abs(net_pnl):,.2f}"
             rows.append(
-                f"| **{name}** | {exp_date_fmt} | {margin_str} | {lot_qty} | ₹{entry_p:.2f} → **₹{curr_p:.2f}** | "
-                f"{tot_decay:+.2f}% | {gross_pnl_str} | -₹{tax:,.2f} | **{net_pnl_str}** | `{leg_badge}` ({barrier_str}) |"
+                f"| **{name}** | {exp_date_fmt} | `{entered_disp}` | {margin_str} | {lot_qty} | ₹{entry_p:.2f} → **₹{curr_p:.2f}** | "
+                f"{interval_decay:+.2f}% | {tot_decay:+.2f}% | {gross_pnl_str} | -₹{tax:,.2f} | **{net_pnl_str}** | `{leg_badge}` ({barrier_str}) |"
             )
 
         total_margin_str = f"₹{total_margin:,.0f}" if total_margin > 0 else "—"
@@ -547,11 +551,12 @@ class CanonicalReportAssembler:
         total_tax_str = f"-₹{total_tax:,.2f}" if total_tax > 0 else "₹0.00"
         total_net_str = f"+₹{total_net:,.2f}" if total_net >= 0 else f"-₹{abs(total_net):,.2f}"
         total_lot_qty = sum(int(leg.get("lot_qty", int(leg.get("lot_size", 75)) * int(leg.get("lots", 1)))) for leg in options_legs)
+        avg_15m_decay = round(sum(round(((float(l.get("prev_prem", l.get("curr_prem", 0))) - float(l.get("curr_prem", 0))) / float(l.get("prev_prem", 1))) * 100.0, 2) for l in options_legs if float(l.get("prev_prem", 0)) > 0) / len(options_legs), 2) if options_legs else 0.0
         avg_decay = round(sum(round(((float(l.get("entry_prem", 0)) - float(l.get("curr_prem", 0))) / float(l.get("entry_prem", 1))) * 100.0, 2) for l in options_legs if float(l.get("entry_prem", 0)) > 0) / len(options_legs), 2) if options_legs else 0.0
 
         rows.append(
-            f"| **TOTAL / OPTIONS BOOK** | — | **{total_margin_str}** | **{total_lot_qty}** | — | "
-            f"**{avg_decay:+.2f}%** | **{total_gross_str}** | **{total_tax_str}** | **{total_net_str}** | `ACTIVE_STRANGLE` |"
+            f"| **TOTAL / OPTIONS BOOK** | — | — | **{total_margin_str}** | **{total_lot_qty}** | — | "
+            f"**{avg_15m_decay:+.2f}%** | **{avg_decay:+.2f}%** | **{total_gross_str}** | **{total_tax_str}** | **{total_net_str}** | `ACTIVE_STRANGLE` |"
         )
 
         if expiring_today_legs:
@@ -566,7 +571,7 @@ class CanonicalReportAssembler:
 
         table_md = "#### TABLE 2.1 — ACTIVE STRANGLE BOOK & ACTION PLAN\n"
         table_md += "| " + " | ".join(headers) + " |\n"
-        table_md += "| " + " | ".join([":---" if i in [0, 1, 9] else ":---:" for i in range(len(headers))]) + " |\n"
+        table_md += "| " + " | ".join([":---" if i in [0, 1, 2, 11] else ":---:" for i in range(len(headers))]) + " |\n"
         table_md += "\n".join(rows) + "\n\n"
         table_md += f"> 💡 **Desk Guidance**: {desk_advice} *(Unrealized MTM tax is indicative only.)*\n\n"
 
@@ -591,9 +596,9 @@ class CanonicalReportAssembler:
         real_cash_n_str = f"+₹{tot_realized_net:,.2f}" if tot_realized_net >= 0 else f"-₹{abs(tot_realized_net):,.2f}"
 
         r_headers = [
-            "Closed Contract", "Qty", "Entry → Exit (₹)",
+            "Closed Contract", "Expiry", "Qty", "Entry → Exit (₹)",
             "Gross P&L (₹)", "Net-of-Loss Tax (31.2%)", "Post-Tax Realized (₹)",
-            "Trigger Reason", "Closed At"
+            "Exit Status / Reason", "Closed At"
         ]
 
         if is_eod_comprehensive or (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 30)):
@@ -620,16 +625,30 @@ class CanonicalReportAssembler:
                 q = int(t.get("lot_qty", 75))
                 g_str = f"+₹{g:,.2f}" if g >= 0 else f"-₹{abs(g):,.2f}"
                 nt_str = f"+₹{nt_leg:,.2f}" if nt_leg >= 0 else f"-₹{abs(nt_leg):,.2f}"
+                r_exp_raw = str(t.get("expiry_date") or "")[:10]
+                try:
+                    r_exp_disp = datetime.strptime(r_exp_raw, "%Y-%m-%d").strftime("%d-%b-%Y") if r_exp_raw else "—"
+                except Exception:
+                    r_exp_disp = r_exp_raw or "—"
+                c_reason = str(t.get("close_reason") or "ROLLED_CLOSED")
+                if "EXPIRED" in c_reason:
+                    exit_badge = f"⏰ EXPIRY_EXIT ({c_reason})"
+                elif "HARVEST" in c_reason:
+                    exit_badge = f"🟢 HARVEST_EXIT ({c_reason})"
+                elif "ROLLED" in c_reason:
+                    exit_badge = f"🔄 ROLLED_OUT ({c_reason})"
+                else:
+                    exit_badge = f"🔴 EXIT ({c_reason})"
                 r_rows.append(
-                    f"| **{t.get('leg_name', '—')}** | {q} | ₹{float(t.get('entry_prem', 0.0)):.2f} → ₹{float(t.get('exit_prem', 0.0)):.2f} | "
-                    f"{g_str} | -₹{tx_leg:,.2f} | **{nt_str}** | `{t.get('close_reason', 'ROLLED_CLOSED')}` | `{t.get('closed_at', '—')}` |"
+                    f"| **{t.get('leg_name', '—')}** | {r_exp_disp} | {q} | ₹{float(t.get('entry_prem', 0.0)):.2f} → ₹{float(t.get('exit_prem', 0.0)):.2f} | "
+                    f"{g_str} | -₹{tx_leg:,.2f} | **{nt_str}** | `{exit_badge}` | `{t.get('closed_at', '—')}` |"
                 )
             r_rows.append(
-                f"| **SESSION CLOSED TOTAL ({len(all_session_trades)} Legs)** | — | — | "
+                f"| **SESSION CLOSED TOTAL ({len(all_session_trades)} Legs)** | — | — | — | "
                 f"**{real_cash_g_str}** | **{real_tax_str}** | **{real_cash_n_str}** | `NET_OF_LOSS_TAX_31.2%` | — |"
             )
             realized_section_md += "| " + " | ".join(r_headers) + " |\n"
-            realized_section_md += "| " + " | ".join([":---" if i == 0 else ":---:" for i in range(len(r_headers))]) + " |\n"
+            realized_section_md += "| " + " | ".join([":---" if i in [0, 1] else ":---:" for i in range(len(r_headers))]) + " |\n"
             realized_section_md += "\n".join(r_rows) + "\n"
             realized_section_md += "\n*Brokerage/exchange fees vary by broker and are excluded; statutory tax is F&O 31.20% net-of-loss.*\n"
         else:
@@ -1067,7 +1086,8 @@ class CanonicalReportAssembler:
         stock_decisions: Optional[List[Dict[str, Any]]] = None,
         forward_strikes_data: Optional[Dict[str, Any]] = None,
         forward_learning_stats: Optional[Dict[str, Any]] = None,
-        realized_swings: Optional[List[Dict[str, Any]]] = None
+        realized_swings: Optional[List[Dict[str, Any]]] = None,
+        feedback: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1107,10 +1127,21 @@ class CanonicalReportAssembler:
             greeks_table_md = f"*(Option Greeks calculation unavailable: {e})*\n"
 
         # 0. Term-Structure & 2-3 Month Rollover Transition Analysis
+        _term_realized = []
         try:
             from rollover_transition_analyzer import rollover_analyzer
+            try:
+                from portfolio_manager import portfolio as _pm_term
+                _term_realized = _pm_term.get_realized_options_trades()
+            except Exception:
+                _term_realized = []
             term_res = rollover_analyzer.analyze_term_structure(spot_price=nifty_spot)
-            term_md = rollover_analyzer.render_markdown_table(term_res)
+            term_md = rollover_analyzer.render_markdown_table(
+                term_res,
+                options_legs=options_legs,
+                realized_trades=_term_realized,
+                feedback=feedback,
+            )
         except Exception as e:
             term_md = f"*(Term-Structure Transition unavailable: {e})*\n"
 
@@ -1148,7 +1179,11 @@ class CanonicalReportAssembler:
             )
             forward_strikes_md = forecast_engine.render_markdown_forward_strikes(
                 fwd_analysis=forward_strikes_data,
-                learning_stats=forward_learning_stats
+                learning_stats=forward_learning_stats,
+                options_legs=options_legs,
+                realized_trades=_term_realized,
+                feedback=feedback,
+                as_of=timestamp_str,
             )
         except Exception as e:
             forecast_audit_md = f"*(Forecast Accuracy & Learning Audit unavailable: {e})*\n"

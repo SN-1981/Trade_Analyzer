@@ -135,10 +135,14 @@ class PortfolioManager:
                 min_margin_inr REAL NOT NULL,
                 action TEXT NOT NULL,
                 status TEXT DEFAULT 'ACTIVE',
+                entered_at TEXT DEFAULT '',
                 updated_at TEXT NOT NULL,
                 instrument_id TEXT DEFAULT ''
             )
             """)
+            _ol_cols = {r[1] for r in cursor.execute("PRAGMA table_info(options_legs)").fetchall()}
+            if "entered_at" not in _ol_cols:
+                cursor.execute("ALTER TABLE options_legs ADD COLUMN entered_at TEXT DEFAULT ''")
 
             # 3. Trade audit history log
             cursor.execute("""
@@ -169,13 +173,16 @@ class PortfolioManager:
                 net_pnl REAL NOT NULL,
                 close_reason TEXT NOT NULL,       -- 'ROLLED_CLOSED', 'CUT_LOSS', 'HARVEST_PROFIT', 'EXPIRED_SETTLED'
                 closed_at TEXT NOT NULL,
-                session_date TEXT NOT NULL
+                session_date TEXT NOT NULL,
+                expiry_date TEXT DEFAULT ''
             )
             """)
-            # Safe migration for existing DBs lacking 'charges' on options_realized_trades
+            # Safe migration for existing DBs lacking 'charges' or 'expiry_date' on options_realized_trades
             _ort_cols = {r[1] for r in cursor.execute("PRAGMA table_info(options_realized_trades)").fetchall()}
             if "charges" not in _ort_cols:
                 cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN charges REAL DEFAULT 0.0")
+            if "expiry_date" not in _ort_cols:
+                cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN expiry_date TEXT DEFAULT ''")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
                 fcst_id TEXT PRIMARY KEY,
@@ -1148,10 +1155,11 @@ class PortfolioManager:
     ) -> Tuple[bool, str]:
         """
         Anti-churn guard: enforces a minimum cooldown (default 45m) and daily roll budget
-        (default 1 roll/day per underlying+option_type), bypassed ONLY on hard stop-loss (>= 2.0x credit).
+        (default 1 defensive roll/day per underlying+option_type, excluding 09:15 open calibration),
+        bypassed on loss-minimization stop (>= 1.5x entry credit or |Delta| >= 0.40).
         """
         if hard_stop_breached:
-            return True, "HARD_STOP_BYPASS"
+            return True, "LOSS_MINIMIZATION_BYPASS"
         u_clean = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         opt_clean = str(option_type).upper().strip()
         now_ist = datetime.now(IST_OFFSET)
@@ -1161,7 +1169,9 @@ class PortfolioManager:
             rows = c.execute(
                 """
                 SELECT closed_at FROM options_realized_trades
-                WHERE session_date = ? AND underlying = ? AND option_type = ? AND close_reason = 'ROLLED_CLOSED'
+                WHERE session_date = ? AND underlying = ? AND option_type = ?
+                  AND close_reason = 'ROLLED_CLOSED'
+                  AND substr(closed_at, 12, 5) >= '09:20'
                 ORDER BY id DESC
                 """,
                 (today_s, u_clean, opt_clean),
@@ -1192,6 +1202,7 @@ class PortfolioManager:
         close_reason: str,
         closed_at: str,
         session_date: str,
+        expiry_date: str = "",
     ) -> Tuple[float, float, float, float]:
         """Shared helper to compute NSE charges + insert into options_realized_trades."""
         gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
@@ -1201,16 +1212,28 @@ class PortfolioManager:
         net_pnl = round(net_pretax - fno_tax, 2)
         cur.execute(
             """
+            SELECT id FROM options_realized_trades
+            WHERE leg_name = ? AND underlying = ? AND option_type = ? AND strike_price = ?
+              AND ABS(entry_prem - ?) < 0.01 AND ABS(exit_prem - ?) < 0.01
+              AND close_reason = ? AND session_date = ?
+            LIMIT 1
+            """,
+            (leg_name, underlying, option_type, strike_price, entry_prem, exit_prem, close_reason, session_date),
+        )
+        if cur.fetchone() is not None:
+            return gross_pnl, chg, fno_tax, net_pnl
+        cur.execute(
+            """
             INSERT INTO options_realized_trades (
                 leg_name, underlying, option_type, strike_price, lot_qty,
                 entry_prem, exit_prem, gross_pnl, charges, fno_tax, net_pnl,
-                close_reason, closed_at, session_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                close_reason, closed_at, session_date, expiry_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 leg_name, underlying, option_type, strike_price, lot_qty,
                 entry_prem, exit_prem, gross_pnl, chg, fno_tax, net_pnl,
-                close_reason, closed_at, session_date,
+                close_reason, closed_at, session_date, str(expiry_date or "")[:10],
             ),
         )
         return gross_pnl, chg, fno_tax, net_pnl
@@ -1224,7 +1247,8 @@ class PortfolioManager:
         nifty_iv: float = 0.14,
         banknifty_iv: float = 0.18,
         require_live_quote: bool = True,
-        conn: Optional[sqlite3.Connection] = None
+        conn: Optional[sqlite3.Connection] = None,
+        width_scale: float = 1.15
     ) -> List[Dict[str, Any]]:
         """
         Intelligent Options Strangle Calibration & Single-Wing Strike Roll:
@@ -1268,14 +1292,29 @@ class PortfolioManager:
         except Exception:
             dte_days = 4
         import math as _math
-        n_exp_move = nifty_spot * max(0.08, float(nifty_iv)) * _math.sqrt(dte_days / 365.0) * 1.15
+        _w_scale = max(1.0, float(width_scale or 1.15))
+        n_exp_move = nifty_spot * max(0.08, float(nifty_iv)) * _math.sqrt(dte_days / 365.0) * _w_scale
         n_offset = max(250.0, min(600.0, n_exp_move))
-        bn_exp_move = banknifty_spot * max(0.10, float(banknifty_iv)) * _math.sqrt(dte_days / 365.0) * 1.15
+        bn_exp_move = banknifty_spot * max(0.10, float(banknifty_iv)) * _math.sqrt(dte_days / 365.0) * _w_scale
         bn_offset = max(700.0, min(1600.0, bn_exp_move))
 
+        def _delta_safe_strike(spot_val: float, base_offset: float, opt_t: str, iv_val: float, step: int) -> float:
+            raw_k = round((spot_val + base_offset) / step) * step if opt_t == "CE" else round((spot_val - base_offset) / step) * step
+            try:
+                from options_greeks import OptionGreeksEngine
+                t_yrs = max(1, dte_days) / 365.0
+                for _ in range(6):
+                    d_val = abs(OptionGreeksEngine.black_scholes_delta(spot_val, raw_k, t_yrs, 0.07, max(0.08, float(iv_val)), opt_t))
+                    if d_val <= 0.25:
+                        break
+                    raw_k = raw_k + step if opt_t == "CE" else raw_k - step
+            except Exception:
+                pass
+            return raw_k
+
         if target_underlying is None or target_underlying == "NIFTY":
-            n_ce_strike = round((nifty_spot + n_offset) / 50) * 50
-            n_pe_strike = round((nifty_spot - n_offset) / 50) * 50
+            n_ce_strike = _delta_safe_strike(nifty_spot, n_offset, "CE", nifty_iv, 50)
+            n_pe_strike = _delta_safe_strike(nifty_spot, n_offset, "PE", nifty_iv, 50)
             if "CE" in target_types:
                 c_nce = _resolve_otm("NIFTY", n_ce_strike, "CE", nifty_spot)
                 inst_ids.append(c_nce.get("instrument_id"))
@@ -1284,8 +1323,8 @@ class PortfolioManager:
                 inst_ids.append(c_npe.get("instrument_id"))
 
         if target_underlying is None or target_underlying == "BANKNIFTY":
-            bn_ce_strike = round((banknifty_spot + bn_offset) / 100) * 100
-            bn_pe_strike = round((banknifty_spot - bn_offset) / 100) * 100
+            bn_ce_strike = _delta_safe_strike(banknifty_spot, bn_offset, "CE", banknifty_iv, 100)
+            bn_pe_strike = _delta_safe_strike(banknifty_spot, bn_offset, "PE", banknifty_iv, 100)
             if "CE" in target_types:
                 c_bnce = _resolve_otm("BANKNIFTY", bn_ce_strike, "CE", banknifty_spot)
                 inst_ids.append(c_bnce.get("instrument_id"))
@@ -1378,6 +1417,7 @@ class PortfolioManager:
                 self._insert_realized_option_row(
                     cur, l_name, u_lying, opt_t, k_strike, l_qty,
                     ent_p, curr_p, "ROLLED_CLOSED", now_str, session_d,
+                    expiry_date=str(leg.get("expiry_date") or "")[:10],
                 )
 
             for leg in active_legs:
@@ -1401,9 +1441,9 @@ class PortfolioManager:
                 cur.execute("""
                 INSERT OR REPLACE INTO options_legs
                 (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
-                 underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, leg)
+                 underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, leg + (now_str,))
             c.commit()
 
         if conn is not None:
@@ -1424,7 +1464,8 @@ class PortfolioManager:
         exit_prem: float,
         close_reason: str = "ROLLED_CLOSED",
         closed_at: Optional[str] = None,
-        conn: Optional[sqlite3.Connection] = None
+        conn: Optional[sqlite3.Connection] = None,
+        expiry_date: str = ""
     ) -> int:
         """Explicitly logs a closed option trade into options_realized_trades with NSE charges & F&O tax."""
         now_str = closed_at or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
@@ -1435,6 +1476,7 @@ class PortfolioManager:
             self._insert_realized_option_row(
                 cur, leg_name, underlying.upper(), option_type.upper(), float(strike_price),
                 int(lot_qty), float(entry_prem), float(exit_prem), close_reason, now_str, session_d,
+                expiry_date=expiry_date,
             )
             c.commit()
             return cur.lastrowid
@@ -1531,12 +1573,12 @@ class PortfolioManager:
             INSERT INTO options_realized_trades (
                 leg_name, underlying, option_type, strike_price, lot_qty,
                 entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
-                close_reason, closed_at, session_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                close_reason, closed_at, session_date, expiry_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 put_leg["name"], underlying.upper(), "PE", old_strike, lot_qty,
                 entry_p, curr_p, gross_pnl, fno_tax, net_pnl,
-                "HARVEST_PROFIT_ROLL_UP", now_str, session_d
+                "HARVEST_PROFIT_ROLL_UP", now_str, session_d, str(put_leg.get("expiry_date") or "")[:10]
             ))
 
             # 2. Archive old Put leg
@@ -1586,11 +1628,11 @@ class PortfolioManager:
             cur.execute("""
             INSERT OR REPLACE INTO options_legs
             (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
-             underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 new_leg_name, lot_qty, new_prem, new_prem, new_prem, min_margin, "ACTIVE", "ACTIVE", now_str,
-                underlying.upper(), c_pe.get("expiry"), new_strike, "PE", 1, lot_size, c_pe.get("instrument_id", "")
+                underlying.upper(), c_pe.get("expiry"), new_strike, "PE", 1, lot_size, c_pe.get("instrument_id", ""), now_str
             ))
             c.commit()
 
@@ -1665,6 +1707,7 @@ class PortfolioManager:
                 gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(
                     cur, leg["name"], underlying, opt_type, strike, lot_qty,
                     entry_p, exit_p, "EXPIRED_SETTLED", now_str, today_str,
+                    expiry_date=str(leg.get("expiry_date") or today_str)[:10],
                 )
 
                 cur.execute("""
