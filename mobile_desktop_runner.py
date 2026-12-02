@@ -775,8 +775,10 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         log_telemetry("OPTIONS_CALIBRATION", f"Manual forced rebalance: re-centering all options around live spot (Nifty: ₹{nifty_spot:,.2f}, Bank Nifty: ₹{banknifty_spot:,.2f})...")
         options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot)
     elif is_trading_day:
-        if "09:15" in timestamp_str and not has_fresh_today_legs:
-            log_telemetry("OPTIONS_CALIBRATION", f"Market open calibration: centering options strangle around live spot (Nifty: ₹{nifty_spot:,.2f}, Bank Nifty: ₹{banknifty_spot:,.2f})...")
+        _cal_ist = get_ist_now()
+        _cal_hhmm = _cal_ist.hour * 60 + _cal_ist.minute
+        if (9 * 60 + 20) <= _cal_hhmm <= (9 * 60 + 35) and not has_fresh_today_legs and "--test" not in sys.argv:
+            log_telemetry("OPTIONS_CALIBRATION", f"Post-open calibration (≥09:20 IST): centering options strangle around live spot (Nifty: ₹{nifty_spot:,.2f}, Bank Nifty: ₹{banknifty_spot:,.2f})...")
             options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot)
         else:
             if nifty_needs_roll:
@@ -1121,6 +1123,19 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         derivatives_data=deriv_bundle,
         close_series=hist_closes
     )
+    try:
+        _realized_fno_net = float(portfolio.get_realized_options_summary(session_date=current_date_str).get("total_realized_net", 0.0) or 0.0)
+    except Exception:
+        _realized_fno_net = 0.0
+    self_healing = feedback_loop.evaluate_self_healing_feedback(
+        prior_state=prior_state,
+        feedback=feedback,
+        options_legs=options_legs,
+        realized_fno_net=_realized_fno_net,
+    )
+    feedback["self_healing"] = self_healing
+    if self_healing.get("reasons"):
+        log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(self_healing["reasons"]))
     feedback_md = feedback_loop.render_markdown_section(feedback)
     feedback_loop.append_journal(feedback)
     if feedback.get("has_prior"):
@@ -1167,17 +1182,42 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             _delta = _greek_map.get((_u_raw, _ot), _greek_map.get((_u_norm, _ot), 0.0))
             _ent_p = float(leg.get("entry_prem", 0.0))
             _cur_p = float(leg.get("curr_prem", _ent_p))
-            _hard_stop = (_ent_p > 0 and _cur_p >= _ent_p * 2.0)
+            # TODO-P27 2-Tier Loss-Minimization Override:
+            # Tier-2 (unconditional): >= 2.00x entry credit OR ITM breach (dist <= 0)
+            # Tier-1: >= 1.50x entry credit OR |Delta| >= 0.40 OR 2-interval feedback escalation (guarded by reversal confluence when still OTM)
+            _is_escalated = f"{_u_norm}_{_ot}" in (self_healing.get("escalated_legs") or [])
+            _tier2_unconditional = (_ent_p > 0 and _cur_p >= _ent_p * 2.00) or (_dist <= 0.0)
+            _tier1_hard_stop = (_ent_p > 0 and _cur_p >= _ent_p * 1.50) or (_delta >= 0.40) or _is_escalated
+            _hard_stop = _tier2_unconditional or _tier1_hard_stop
             _tested = (_delta >= 0.35) or (_dist <= _buf_limit) or _hard_stop
             if not _tested:
                 continue
+            if not _tier2_unconditional:
+                _leg_tech = banknifty_tech if _u_norm == "BANKNIFTY" else nifty_tech
+                _rev_hold, _rev_reason = feedback_loop.evaluate_reversal_confluence(
+                    option_type=_ot,
+                    spot=_spot,
+                    strike=_k,
+                    tech_dict=_leg_tech,
+                    comp_regime=feedback.get("composite_regime"),
+                )
+                if _rev_hold:
+                    log_telemetry("REVERSAL_SUPPORT_HOLD", f"Held {_u_norm} {_ot} ({_rev_reason}) — skipping Tier-1 roll at intraday extreme.", level="INFO")
+                    continue
             if not is_trading_day:
                 log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but exchange session is closed ({session_desc}).", level="INFO")
                 continue
             _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
             if _allowed:
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying=_u_norm, option_types=[_ot])
+                _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
+                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}...")
+                options_legs = portfolio.rebalance_or_roll_strangle(
+                    nifty_spot,
+                    banknifty_spot,
+                    underlying=_u_norm,
+                    option_types=[_ot],
+                    width_scale=float(self_healing.get("width_scale", 1.15)),
+                )
                 _rolled_any = True
             else:
                 log_telemetry("ANTI_CHURN_HOLD", f"Skipped rolling {_u_norm} {_ot}: {_reason} (Delta {_delta:.2f}, Dist {_dist:+.0f} pts).", level="INFO")
@@ -1313,6 +1353,10 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         vwap_pts=n_vwap_spread,
         stock_derivatives=mcp_data.get("stock_derivatives", {})
     )
+    if stock_decisions and not mcp_data.get("stock_derivatives"):
+        log_telemetry("SELF_AUDIT_WARN", "STOCK_FNO derivatives map is empty while stock_decisions contains active tickers.", level="WARN")
+    if not active_thresholds or str(active_thresholds.get("trading_date", ""))[:10] != current_date_str:
+        log_telemetry("SELF_AUDIT_WARN", f"adaptive_thresholds date mismatch (got '{str((active_thresholds or {}).get('trading_date', ''))[:10]}', expected '{current_date_str}').", level="WARN")
     try:
         portfolio.record_stock_decisions(stock_decisions)
     except Exception as _sde:
@@ -1532,7 +1576,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             stock_decisions=stock_decisions,
             forward_strikes_data=fwd_strikes_analysis,
             forward_learning_stats=fwd_learning_stats,
-            realized_swings=portfolio.get_realized_swing_trades(current_date_str)
+            realized_swings=portfolio.get_realized_swing_trades(current_date_str),
+            feedback=feedback
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")

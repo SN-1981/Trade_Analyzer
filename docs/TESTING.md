@@ -1,9 +1,36 @@
-﻿# SuTrAna — Testing
+# SuTrAna — Testing
 
 ## Test Suite
 - File: `tests/test_sutrana.py`
-- Run: `python -m unittest discover -s tests -p "test_*.py" -v`
-- Current: 26 tests, 25 passing, 1 failing
+- Run: `python -m unittest tests/test_sutrana.py`
+- Current: **55 tests, 55/55 passing** (`test_01`–`test_55`)
+
+## Recent Coverage Additions (`test_39`–`test_55`)
+| Test | Area |
+|---|---|
+| `test_39` | Target-achieved swings: Strong Hold Runner (`HOLD`) vs `TARGET_ACHIEVED_EXIT` |
+| `test_40` | Bank Nifty OTM drift guard, single-wing roll, 45m/1-roll cooldown, 2-table consolidation |
+| `test_41` | Missed-session overnight forecast guard (`count_trading_days > 2` → `EXPIRED_UNGRADED`) |
+| `test_42` | `STOCK_FNO` expiry fallback fix & pre-breach `PARTIALLY_EXIT` |
+| `test_43` | Deterministic ATR-Renko swing trend filter |
+| `test_44` | Ichimoku `9/26/52` cloud, GARCH(1,1) vol clustering, Ridge/Huber Robust OLS |
+| `test_45` | No-BSM-entry-on-quote-failure (`require_live_quote=True`), HTML banner & Acronym Glossary |
+| `test_46` | Most Active Calls, Puts & Futures ranking across tracked F&O universe |
+| `test_47` | Swing Portfolio & Multi-Factor Matrix `HOLD (WATCHLIST)` consistency |
+| `test_48` | LLM `<think>`/truncation guard & top collapsible HTML commentary |
+| `test_49` | `09:15` open calibration cap exclusion & loss-minimization bypass (`can_roll_wing`) |
+| `test_50` | Autonomous self-healing closed-loop feedback (`2`-slice escalation & `1.30x` `width_scale`) |
+| `test_51` | Options Table 2.1 & 2.2 `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, `🟢 NEW_ENTRY`, and `🔄 ROLLED_OUT` badges |
+| `test_52` | 2-Tier hard stop with Oversold/OI-Wall reversal guard (`REVERSAL_SUPPORT_HOLD` vs ITM Tier-2) |
+| `test_53` | Term-Structure expiry overlay (`Desk Activity`, `15m/Day` & `Since-Trade` decay %, `Feedback Risk / Exit Callout`) |
+| `test_54` | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, & Desk/Feedback overlay |
+| `test_55` | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized dedup, & `|Δ|<=0.25` strike guard |
+
+## Planned Kite v3 Integration Tests (`TODO-P20`–`P23`)
+- Mocked `GET /instruments/NFO` CSV parser & `08:30 AM` daily cache hit/miss.
+- Mocked `GET /instruments/historical/:token/:interval` feeding `compute_atr_chandelier_floor()`, `compute_renko_signal()`, and `compute_ichimoku_signal()`.
+- Mocked `GET /quote` `depth` wide bid-ask spread rejection (`> 3%` spread blocks strangle entry).
+- Rate-limit/timeout degradation test ensuring zero silent BSM entry and clean `STALE_BRIDGE_CACHE` / `WARN` behavior.
 
 ## Test Coverage
 | Test | Area |

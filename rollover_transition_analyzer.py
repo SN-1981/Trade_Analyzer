@@ -226,8 +226,14 @@ class RolloverTransitionAnalyzer:
             "rollover_stance": rollover_stance
         }
 
-    def render_markdown_table(self, analysis: Dict[str, Any]) -> str:
-        """Renders term structure analysis into canonical Markdown audit grid."""
+    def render_markdown_table(
+        self,
+        analysis: Dict[str, Any],
+        options_legs: Optional[List[Dict[str, Any]]] = None,
+        realized_trades: Optional[List[Dict[str, Any]]] = None,
+        feedback: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Renders term structure analysis into canonical Markdown audit grid with optional desk & feedback overlay."""
         md = []
         md.append("### TERM-STRUCTURE EXPIRY ROLLOVER & 2–3 MONTH MONEY MIGRATION")
         md.append(f"* **Underlying Index:** `{analysis['underlying']}` | Spot Reference: ₹{analysis['spot_price']:,.2f}")
@@ -236,14 +242,106 @@ class RolloverTransitionAnalyzer:
         md.append(f"* **M2–M1 Calendar Spread:** **{analysis['calendar_spread_pts']:+.2f} pts** ({analysis['market_structure']} @ {analysis['annualized_cost_of_carry_pct']:+.2f}% Annualized Basis)")
         md.append(f"* **Institutional Rollover Assessment:** `{analysis['rollover_stance']}`\n")
 
+        legs_by_exp: Dict[str, List[Dict[str, Any]]] = {}
+        for l in (options_legs or []):
+            ek = str(l.get("expiry_date") or "")[:10]
+            if ek:
+                legs_by_exp.setdefault(ek, []).append(l)
+        real_by_exp: Dict[str, List[Dict[str, Any]]] = {}
+        for t in (realized_trades or []):
+            ek = str(t.get("expiry_date") or "")[:10]
+            if ek:
+                real_by_exp.setdefault(ek, []).append(t)
+
+        fb = feedback or {}
+        fb_dirs = fb.get("options_directives") or []
+        fb_esc = set((fb.get("self_healing") or {}).get("escalated_legs") or [])
+        dir_by_leg = {str(d.get("leg", "")).upper(): d for d in fb_dirs if d.get("leg")}
+
+        def _overlay_cells(exp_key: str) -> Tuple[str, str, str, str]:
+            a_legs = legs_by_exp.get(exp_key, [])
+            c_legs = real_by_exp.get(exp_key, [])
+            if not a_legs and not c_legs:
+                return "—", "—", "—", "—"
+
+            act_parts = []
+            if a_legs:
+                ent_times = [str(l.get("entered_at") or "")[11:16] for l in a_legs if str(l.get("entered_at") or "")[11:16]]
+                t_tag = f" @{ent_times[-1]}" if ent_times else ""
+                act_parts.append(f"🟢 {len(a_legs)} Active{t_tag}")
+            if c_legs:
+                cl_times = [str(t.get("closed_at") or "")[11:16] for t in c_legs if str(t.get("closed_at") or "")[11:16]]
+                c_tag = f" @{cl_times[-1]}" if cl_times else ""
+                act_parts.append(f"🔄 {len(c_legs)} Exited{c_tag}")
+            desk_str = " / ".join(act_parts)
+
+            d15_vals = []
+            dtrade_vals = []
+            has_crit = False
+            has_harvest = False
+            has_watch = False
+            for l in a_legs:
+                ep = float(l.get("entry_prem", 0.0) or 0.0)
+                cp = float(l.get("curr_prem", ep) or ep)
+                pp = float(l.get("prev_prem", cp) or cp)
+                if pp > 0:
+                    d15_vals.append(((pp - cp) / pp) * 100.0)
+                if ep > 0:
+                    td = ((ep - cp) / ep) * 100.0
+                    dtrade_vals.append(td)
+                    if td >= 60.0:
+                        has_harvest = True
+                    elif td < 0.0:
+                        has_watch = True
+                u_norm = "BANKNIFTY" if "BANK" in str(l.get("underlying", l.get("name", ""))).upper() else "NIFTY"
+                ot = str(l.get("option_type", "PE" if "PE" in str(l.get("name", "")) else "CE")).upper()
+                if f"{u_norm}_{ot}" in fb_esc:
+                    has_crit = True
+                d_match = dir_by_leg.get(str(l.get("name", "")).upper())
+                if d_match:
+                    sev = str(d_match.get("severity", "")).upper()
+                    dtype = str(d_match.get("type", "")).upper()
+                    if sev == "CRITICAL":
+                        has_crit = True
+                    elif "HARVEST" in dtype or sev == "OPPORTUNITY":
+                        has_harvest = True
+                    elif sev == "WARNING":
+                        has_watch = True
+
+            day_pnl = sum(float(t.get("net_pnl", 0.0) or 0.0) for t in c_legs)
+            day_parts = []
+            if d15_vals:
+                day_parts.append(f"{sum(d15_vals)/len(d15_vals):+.2f}%")
+            if c_legs:
+                day_parts.append(f"{'+' if day_pnl >= 0 else '-'}₹{abs(day_pnl):,.0f}")
+            day_str = " / ".join(day_parts) if day_parts else "—"
+            trade_str = f"{sum(dtrade_vals)/len(dtrade_vals):+.2f}%" if dtrade_vals else "—"
+
+            if has_crit:
+                callout = "`⚠️ CRITICAL_EXIT_WATCH`"
+            elif has_harvest:
+                callout = "`🟠 GRADED_HARVEST_EXIT`"
+            elif has_watch:
+                callout = "`🟡 WATCH_RISK`"
+            elif a_legs:
+                callout = "`🟢 DECAY_ON_TRACK`"
+            else:
+                callout = "`🔄 ROLLED_CLOSED`"
+            return desk_str, day_str, trade_str, callout
+
         headers = [
             "Expiry Horizon", "Expiry Date", "DTE", "Call OI (Lots)", "Put OI (Lots)",
-            "Total OI (Lots)", "OI Share (%)", "PCR", "Turnover Share (%)", "Primary Desk Stance"
+            "Total OI (Lots)", "OI Share (%)", "PCR", "Turnover Share (%)", "Primary Desk Stance",
+            "Desk Activity (Entry / Exit)", "15m / Day Decay %", "Since-Trade Decay %", "Feedback Risk / Exit Callout"
         ]
         md.append("| " + " | ".join(headers) + " |")
-        md.append("| " + " | ".join([":---" if i in (0, 9) else ":---:" for i in range(len(headers))]) + " |")
+        md.append("| " + " | ".join([":---" if i in (0, 9, 10, 13) else ":---:" for i in range(len(headers))]) + " |")
 
+        matched_exps = set()
         for h in analysis["term_horizons"]:
+            exp_key = str(h["expiry"])[:10]
+            matched_exps.add(exp_key)
+            desk_str, day_str, trade_str, callout = _overlay_cells(exp_key)
             row = [
                 f"**{h['horizon']}**",
                 h["expiry"],
@@ -254,9 +352,18 @@ class RolloverTransitionAnalyzer:
                 f"**{h['oi_share_pct']:.1f}%**",
                 f"`{h['pcr']:.2f}`",
                 f"{h['turnover_share_pct']:.1f}%",
-                f"`{h['primary_focus']}`"
+                f"`{h['primary_focus']}`",
+                desk_str,
+                day_str,
+                trade_str,
+                callout,
             ]
             md.append("| " + " | ".join(row) + " |")
+
+        extra_exps = sorted((set(legs_by_exp.keys()) | set(real_by_exp.keys())) - matched_exps)
+        for ex in extra_exps:
+            desk_str, day_str, trade_str, callout = _overlay_cells(ex)
+            md.append(f"* **Active/Closed Off-Grid Expiry (`{ex}`):** {desk_str} | 15m/Day: **{day_str}** | Since-Trade: **{trade_str}** | Callout: {callout}")
 
         return "\n".join(md) + "\n"
 

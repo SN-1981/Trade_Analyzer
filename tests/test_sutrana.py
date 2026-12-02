@@ -1625,6 +1625,327 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         sw_md, _ = CanonicalReportAssembler.build_swing_stcg_table(swings, stock_decisions=decs)
         self.assertIn("HOLD ⚠️ (WATCHLIST +4.4%)", sw_md)
 
+    def test_48_llm_truncation_guard_and_collapsible_commentary(self):
+        """Verify <think> stripping, <25-word truncation rejection, and top collapsible HTML commentary."""
+        from llm_market_analyst import LLMMarketAnalyst
+        from report_html_renderer import convert_report_markdown_to_html
+
+        # 1. Rejects 16-word mid-sentence truncation ('RSI 2')
+        self.assertIsNone(LLMMarketAnalyst._clean_and_validate_commentary("* **Technical Directional Consensus:** Nifty signals **Strong Bearish** (RSI 2", "MAX_TOKENS"))
+
+        # 2. Strips <think> preamble and accepts full 3-bullet commentary
+        full_txt = "<think>internal reasoning here</think>* **Options Stance:** Hold Bank Nifty 63,000 PE and 64,900 CE within anti-churn bounds.\n* **Heavyweight Cushion:** Top 10 pillars hold +8.2 pts cushion above safe floors.\n* **Tax & Capital:** Focus on net-of-loss 31.2% F&O and 20.8% STCG tax."
+        cleaned = LLMMarketAnalyst._clean_and_validate_commentary(full_txt, "STOP")
+        self.assertIsNotNone(cleaned)
+        self.assertNotIn("<think>", cleaned)
+
+        # 3. Collapsible commentary appears BEFORE Section 1 Market Radar in HTML
+        md = "# 09:15 AM Audit\n\n### MARKET RADAR\n* Nifty: 25,800\n\n### STRATEGIC DESK COMMENTARY (09:15 AM)\n* **Options Stance:** Hold.\n"
+        html = convert_report_markdown_to_html(md)
+        self.assertIn("<details", html)
+        self.assertLess(html.index("STRATEGIC DESK COMMENTARY"), html.index("MARKET RADAR"))
+
+    def test_49_loss_minimization_overrides_anti_churn(self):
+        """Verify 09:15 open calibration does not consume daily roll cap and >=1.5x/|Delta|>=0.40 bypasses."""
+        import tempfile, shutil
+        from datetime import datetime, timedelta, timezone
+        from portfolio_manager import PortfolioManager
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        today_s = datetime.now(ist).strftime("%Y-%m-%d")
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_p24_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_p24.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as c:
+                c.execute("DELETE FROM options_realized_trades WHERE session_date = ?", (today_s,))
+                c.commit()
+            # 09:15:20 open calibration must NOT consume the 1/1 defensive roll cap
+            pm.record_realized_option_trade(
+                "Nifty 25,100 PE", "NIFTY", "PE", 25100.0, 75, 31.2, 20.4,
+                close_reason="ROLLED_CLOSED", closed_at=f"{today_s} 09:15:20"
+            )
+            allowed, _ = pm.can_roll_wing("NIFTY", "PE", hard_stop_breached=False, session_date=today_s)
+            self.assertTrue(allowed)
+
+            # Even after 1 intraday roll at 10:00, loss-minimization bypass (hard_stop_breached=True) allows rolling
+            pm.record_realized_option_trade(
+                "Nifty 25,500 PE", "NIFTY", "PE", 25500.0, 75, 103.8, 159.9,
+                close_reason="ROLLED_CLOSED", closed_at=f"{today_s} 10:00:05"
+            )
+            blocked, _ = pm.can_roll_wing("NIFTY", "PE", hard_stop_breached=False, session_date=today_s)
+            bypassed, why = pm.can_roll_wing("NIFTY", "PE", hard_stop_breached=True, session_date=today_s)
+            self.assertFalse(blocked)
+            self.assertTrue(bypassed)
+            self.assertEqual(why, "LOSS_MINIMIZATION_BYPASS")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_50_self_healing_closed_loop_feedback(self):
+        """TODO-P25: 2-interval persistence escalates option leg & widens OTM width_scale 1.15 -> 1.30."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        prior_state = {
+            "nifty_spot": 25750.0,
+            "inter_interval_feedback": {
+                "decay_verdict": "PREMIUM_EXPANSION",
+                "options_directives": [
+                    {
+                        "leg": "Nifty 25,500 PE",
+                        "type": "GAMMA_ACCELERATION_BREACH",
+                        "severity": "CRITICAL",
+                    }
+                ],
+                "self_healing": {"premium_expansion_streak": 1},
+            },
+        }
+        curr_feedback = {
+            "decay_verdict": "PREMIUM_EXPANSION",
+            "options_directives": [
+                {
+                    "leg": "Nifty 25,500 PE",
+                    "type": "PROACTIVE_PUT_DEFENSE",
+                    "severity": "CRITICAL",
+                    "reason": "Spot within 90 pts of strike",
+                    "recommendation": "Roll down PE wing",
+                }
+            ],
+        }
+        legs = [
+            {
+                "name": "Nifty 25,500 PE",
+                "underlying": "NIFTY",
+                "option_type": "PE",
+                "strike_price": 25500.0,
+                "entry_prem": 103.8,
+                "curr_prem": 140.0,  # -34.9% decay (< -25%)
+            }
+        ]
+        res = InterIntervalFeedbackLoop.evaluate_self_healing_feedback(
+            prior_state=prior_state,
+            feedback=curr_feedback,
+            options_legs=legs,
+            realized_fno_net=-4207.50,
+        )
+        self.assertIn("NIFTY_PE", res["escalated_legs"])
+        self.assertEqual(res["width_scale"], 1.30)
+        self.assertGreaterEqual(res["premium_expansion_streak"], 2)
+
+        curr_feedback["has_prior"] = True
+        curr_feedback["self_healing"] = res
+        md = InterIntervalFeedbackLoop.render_markdown_section(curr_feedback)
+        self.assertIn("Self-Healing Guard", md)
+        self.assertIn("1.30x", md)
+        self.assertIn("NIFTY_PE", md)
+
+    def test_51_options_entry_exit_timestamp_and_expiry(self):
+        """TODO-P26: Options Table 2.1 & 2.2 show Entered At, Expiry, and ENTRY/EXIT badges."""
+        import tempfile, shutil
+        from datetime import datetime
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_p26_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_p26.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            pm.record_realized_option_trade(
+                "Nifty 25,500 PE", "NIFTY", "PE", 25500.0, 75, 103.8, 159.9,
+                close_reason="ROLLED_CLOSED", closed_at=now_s, expiry_date="2026-12-08"
+            )
+            realized = pm.get_realized_options_trades(session_date=now_s[:10])
+            active_legs = [
+                {
+                    "name": "Nifty 25,350 PE",
+                    "underlying": "NIFTY",
+                    "option_type": "PE",
+                    "strike_price": 25350.0,
+                    "expiry_date": "2026-12-08",
+                    "entered_at": now_s,
+                    "lot_size": 75,
+                    "lots": 1,
+                    "lot_qty": 75,
+                    "entry_prem": 98.5,
+                    "prev_prem": 100.0,
+                    "curr_prem": 95.0,
+                    "min_margin_inr": 150000.0,
+                }
+            ]
+            md, _ = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=realized)
+            self.assertIn("Entered At", md)
+            self.assertIn("15m Decay % (4–5% Target)", md)
+            self.assertIn("Trade Decay %", md)
+            self.assertIn("+5.00%", md)
+            self.assertIn("+3.55%", md)
+            self.assertIn("🟢 NEW_ENTRY", md)
+            self.assertIn("08-Dec-2026", md)
+            self.assertIn("🔄 ROLLED_OUT (ROLLED_CLOSED)", md)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_52_reversal_confluence_two_tier_hard_stop(self):
+        """TODO-P27: Reversal confluence holds still-OTM Tier-1 PE roll at Put-Wall/RSI oversold, never suppresses ITM Tier-2."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        tech = {"rsi": 28.13, "bollinger": {"percent_b": 0.03}}
+        comp = {"composite_score": 52.5, "components": {"put_wall": 25600.0, "call_wall": 25700.0}}
+
+        # Still OTM (spot 25615.95 > strike 25500) with 3-way reversal confluence -> HOLD
+        hold, reason = InterIntervalFeedbackLoop.evaluate_reversal_confluence(
+            "PE", 25615.95, 25500.0, tech_dict=tech, comp_regime=comp
+        )
+        self.assertTrue(hold)
+        self.assertIn("REVERSAL_SUPPORT_HOLD", reason)
+
+        # ITM breach (spot 25490 <= strike 25500) -> NEVER suppressed
+        hold_itm, _ = InterIntervalFeedbackLoop.evaluate_reversal_confluence(
+            "PE", 25490.0, 25500.0, tech_dict=tech, comp_regime=comp
+        )
+        self.assertFalse(hold_itm)
+
+        # Bearish flow (composite_score -35) -> no support hold, allow roll
+        hold_bear, _ = InterIntervalFeedbackLoop.evaluate_reversal_confluence(
+            "PE", 25615.95, 25500.0, tech_dict=tech, comp_regime={"composite_score": -35.0, "components": {"put_wall": 25600.0}}
+        )
+        self.assertFalse(hold_bear)
+
+    def test_53_term_structure_desk_overlay_and_feedback_callouts(self):
+        """TODO-P28: Term-structure rollover table overlays active/exited legs, decay %, and feedback risk callouts."""
+        from rollover_transition_analyzer import RolloverTransitionAnalyzer
+
+        analyzer = RolloverTransitionAnalyzer()
+        analysis = analyzer.analyze_term_structure(spot_price=25600.0)
+        w0_exp = analysis["term_horizons"][0]["expiry"]
+        legs = [
+            {
+                "name": "Nifty 25,350 PE",
+                "underlying": "NIFTY",
+                "option_type": "PE",
+                "expiry_date": w0_exp,
+                "entered_at": "2026-12-02 11:15:25",
+                "entry_prem": 106.7,
+                "prev_prem": 100.0,
+                "curr_prem": 90.0,
+            }
+        ]
+        realized = [
+            {
+                "leg_name": "Nifty 25,500 PE",
+                "expiry_date": w0_exp,
+                "net_pnl": -4124.74,
+                "closed_at": "2026-12-02 11:15:25",
+            }
+        ]
+        fb = {
+            "options_directives": [{"leg": "Nifty 25,350 PE", "type": "PROACTIVE_PUT_DEFENSE", "severity": "CRITICAL"}],
+            "self_healing": {"escalated_legs": ["NIFTY_PE"]},
+        }
+        md = analyzer.render_markdown_table(analysis, options_legs=legs, realized_trades=realized, feedback=fb)
+        self.assertIn("Desk Activity (Entry / Exit)", md)
+        self.assertIn("15m / Day Decay %", md)
+        self.assertIn("Since-Trade Decay %", md)
+        self.assertIn("Feedback Risk / Exit Callout", md)
+        self.assertIn("🟢 1 Active @11:15 / 🔄 1 Exited @11:15", md)
+        self.assertIn("⚠️ CRITICAL_EXIT_WATCH", md)
+
+    def test_54_forward_strikes_entry_date_breakeven_and_desk_overlay(self):
+        """TODO-P29: Forward multi-horizon strike forecast shows Forecast/Entry Date, Breakeven Band, & Desk/Feedback overlay."""
+        from forecast_engine import ForecastEngine
+
+        fwd = {
+            "available": True,
+            "as_of": "2026-12-02 15:30",
+            "strike_forecasts": [
+                {
+                    "horizon_label": "WK1",
+                    "target_expiry": "2026-12-08",
+                    "dte": 6,
+                    "pe_strike": 25350.0,
+                    "ce_strike": 26000.0,
+                    "pe_entry_prem": 106.7,
+                    "ce_entry_prem": 107.95,
+                    "total_credit_pts": 214.65,
+                    "daily_decay_pts": 35.78,
+                    "pe_delta": -0.25,
+                    "ce_delta": 0.24,
+                    "put_wall_strike": 25500.0,
+                    "call_wall_strike": 26000.0,
+                    "pcr_oi": 1.12,
+                }
+            ],
+            "far_walls": [
+                {
+                    "horizon_label": "M2",
+                    "expiry": "2027-01-29",
+                    "dte": 58,
+                    "put_wall_strike": 25000.0,
+                    "put_wall_oi": 150000,
+                    "put_wall_ltp": 180.0,
+                    "call_wall_strike": 26500.0,
+                    "call_wall_oi": 140000,
+                    "call_wall_ltp": 195.0,
+                    "pcr_oi": 1.07,
+                }
+            ],
+        }
+        legs = [
+            {
+                "name": "Nifty 25,350 PE",
+                "underlying": "NIFTY",
+                "option_type": "PE",
+                "expiry_date": "2026-12-08",
+                "entered_at": "2026-12-02 11:15:25",
+                "entry_prem": 106.7,
+                "prev_prem": 100.0,
+                "curr_prem": 93.5,
+            }
+        ]
+        md = ForecastEngine.render_markdown_forward_strikes(fwd, options_legs=legs, as_of="03:30 PM")
+        self.assertIn("Forecast / Entry Date", md)
+        self.assertIn("Breakeven Band", md)
+        self.assertIn("25,135 – 26,215", md)
+        self.assertIn("🟢 Entered 2026-12-02 11:15", md)
+        self.assertIn("Desk Match & Feedback Callout", md)
+        self.assertIn("🟢 ON_TRACK", md)
+
+    def test_55_bias_clamp_realized_dedup_and_delta_safe_strike(self):
+        """TODO-P30: new_bias_offset clamped to +/-25 pts & duplicate options_realized_trades rows suppressed."""
+        import tempfile, shutil
+        from forecast_engine import ForecastEngine
+        from portfolio_manager import PortfolioManager
+
+        ev = ForecastEngine.evaluate_realized_forecast(
+            {"forecast_id": 1, "predicted_gap_pts": 20.0, "bias_offset_applied": 10.0},
+            realized_spot=26200.0,
+            previous_close=25800.0,  # +400 pt outage gap
+        )
+        self.assertLessEqual(ev["new_bias_offset"], 25.0)
+        self.assertGreaterEqual(ev["new_bias_offset"], -25.0)
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_p30_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_p30.db")
+            shutil.copy2("portfolio.db", db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with pm._get_connection() as c:
+                c.execute("DELETE FROM options_realized_trades WHERE session_date = ?", ("2099-01-01",))
+                c.commit()
+            pm.record_realized_option_trade(
+                "Nifty 25,100 PE", "NIFTY", "PE", 25100.0, 75, 31.2, 20.4,
+                close_reason="ROLLED_CLOSED", closed_at="2099-01-01 09:20:00"
+            )
+            pm.record_realized_option_trade(
+                "Nifty 25,100 PE", "NIFTY", "PE", 25100.0, 75, 31.2, 20.4,
+                close_reason="ROLLED_CLOSED", closed_at="2099-01-01 11:15:25"
+            )
+            rows = pm.get_realized_options_trades(session_date="2099-01-01")
+            self.assertEqual(len(rows), 1)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

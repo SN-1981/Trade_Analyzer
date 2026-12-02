@@ -262,6 +262,15 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
         pk_col = "#15803d" if "BULL" in pk_reg else ("#b91c1c" if "BEAR" in pk_reg else "#2563eb")
         pring_badge = f' &bull; <span style="font-weight:700; color:{pk_col};">Pring K: {pk_val:+.2f} ({pk_reg})</span>'
 
+    sh_info = ((kpis.get("inter_interval_feedback") or {}).get("self_healing") or {})
+    sh_badge = ""
+    if isinstance(sh_info, dict) and (sh_info.get("escalated_legs") or float(sh_info.get("width_scale", 1.15) or 1.15) > 1.15):
+        sh_w = float(sh_info.get("width_scale", 1.15) or 1.15)
+        sh_esc = sh_info.get("escalated_legs") or []
+        sh_col = "#b91c1c" if sh_esc else "#b45309"
+        esc_txt = f" [{', '.join(sh_esc)}]" if sh_esc else ""
+        sh_badge = f' &bull; <span style="font-weight:700; color:{sh_col};">Self-Heal: {sh_w:.2f}x{esc_txt}</span>'
+
     # Actions values
     entry_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
     accum_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
@@ -415,7 +424,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
             {hit_rate_str} Composite
           </div>
           <div style="font-size:11px; color:#475569; margin-top:2px;">
-            Bias Adj: <strong style="color:#0f172a;">{bias_offset:+.2f} pts</strong> &bull; Streak: {streak}{pring_badge}
+            Bias Adj: <strong style="color:#0f172a;">{bias_offset:+.2f} pts</strong> &bull; Streak: {streak}{pring_badge}{sh_badge}
           </div>
         </td>
 
@@ -617,8 +626,20 @@ def convert_report_markdown_to_html(
             formatted_lines.append('</ul>')
             
         panel_content = "\n".join(formatted_lines)
-        
-        panel_html = f"""
+        if "STRATEGIC DESK COMMENTARY" in sec_title.upper():
+            panel_html = f"""
+  <details style="background-color:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #2563eb; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <summary style="cursor:pointer; background-color:#f8fafc; padding:11px 16px; font-size:13px; font-weight:700; color:#0f172a; list-style:none;">
+      &#128202; {sec_title} <span style="font-size:11px; color:#2563eb; font-weight:600; margin-left:8px;">(Click to expand)</span>
+    </summary>
+    <div style="padding:14px 16px; color:#1e293b; font-size:13px; line-height:1.6; border-top:1px solid #e2e8f0;">
+      {panel_content}
+    </div>
+  </details>
+"""
+            body_panels.insert(0, panel_html)
+        else:
+            panel_html = f"""
   <div style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
     <div style="background-color:#f8fafc; border-bottom:1px solid #e2e8f0; padding:11px 16px; display:flex; justify-content:space-between; align-items:center;">
       <div style="font-size:14px; font-weight:700; color:#0f172a; letter-spacing:-0.2px;">📊 {sec_title}</div>
@@ -629,7 +650,7 @@ def convert_report_markdown_to_html(
     </div>
   </div>
 """
-        body_panels.append(panel_html)
+            body_panels.append(panel_html)
 
     full_body = "\n".join(body_panels)
     intelligence_banner_html = render_intelligence_banner(kpis)
