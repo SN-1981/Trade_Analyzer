@@ -98,7 +98,7 @@ To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed 
 
 | File | Key Classes / Functions | Exact Responsibilities & State |
 |---|---|---|
-| `mobile_desktop_runner.py` | `refresh_mcp_bridge()`, `run_interval()`, `SafeHTTPHandler`, scheduler loop | Refreshes Kite Remote MCP (`15s` timeout) & NSE MCPs into `mcp_live_feed.json`; flags `STALE_BRIDGE_CACHE` / `WARN` on fallback; runs `08:45`/`20:45` and `09:15–15:30` intervals; serves loopback HTTP `127.0.0.1:8080`. |
+| `mobile_desktop_runner.py` | `refresh_mcp_bridge()`, `run_interval()`, `SafeHTTPHandler`, scheduler loop | Refreshes Kite Remote MCP (`15s` timeout) & NSE MCPs into `mcp_live_feed.json`; flags `STALE_BRIDGE_CACHE` / `WARN` on fallback; runs `08:45`/`20:45` and `09:20–15:30` intervals; serves loopback HTTP `127.0.0.1:8080`. |
 | `kite_mcp_server.py` | `ReadOnlyKiteConnectProxy`, `query_kite_remote_mcp()`, `fetch_nifty_option_chain_with_oi()`, `fetch_forward_horizon_chains()`, `fetch_stock_futures_derivatives()` | Enforces read-only Kite access; fetches `ATM ± 8` option chain OI, multi-expiry `WK1`–`M3` chains, and stock-specific futures OI/basis with `15s` MCP timeout. |
 | `forecast_engine.py` | `ForecastEngine`, `GannSquare9`, `walkforward_ols()`, `quantile_bands()`, `evaluate_realized_forecast()` | Computes overnight gap prediction, stores `previous_close` explicitly, updates EWMA sigma & bounded (`±25 pts`) EMA Bayesian bias (`TODO-P30`), applies context-aware Gann Square of 9 modifiers, and renders Forward Multi-Horizon Strike Forecasts with `Forecast / Entry Date`, `Breakeven Band`, and Desk/Feedback overlay (`TODO-P29`). |
 | `cycle_regime_analyzer.py` | `CycleRegimeAnalyzer`, `compute_hurst_exponent()`, `compute_fld_indicator()` | Computes Hurst $H$ from 6M Nifty daily closes (seeded via Bhavcopy MCP) for `band_width_factor`, plus FLD opening bias (`FLD_BULLISH_GO` / `FLD_BEARISH_GO` / fade). |
@@ -195,7 +195,7 @@ To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O
 | Time (IST) | Trigger | Actions Executed |
 |---|---|---|
 | **08:45 AM / 09:02 AM** | Pre-Market Overnight Eval | Refresh MCP bridge → grade prior `20:45` forecast → emit `08:45` `is_overnight_prod` forecast, opening FLD/Gann levels, and calibrate today's `adaptive_thresholds` if missing. |
-| **09:15 AM – 15:30 PM** | 15-Min Intraday Cycle | Refresh MCP bridge (`15s` Kite timeout) → MTM open strangles & swings → evaluate anti-churn roll rules (only if `>= 09:15` and outside cooldown) → update OI Matrix / `STOCK_FNO` / Feedback Loop → assemble 6-section report → send HTML email + `<200B` push alert. |
+| **09:20 AM – 15:30 PM** | 15-Min Intraday Cycle | Refresh MCP bridge (`15s` Kite timeout) → MTM open strangles & swings → evaluate anti-churn roll rules (only if `>= 09:20` and outside cooldown) → update OI Matrix / `STOCK_FNO` / Feedback Loop → assemble 6-section report → send HTML email + `<200B` push alert. |
 | **15:00 PM** | Expiry-Day Callout | Emit `[EXPIRY_CALLOUT]` warning for any same-day expiring options legs. |
 | **15:15 PM** | Expiry Auto-Settlement | Auto-settle remaining expiry-day legs as `EXPIRED_SETTLED` with full NSE charges + net `31.20%` tax. |
 | **20:45 PM** | Post-Market Overnight Forecast | Seed/refresh Bhavcopy 6M closes → evaluate realized close vs morning forecast → run Walk-Forward OLS / Bayesian Bias / EWMA Sigma / Gann Sq9 / Forward Strike forecasts (`WK1`/`WK2`/`M1`). |

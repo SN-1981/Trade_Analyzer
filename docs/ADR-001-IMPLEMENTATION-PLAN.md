@@ -47,7 +47,7 @@ Android App (Kotlin)
 
 ### P1: Background Execution & Exact IST Scheduling *(2 weeks)*
 - **Hybrid Scheduler (avoids WorkManager 10 min/day expedited quota exhaustion):**
-  - Use `AlarmManager.setExactAndAllowWhileIdle()` for exact IST milestones (`09:02`, `09:10`, `09:15`, ..., `15:30`, `16:30`, `20:45`).
+  - Use `AlarmManager.setExactAndAllowWhileIdle()` for exact IST milestones (`09:02`, `09:10`, `09:20`, ..., `15:30`, `16:30`, `20:45`).
   - Receiver immediately enqueues an expedited `OneTimeWorkRequest` (`IntervalWorker`) holding a brief `PARTIAL_WAKE_LOCK` (released in `finally`).
   - `PeriodicWorkRequest` (15-min flex) acts only as a safety watchdog for missed alarms.
 - **Notifications:** Map `dispatch_native_alert` to `NotificationCompat.Builder` on `IMPORTANCE_HIGH` channel (`POST_NOTIFICATIONS` on Android 13+).
@@ -65,8 +65,8 @@ Android App (Kotlin)
 - **Gate:** Cold reboot test restores scheduled alarms automatically.
 
 ### P4: Battery & Memory Optimization *(1 week)*
-- Add `BatteryManager` listener: if battery `< 20%` and not charging, throttle non-critical mid-day intervals while preserving `09:02`, `09:10`, `09:15`, `15:30`, and `20:45`.
-- **Battery & Quota Guard for Multi-Horizon Scans:** `fetch_forward_horizon_chains()` (up to 5 expiries: `WK1`/`WK2`/`M1`/`M2`/`M3`) must **only** execute on key milestones (`09:15`, `15:30`, `16:30`, `20:45`), never on every 15-min `IntervalWorker` tick, to stay well within WorkManager's 10 min/day expedited quota. By contrast, `fetch_stock_futures_derivatives()` is a single batch `mode="quote"` call and is safe inside regular `refresh_mcp_bridge()` intervals.
+- Add `BatteryManager` listener: if battery `< 20%` and not charging, throttle non-critical mid-day intervals while preserving `09:02`, `09:10`, `09:20`, `15:30`, and `20:45`.
+- **Battery & Quota Guard for Multi-Horizon Scans:** `fetch_forward_horizon_chains()` (up to 5 expiries: `WK1`/`WK2`/`M1`/`M2`/`M3`) must **only** execute on key milestones (`09:20`, `15:30`, `16:30`, `20:45`), never on every 15-min `IntervalWorker` tick, to stay well within WorkManager's 10 min/day expedited quota. By contrast, `fetch_stock_futures_derivatives()` is a single batch `mode="quote"` call and is safe inside regular `refresh_mcp_bridge()` intervals.
 - Enforce ADR-001 RSS targets: **`< 150 MB` active**, **`< 50 MB` idle** (lazy-import HTML/chart modules only when rendering).
 - **Gate:** Android Profiler / `dumpsys meminfo` confirms `< 150 MB` peak RSS and `~8–12%/day` battery target.
 

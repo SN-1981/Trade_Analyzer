@@ -203,7 +203,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 | :-: | :-: | :--- | :-: |
 | 0 | **09:02 AM** | Pre-Open Gap & Indicative Equilibrium Discovery | **YES** |
 | 0B | **09:10 AM** | Locked Pre-Open Equilibrium & Pre-Bell Directive Surveillance | **YES** |
-| 1 | **09:15 AM** | Opening Tick & Dynamic Strangle Entry | No |
+| 1 | **09:20 AM** | Post-Open Tick & Strangle Calibration | No |
 | 2–3 | **09:30 / 09:45 AM** | Intraday Surveillance Slices #2, #3 | No |
 | 4 | **10:00 AM** | Hourly Audit #4 (Decay Velocity Check) | **YES** |
 | 5–7 | **10:15–10:45 AM** | Morning Slices #5, #6, #7 | No |
