@@ -72,8 +72,9 @@ class DerivativesEngine:
     @staticmethod
     def compute_max_pain(strikes_oi: List[Dict[str, Any]]) -> float:
         """
-        Computes Max Pain strike where option writers face minimum cumulative payout:
-        Pain(K) = sum(max(0, K - Strike_i) * PE_OI_i) + sum(max(0, Strike_i - K) * CE_OI_i)
+        V-19: Computes Max Pain strike where option buyers' cumulative intrinsic payout
+        (equivalently, option writers' cumulative expiry liability) is minimized:
+        Pain(K) = sum(max(0, K - Strike_i) * CE_OI_i) + sum(max(0, Strike_i - K) * PE_OI_i)
         """
         if not strikes_oi:
             return 0.0
@@ -112,12 +113,11 @@ class DerivativesEngine:
         return round(float(pe_iv_25d) - float(ce_iv_25d), 2)
 
     @staticmethod
-    def compute_net_gex(options_chain: List[Dict[str, Any]], spot_price: float) -> float:
+    def compute_net_gex(options_chain: List[Dict[str, Any]], spot_price: float, default_lot_size: int = 65) -> float:
         """
-        Computes Net Gamma Exposure (in ₹ Crores per 1% move):
-        GEX_net = sum( (Gamma_CE * OI_CE - Gamma_PE * OI_PE) * S^2 * 0.01 ) / 1e7
-        Positive = Long Gamma / Mean-Reverting.
-        Negative = Short Gamma / Volatility Expansion Cascade.
+        V-11: Computes indicative Net Gamma Exposure (in Rs. Crores per 1% move, dealer long-CE/short-PE convention):
+        GEX_net = sum( (Gamma_CE * OI_CE * lot_size - Gamma_PE * OI_PE * lot_size) * S^2 * 0.01 ) / 1e7.
+        Excludes strikes lacking gamma (computes BSM gamma when strike & dte_days provided; never uses 0.0001).
         """
         if spot_price <= 0 or not options_chain:
             return 0.0
@@ -126,13 +126,30 @@ class DerivativesEngine:
         net_gamma_val = 0.0
 
         for leg in options_chain:
-            gamma = float(leg.get("gamma", 0.0001))
+            gamma_raw = leg.get("gamma")
+            if gamma_raw is None:
+                strike = float(leg.get("strike_price") or leg.get("strike") or 0.0)
+                dte_d = float(leg.get("dte_days") or 0.0)
+                if strike > 0 and dte_d > 0:
+                    try:
+                        from options_greeks import OptionGreeksEngine
+                        import math as _m
+                        t_y = max(dte_d / 365.0, 0.25 / 365.0)
+                        iv_v = float(leg.get("iv") or 0.15)
+                        d1 = (_m.log(spot_price / strike) + (0.065 + 0.5 * iv_v * iv_v) * t_y) / (iv_v * _m.sqrt(t_y))
+                        gamma_raw = OptionGreeksEngine.norm_pdf(d1) / (spot_price * iv_v * _m.sqrt(t_y))
+                    except Exception:
+                        gamma_raw = None
+            if gamma_raw is None:
+                continue
+            gamma = float(gamma_raw)
             oi = float(leg.get("oi", 0.0))
+            l_size = int(leg.get("lot_size") or default_lot_size)
             is_ce = leg.get("option_type", "CE").upper() == "CE"
             if is_ce:
-                net_gamma_val += gamma * oi * spot_sq_factor
+                net_gamma_val += gamma * oi * l_size * spot_sq_factor
             else:
-                net_gamma_val -= gamma * oi * spot_sq_factor
+                net_gamma_val -= gamma * oi * l_size * spot_sq_factor
 
         return round(net_gamma_val, 2)
 

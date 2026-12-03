@@ -8,11 +8,15 @@ secrets.json
 
 # Database (contains live portfolio state — never commit)
 portfolio.db
-portfolio.db-wal
-portfolio.db-shm
+portfolio.db.*
+portfolio.db-*
+portfolio_backup_*.db
 
-# MCP live feed (ephemeral, regenerated each session)
+# Ephemeral runtime & generated snapshots
 mcp_live_feed.json
+current_interval.*
+portfolio_state.json
+llm_usage.json
 
 # Log directories
 logs/

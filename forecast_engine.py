@@ -461,10 +461,14 @@ class ForecastEngine:
         # 4. Composite Success Score (CSS %)
         css = round((0.50 * (directional_hit * 100.0)) + (0.50 * amp_acc), 2)
 
-        # 5. Continuous Exponential Bias Update (bounded to [-25.0, +25.0] pts against outage spikes)
+        # 5. Continuous Exponential Bias Update (V-21: gated on outage/outlier error > 250 pts; bounded [-25, +25])
         prior_bias = float(forecast.get("bias_offset_applied", 0.0))
-        raw_new_bias = ((1.0 - cls.ALPHA_BIAS) * prior_bias) + (cls.ALPHA_BIAS * error_pts)
-        new_bias = round(max(-25.0, min(25.0, raw_new_bias)), 2)
+        bias_gated = abs(error_pts) > 250.0
+        if bias_gated:
+            new_bias = round(max(-25.0, min(25.0, prior_bias)), 2)
+        else:
+            raw_new_bias = ((1.0 - cls.ALPHA_BIAS) * prior_bias) + (cls.ALPHA_BIAS * error_pts)
+            new_bias = round(max(-25.0, min(25.0, raw_new_bias)), 2)
 
         notes = f"Realized Gap: {realized_gap:+.2f} pts vs Pred: {predicted_gap:+.2f} pts | Error: {error_pts:+.2f} pts"
 
@@ -477,6 +481,7 @@ class ForecastEngine:
             "amplitude_accuracy_pct": amp_acc,
             "composite_success_score": css,
             "new_bias_offset": new_bias,
+            "bias_gated": bias_gated,
             "notes": notes
         }
 
@@ -490,13 +495,19 @@ class ForecastEngine:
         if not recent_evaluations:
             return {
                 "total_forecasts": 0,
-                "directional_accuracy_7d": 100.0,
-                "amplitude_accuracy_7d": 80.0,
-                "composite_success_7d": 90.0,
-                "directional_accuracy_30d": 100.0,
-                "composite_success_30d": 90.0,
-                "all_time_hit_rate": 100.0,
-                "current_bias_offset": current_bias_offset
+                "directional_accuracy_7d": None,
+                "amplitude_accuracy_7d": None,
+                "composite_success_7d": None,
+                "directional_accuracy_30d": None,
+                "composite_success_30d": None,
+                "all_time_hit_rate": None,
+                "current_bias_offset": round(current_bias_offset, 2),
+                "ci_95_low": None,
+                "ci_95_high": None,
+                "naive_zero_mae": None,
+                "model_mae": None,
+                "skill_score": None,
+                "brier_score": None,
             }
 
         evals_7d = recent_evaluations[:7]
@@ -510,16 +521,58 @@ class ForecastEngine:
         css_30d = round(sum(e["composite_success_score"] for e in evals_30d) / len(evals_30d), 2)
 
         all_dir = round((sum(e["directional_hit"] for e in recent_evaluations) / len(recent_evaluations)) * 100.0, 2)
+        n_tot = len(recent_evaluations)
+        p_hat = all_dir / 100.0
+        se = math.sqrt(max(0.0, p_hat * (1.0 - p_hat) / n_tot)) if n_tot > 0 else 0.0
+        ci_low = round(max(0.0, (p_hat - 1.96 * se) * 100.0), 2)
+        ci_high = round(min(100.0, (p_hat + 1.96 * se) * 100.0), 2)
+
+        abs_errs = [abs(float(e.get("absolute_error_pts", 0.0) or 0.0)) for e in recent_evaluations]
+        real_gaps = [abs(float(e.get("realized_gap_pts", 0.0) or 0.0)) for e in recent_evaluations]
+        model_mae = round(sum(abs_errs) / n_tot, 2) if n_tot > 0 else None
+        naive_mae = round(sum(real_gaps) / n_tot, 2) if n_tot > 0 else None
+        skill_score = round(1.0 - (model_mae / naive_mae), 4) if (naive_mae and naive_mae > 0 and model_mae is not None) else None
+
+        # Proper Brier score for directional probability (p=0.5 if confidence absent)
+        brier_terms = []
+        for e in recent_evaluations:
+            conf = float(e.get("confidence_score", 50.0) or 50.0) / 100.0
+            conf = max(0.05, min(0.95, conf))
+            y = 1.0 if int(e.get("directional_hit", 0) or 0) == 1 else 0.0
+            brier_terms.append((conf - y) ** 2)
+        brier_score = round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None
 
         return {
-            "total_forecasts": len(recent_evaluations),
+            "total_forecasts": n_tot,
             "directional_accuracy_7d": dir_7d,
             "amplitude_accuracy_7d": amp_7d,
             "composite_success_7d": css_7d,
             "directional_accuracy_30d": dir_30d,
             "composite_success_30d": css_30d,
             "all_time_hit_rate": all_dir,
-            "current_bias_offset": round(current_bias_offset, 2)
+            "current_bias_offset": round(current_bias_offset, 2),
+            "ci_95_low": ci_low,
+            "ci_95_high": ci_high,
+            "naive_zero_mae": naive_mae,
+            "model_mae": model_mae,
+            "skill_score": skill_score,
+            "brier_score": brier_score,
+        }
+
+    @classmethod
+    def walkforward_backtest(cls, evaluations: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """V-23: Evaluates out-of-sample walk-forward forecast metrics against naive zero-gap baseline."""
+        if not evaluations:
+            return {"n": 0, "hit_rate_pct": None, "model_mae": None, "naive_mae": None, "skill_score": None, "brier_score": None}
+        res = cls.calculate_rolling_metrics(evaluations)
+        return {
+            "n": res["total_forecasts"],
+            "hit_rate_pct": res["all_time_hit_rate"],
+            "ci_95": (res["ci_95_low"], res["ci_95_high"]),
+            "model_mae": res["model_mae"],
+            "naive_mae": res["naive_zero_mae"],
+            "skill_score": res["skill_score"],
+            "brier_score": res["brier_score"],
         }
 
     @classmethod
@@ -704,10 +757,16 @@ class ForecastEngine:
             )
 
         if rolling_metrics:
+            def _fmt_pct(v: Any) -> str:
+                return "n/a (n=0)" if v is None else f"**{float(v):.1f}%**"
+            d7 = _fmt_pct(rolling_metrics.get("directional_accuracy_7d"))
+            d30 = _fmt_pct(rolling_metrics.get("directional_accuracy_30d"))
+            dall = _fmt_pct(rolling_metrics.get("all_time_hit_rate"))
+            c7 = "n/a (n=0)" if rolling_metrics.get("composite_success_7d") is None else f"{float(rolling_metrics['composite_success_7d']):.1f}%"
             md.append(
-                f"| **Rolling Accuracy Spectrum** | 7-Day Hit Rate: **{rolling_metrics.get('directional_accuracy_7d', 100.0):.1f}%** | "
-                f"30-Day Hit Rate: **{rolling_metrics.get('directional_accuracy_30d', 100.0):.1f}%** | "
-                f"All-Time Directional Success: **{rolling_metrics.get('all_time_hit_rate', 100.0):.1f}%** (7d CSS: {rolling_metrics.get('composite_success_7d', 90.0):.1f}%) |"
+                f"| **Rolling Accuracy Spectrum** | 7-Day Hit Rate: {d7} | "
+                f"30-Day Hit Rate: {d30} | "
+                f"All-Time Directional Success: {dall} (7d CSS: {c7}) |"
             )
 
         if latest_forecast:

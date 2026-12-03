@@ -11,6 +11,7 @@ V-04 & V-05: Config-Driven Transaction Cost Model & Income-Tax Profile
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
+import os
 from typing import Any, Dict, List, Optional, Union
 
 STT_EFFECTIVE_2026 = date(2026, 4, 1)
@@ -134,10 +135,10 @@ class CostModel:
 class TaxProfile:
     """Config-driven Indian F&O and Equity Capital Gains tax profile (ITA 1961 & ITA 2025)."""
 
-    regime: str = "new"
-    marginal_rate: float = 0.30
-    surcharge_rate: float = 0.0
-    cess_rate: float = 0.04
+    regime: str = os.getenv("SUTRANA_TAX_REGIME", "new")
+    marginal_rate: float = float(os.getenv("SUTRANA_MARGINAL_RATE", "0.30"))
+    surcharge_rate: float = float(os.getenv("SUTRANA_SURCHARGE_RATE", "0.0"))
+    cess_rate: float = float(os.getenv("SUTRANA_CESS_RATE", "0.04"))
     stcg_rate: float = 0.20
     ltcg_rate: float = 0.125
     ltcg_exemption_inr: float = 125000.0
@@ -172,13 +173,13 @@ class TaxProfile:
         self,
         stcg_pnls: List[float],
         ltcg_pnls: Optional[List[float]] = None,
-        total_costs: float = 0.0,
+        non_stt_costs: float = 0.0,
     ) -> Dict[str, Any]:
         """
         Equity capital gains with STCL set-off vs STCG/LTCG and LTCG Rs. 1.25L exemption.
-        Cites Sec 111A/112A (ITA 1961) & Sec 196/198 (Income-tax Act 2025, effective 1-Apr-2026).
+        STT is explicitly NOT deducted from capital gains per Sec 48 / Sec 111A/112A / Sec 196/198 ITA 2025.
         """
-        net_stcg = sum(float(x or 0.0) for x in stcg_pnls) - float(total_costs or 0.0)
+        net_stcg = sum(float(x or 0.0) for x in stcg_pnls) - float(non_stt_costs or 0.0)
         net_ltcg = sum(float(x or 0.0) for x in (ltcg_pnls or []))
 
         if net_stcg < 0.0 and net_ltcg > 0.0:

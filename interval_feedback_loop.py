@@ -41,8 +41,9 @@ class InterIntervalFeedbackLoop:
                     data = json.load(f)
                 if isinstance(data, dict) and "nifty_spot" in data:
                     return data
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError) as _e:
+            import logging as _logging
+            _logging.getLogger("sutrana").debug("get_prior_interval_state notice: %s", _e)
         return None
 
     @staticmethod
@@ -783,8 +784,8 @@ class InterIntervalFeedbackLoop:
             })
             with open(journal_path, "w", encoding="utf-8") as f:
                 json.dump(records, f, indent=2)
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            logging.getLogger("sutrana").debug("Failed to append feedback journal %s: %s", journal_path, exc)
 
 
 feedback_loop = InterIntervalFeedbackLoop()

@@ -3,9 +3,9 @@
 ## Test Suite
 - File: `tests/test_sutrana.py`
 - Run: `python -m unittest tests/test_sutrana.py`
-- Current: **59 tests, 59/59 passing** (`test_01`–`test_59`)
+- Current: **62 tests, 62/62 passing** (`test_01`–`test_62`)
 
-## Recent Coverage Additions (`test_39`–`test_59`)
+## Recent Coverage Additions (`test_39`–`test_62`)
 | Test | Area |
 |---|---|
 | `test_39` | Target-achieved swings: Strong Hold Runner (`HOLD`) vs `TARGET_ACHIEVED_EXIT` |
@@ -29,6 +29,9 @@
 | `test_57` | `V-15/V-16`: `NO_DATA` spot/VIX providers & `adaptive_thresholds.vix_source` tracking |
 | `test_58` | `V-06`: Bracketed IV solver `>=99.9%` round-trip accuracy & `n/a` display on `FALLBACK_VIX` |
 | `test_59` | `TODO-P31`: Underlying-scoped `PutWall`/`CallWall` guard (NIFTY wall never holds BANKNIFTY roll) |
+| `test_60` | `V-03/V-16`: BANKNIFTY last-Tuesday monthly expiry & `SEED`/`UNKNOWN` `adaptive_thresholds.vix_source` |
+| `test_61` | `V-08..V-14`: Per-underlying deltas, IST DTE, `lots*lot_size`, GEX `lot_size`, VWAP proxy, pop std BB, rollover `NO_DATA` |
+| `test_62` | `V-07, V-18..V-24`: Black-76 forward pricing, `n/a (n=0)`, max-pain docstring, gated bias, CI/Brier/skill, walk-forward, LLM model audit |
 
 ## Planned Kite v3 Integration Tests (`TODO-P20`–`P23`)
 - Mocked `GET /instruments/NFO` CSV parser & `08:30 AM` daily cache hit/miss.
@@ -60,6 +63,7 @@
 | test_19 | Forecast engine & closed-loop learning |
 | test_20 | SQLite zero-loss migration |
 | test_25 | Proactive roll triggers & realized ledger |
+| test_26–test_63 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29` (`63/63` pass in temp DB) |
 
 ## Known Failure
 - `test_11_startup_seeding_and_afterhours_tape`: `bridge is None` — Kite/MCP unavailable outside market hours. Not a code bug; expected behavior.

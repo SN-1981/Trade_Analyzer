@@ -93,7 +93,23 @@ class RolloverTransitionAnalyzer:
                         spot_price = float(bridge.get("nifty_50") or 0.0)
                 except Exception:
                     pass
-        spot_price = spot_price or 25000.0
+        if not spot_price or float(spot_price) <= 0:
+            return {
+                "status": "NO_DATA",
+                "available": False,
+                "underlying": self.underlying,
+                "spot_price": None,
+                "term_horizons": [],
+                "total_open_interest_lots": 0,
+                "total_turnover_cr": 0.0,
+                "rollover_pace_pct": 0.0,
+                "far_month_2_3m_share_pct": 0.0,
+                "calendar_spread_pts": 0.0,
+                "annualized_cost_of_carry_pct": 0.0,
+                "market_structure": "NO_DATA",
+                "rollover_stance": "NO_DATA",
+            }
+        spot_price = float(spot_price)
         today = date.today()
         # Dynamic baseline expiries if options_term_expiries.json is absent
         known_expiries = [
@@ -234,6 +250,8 @@ class RolloverTransitionAnalyzer:
         feedback: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Renders term structure analysis into canonical Markdown audit grid with optional desk & feedback overlay."""
+        if analysis.get("status") == "NO_DATA" or not analysis.get("term_horizons"):
+            return "### TERM-STRUCTURE EXPIRY ROLLOVER & 2–3 MONTH MONEY MIGRATION\n* **Status:** `NO_DATA` — live index spot unavailable.\n"
         md = []
         md.append("### TERM-STRUCTURE EXPIRY ROLLOVER & 2–3 MONTH MONEY MIGRATION")
         md.append(f"* **Underlying Index:** `{analysis['underlying']}` | Spot Reference: ₹{analysis['spot_price']:,.2f}")

@@ -251,7 +251,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
         hit_rate = rolling.get("hit_rate_7d")
     if hit_rate is None:
         hit_rate = rolling.get("composite_success_pct")
-    hit_rate_str = f"{float(hit_rate):.1f}%" if hit_rate is not None else "N/A"
+    hit_rate_str = f"{float(hit_rate):.1f}%" if hit_rate is not None else "n/a (n=0)"
     bias_offset = rolling.get("current_bias_offset") if rolling.get("current_bias_offset") is not None else rolling.get("rolling_bias_offset", 0.0)
     streak = rolling.get("streak_count", 0)
     pring_k = ((kpis.get("inter_interval_feedback") or {}).get("pring_special_k") or {})
