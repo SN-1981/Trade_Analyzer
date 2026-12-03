@@ -264,15 +264,25 @@ class RolloverTransitionAnalyzer:
             if not a_legs and not c_legs:
                 return "—", "—", "—", "—"
 
+            def _short_strike(item: Dict[str, Any]) -> str:
+                nm = str(item.get("name") or item.get("leg_name") or "").strip()
+                k_val = item.get("strike_price")
+                ot_val = str(item.get("option_type") or "").upper()
+                if k_val and float(k_val) > 0 and ot_val in ("CE", "PE"):
+                    return f"{int(float(k_val)):,} {ot_val}"
+                return nm.replace("Nifty ", "").replace("Bank Nifty ", "BN ")
+
             act_parts = []
             if a_legs:
                 ent_times = [str(l.get("entered_at") or "")[11:16] for l in a_legs if str(l.get("entered_at") or "")[11:16]]
                 t_tag = f" @{ent_times[-1]}" if ent_times else ""
-                act_parts.append(f"🟢 {len(a_legs)} Active{t_tag}")
+                a_strikes = ", ".join(_short_strike(l) for l in a_legs)
+                act_parts.append(f"🟢 {len(a_legs)} Active ({a_strikes}){t_tag}")
             if c_legs:
                 cl_times = [str(t.get("closed_at") or "")[11:16] for t in c_legs if str(t.get("closed_at") or "")[11:16]]
                 c_tag = f" @{cl_times[-1]}" if cl_times else ""
-                act_parts.append(f"🔄 {len(c_legs)} Exited{c_tag}")
+                c_strikes = ", ".join(_short_strike(t) for t in c_legs)
+                act_parts.append(f"🔄 {len(c_legs)} Exited ({c_strikes}){c_tag}")
             desk_str = " / ".join(act_parts)
 
             d15_vals = []
