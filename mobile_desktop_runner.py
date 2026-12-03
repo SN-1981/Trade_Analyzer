@@ -1406,7 +1406,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     # 4. Morning Reconciliation & 09:10 AM Locked Pre-Open Convergence
     latest_eval = None
     pre_market_audit = None
-    if "09:02" in timestamp_str or "09:10" in timestamp_str or "09:15" in timestamp_str or interval_num in (0, 1):
+    if "09:02" in timestamp_str or "09:10" in timestamp_str or "09:15" in timestamp_str or "09:20" in timestamp_str or interval_num in (0, 1):
         pending = portfolio.get_pending_forecasts(target_date=current_date_str, target_interval=interval_num)
         if not pending and interval_num in (0, 1):
             pending = portfolio.get_pending_forecasts(target_date=current_date_str, target_interval=0)
@@ -1539,7 +1539,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 f"Evaluated {_df['horizon_label']} ({_df['target_expiry']}): Contained={_df['contained']} | Net={_df['realized_net_pts']:+.2f} pts"
             )
         fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
-        is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
+        is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "09:20", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
         if is_fwd_milestone and (is_trading_day or "--test" in sys.argv):
             from kite_mcp_server import fetch_forward_horizon_chains
             _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15)
@@ -1818,7 +1818,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         sub_parts = [f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
 
         # 3-Phase Dynamic Intelligence Detection
-        is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15")) or interval_num in (0, 1)
+        is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
         is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
         if not is_morning_recon and not is_after_hours and interval_num == 0:
             if "PM" in timestamp_str:
@@ -1889,7 +1889,7 @@ def convert_all_markdown_reports():
 MASTER_TIMETABLE = [
     ("09:02", 0, "09:02 AM"),
     ("09:10", 0, "09:10 AM"),
-    ("09:15", 1, "09:15 AM"),
+    ("09:20", 1, "09:20 AM"),
     ("09:30", 2, "09:30 AM"),
     ("09:45", 3, "09:45 AM"),
     ("10:00", 4, "10:00 AM"),
@@ -1922,7 +1922,7 @@ MASTER_TIMETABLE = [
 SCHEDULE_DESCRIPTIONS = {
     "09:02": "09:02 AM Pre-Open Gap & Equilibrium",
     "09:10": "09:10 AM Locked Pre-Open Equilibrium & Pre-Bell Directives",
-    "09:15": "09:15 AM Opening Tick & Strangle Entry",
+    "09:20": "09:20 AM Post-Open Tick & Strangle Calibration",
     "09:30": "09:30 AM Intraday Slice #2",
     "09:45": "09:45 AM Intraday Slice #3",
     "10:00": "10:00 AM Hourly Audit #4 (Decay Velocity)",

@@ -298,7 +298,7 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     n_spot = kpis.get("nifty_spot", 0.0)
     pre_market_audit = kpis.get("pre_market_audit") or {}
 
-    is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15")) or interval_num in (0, 1)
+    is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
     is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
     if not is_morning_recon and not is_after_hours and interval_num == 0:
         if "PM" in timestamp_str:
