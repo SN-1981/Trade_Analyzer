@@ -921,11 +921,13 @@ class ForecastEngine:
             ce_delta = 0.0
             pe_delta = 0.0
             if OptionGreeksEngine is not None:
+                from exchange_specs import current_lot_size
+                _nifty_lot = current_lot_size("NIFTY")
                 g_ce = OptionGreeksEngine.calculate_leg_greeks(
-                    spot_price, float(best_ce["strike"]), dte, "CE", float(best_ce["ltp"]), lot_qty=75, default_vix=india_vix
+                    spot_price, float(best_ce["strike"]), dte, "CE", float(best_ce["ltp"]), lot_qty=_nifty_lot, default_vix=india_vix
                 )
                 g_pe = OptionGreeksEngine.calculate_leg_greeks(
-                    spot_price, float(best_pe["strike"]), dte, "PE", float(best_pe["ltp"]), lot_qty=75, default_vix=india_vix
+                    spot_price, float(best_pe["strike"]), dte, "PE", float(best_pe["ltp"]), lot_qty=_nifty_lot, default_vix=india_vix
                 )
                 ce_theta = abs(float(g_ce.get("contract_theta_daily", 0.0)))
                 pe_theta = abs(float(g_pe.get("contract_theta_daily", 0.0)))

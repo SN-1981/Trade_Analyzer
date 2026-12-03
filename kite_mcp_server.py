@@ -1477,7 +1477,7 @@ if USE_FASTMCP and mcp:
         return get_strangle_chain_impl(underlying, call_strike, put_strike, expiry)
 
     @mcp.tool()
-    def calculate_options_decay(entry_prem: float, current_prem: float, lot_size: int = 75) -> Dict[str, Any]:
+    def calculate_options_decay(entry_prem: float, current_prem: float, lot_size: int = 65) -> Dict[str, Any]:
         return calculate_options_decay_impl(entry_prem, current_prem, lot_size)
 
     @mcp.tool()

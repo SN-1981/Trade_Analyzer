@@ -324,7 +324,7 @@ class PortfolioManager:
                 ("strike_price", "REAL DEFAULT 0.0"),
                 ("option_type", "TEXT DEFAULT 'CE'"),
                 ("lots", "INTEGER DEFAULT 1"),
-                ("lot_size", "INTEGER DEFAULT 75"),
+                ("lot_size", f"INTEGER DEFAULT {current_lot_size('NIFTY')}"),
                 ("instrument_id", "TEXT DEFAULT ''")
             ]
             for col_name, col_def in new_cols:
@@ -373,19 +373,21 @@ class PortfolioManager:
         """
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            # Nifty legs: lot_qty 25 -> 75, min_margin 60000 -> 150000
+            nifty_lot = current_lot_size("NIFTY")
+            banknifty_lot = current_lot_size("BANKNIFTY")
+            # Nifty legs: legacy lot_qty 25 -> current lot size (65 from Jan-2026), min_margin 60000 -> 150000
             cur.execute("""
                 UPDATE options_legs
-                SET lot_qty = 75, min_margin_inr = 150000.0
+                SET lot_qty = ?, lot_size = ?, min_margin_inr = 150000.0
                 WHERE (name LIKE 'Nifty %') AND lot_qty = 25
-            """)
+            """, (nifty_lot, nifty_lot))
             nifty_updated = cur.rowcount
-            # Bank Nifty legs: lot_qty 15 -> 30, min_margin 65000 -> 90000
+            # Bank Nifty legs: legacy lot_qty 15 -> current lot size (30), min_margin 65000 -> 90000
             cur.execute("""
                 UPDATE options_legs
-                SET lot_qty = 30, min_margin_inr = 90000.0
+                SET lot_qty = ?, lot_size = ?, min_margin_inr = 90000.0
                 WHERE (name LIKE 'Bank Nifty %') AND lot_qty = 15
-            """)
+            """, (banknifty_lot, banknifty_lot))
             bank_updated = cur.rowcount
             c.commit()
             if nifty_updated or bank_updated:
