@@ -48,6 +48,7 @@
 | FR-41 | Term-Structure Expiry Rollover overlay with `Desk Activity (Entry/Exit)` strike labels, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`) | ✅ |
 | FR-42 | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, and expiry-matched `Desk & Feedback Callout` overlay (`TODO-P29`) | ✅ |
 | FR-43 | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized-trade dedup, & `|Δ|<=0.25` strangle strike targeting (`TODO-P30`) | ✅ |
+| FR-44 | `entered_at`-based `has_fresh_today_legs`, symmetric `>=50%` CE/PE profit harvest, & underlying-scoped OI wall guard (`TODO-P31`) | ✅ |
 
 ## Non-Functional Requirements
 - Deterministic / no-black-box ML

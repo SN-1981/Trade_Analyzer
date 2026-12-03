@@ -752,7 +752,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     # Phase E: Automated 09:15 AM Strangle Entry (or ITM sanity repair if an open leg is already ITM)
     today_str = get_ist_now().strftime("%Y-%m-%d")
-    has_fresh_today_legs = any(str(leg.get("updated_at", ""))[:10] == today_str for leg in options_legs)
+    # TODO-P31: Check entered_at (not updated_at, which changes on every 09:02/09:10/09:15 MTM tick)
+    has_fresh_today_legs = any(str(leg.get("entered_at", ""))[:10] == today_str for leg in options_legs)
 
     # Only trigger early repair here if an existing leg is strictly ITM (e.g. legacy 63,000 CE when spot is 64,787);
     # normal defensive rolls are handled in Step 3b with Delta + 50% buffer + 45m cooldown + single-wing isolation.
@@ -1164,6 +1165,27 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         if put_roll_res:
             log_telemetry("ASYMMETRIC_PUT_ROLL", f"Rolled Put wing: {put_roll_res['old_strike']} -> {put_roll_res['new_strike']} | Harvested Net: +₹{put_roll_res['harvested_net']:,.2f}")
             options_legs = portfolio.get_options_legs()
+
+    # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31: >= 50% decay on CE or PE, NIFTY or BANKNIFTY)
+    if "--test" not in sys.argv and bool(options_legs) and is_trading_day and not "--rebalance-options" in sys.argv:
+        for _h_leg in list(options_legs):
+            _hu = "BANKNIFTY" if "BANK" in str(_h_leg.get("underlying", "")).upper() else "NIFTY"
+            _hot = str(_h_leg.get("option_type", "")).upper()
+            _hep = float(_h_leg.get("entry_prem", 0.0) or 0.0)
+            _hcp = float(_h_leg.get("curr_prem", _hep) or _hep)
+            if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * 0.50:
+                _h_ok, _h_why = portfolio.can_roll_wing(_hu, _hot, hard_stop_breached=False)
+                if _h_ok:
+                    _h_decay = ((_hep - _hcp) / _hep) * 100.0
+                    _h_spot = banknifty_spot if _hu == "BANKNIFTY" else nifty_spot
+                    log_telemetry("SYMMETRIC_PROFIT_HARVEST", f"Booking {_h_decay:.1f}% decay on {_hu} {_hot} (₹{_hep:.2f} -> ₹{_hcp:.2f}) & re-centering around ₹{_h_spot:,.2f}.")
+                    options_legs = portfolio.rebalance_or_roll_strangle(
+                        nifty_spot,
+                        banknifty_spot,
+                        underlying=_hu,
+                        option_types=[_hot],
+                        width_scale=float(self_healing.get("width_scale", 1.15)),
+                    )
 
     # 3b. Anti-Churn Single-Wing Defensive Roll (Delta >= 0.35, >=50% OTM buffer consumed, or >=2.0x credit hard stop)
     # Enforces 45-min cooldown and max 1 roll/day/leg (bypassed only on >=2.0x hard stop).

@@ -284,7 +284,7 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an isolated, deterministic unit test suite (**58/58 tests passing** in `tests/test_sutrana.py` via `PORTFOLIO_DB_PATH` temp fixtures, plus `20` exchange-spec tests in `tests/test_exchange_specs.py` when run under `pytest`):
+SuTrAna includes an isolated, deterministic unit test suite (**59/59 tests passing** in `tests/test_sutrana.py` via `PORTFOLIO_DB_PATH` temp fixtures, plus `20` exchange-spec tests in `tests/test_exchange_specs.py` when run under `pytest`):
 
 ```powershell
 python -m unittest tests/test_sutrana.py
@@ -295,6 +295,6 @@ python -m unittest tests/test_sutrana.py
 * `test_05`–`test_20`: Portfolio baskets, first-class options schema, multi-MCP failover, top-10 tables, LLM telemetry, inter-interval feedback, startup seeding, email triggers, technicals, Greeks, derivatives surface, Fibonacci adaptive thresholds, forecast learning, and WAL SQLite migration.
 * `test_21`–`test_38`: `09:10 AM` equilibrium convergence, triangulated confluence, dynamic proximity, proactive roll & realized ledger, orderbook depth/VIX/breadth, forecast ledger pollution guard, Gann breakout override, OLS activation, live Kite Option Chain OI, expiry auto-settlement, forward strike forecast + containment loop, `STOCK_FNO` derivatives, and Swing `NEW_ENTRY` / Stage-2 exit.
 * `test_39`–`test_50`: Target-achieved `RUNNER_HOLD` vs `FULL_SETTLE`, anti-churn & 2-table options consolidation, missed-session guard, ATR-Renko, Ichimoku + GARCH(1,1) + Ridge/Huber OLS, No-BSM quote guard, Most Active F&O contracts, LLM truncation guard, `09:15` cap exclusion, and `TODO-P25` self-healing closed-loop feedback.
-* `test_51`–`test_58`: Options `Entered At` / `Expiry` / `15m & Trade Decay %` (`TODO-P26`), 2-tier Oversold/OI-Wall reversal guard (`TODO-P27`), Term-Structure & Forward Multi-Horizon Desk/Feedback overlays (`TODO-P28`–`P29`), bounded `±25 pts` EMA bias + realized dedup (`TODO-P30`), `V-04/V-05` `CostModel` + `TaxProfile`, `V-15/V-16` `NO_DATA` / `vix_source`, and `V-06` bracketed IV solver (`>=99.9%` round-trip accuracy & `n/a` on fallback).
+* `test_51`–`test_59`: Options `Entered At` / `Expiry` / `15m & Trade Decay %` (`TODO-P26`), 2-tier Oversold/OI-Wall reversal guard (`TODO-P27`), Term-Structure & Forward Multi-Horizon Desk/Feedback overlays (`TODO-P28`–`P29`), bounded `±25 pts` EMA bias + realized dedup (`TODO-P30`), `TODO-P31` underlying-scoped OI wall + symmetric `50%` harvest + `entered_at` open check, `V-04/V-05` `CostModel` + `TaxProfile`, `V-15/V-16` `NO_DATA` / `vix_source`, and `V-06` bracketed IV solver (`>=99.9%` round-trip accuracy & `n/a` on fallback).
 
 For architecture, requirements, and full backlog status, see [`docs/ARCHITECTURE_HLD.md`](docs/ARCHITECTURE_HLD.md), [`docs/STRATEGY_AND_LLD.md`](docs/STRATEGY_AND_LLD.md), [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md), [`docs/TESTING.md`](docs/TESTING.md), and [`sutrana_fix_status_and_todo.md`](sutrana_fix_status_and_todo.md).

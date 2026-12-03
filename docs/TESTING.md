@@ -3,9 +3,9 @@
 ## Test Suite
 - File: `tests/test_sutrana.py`
 - Run: `python -m unittest tests/test_sutrana.py`
-- Current: **58 tests, 58/58 passing** (`test_01`–`test_58`)
+- Current: **59 tests, 59/59 passing** (`test_01`–`test_59`)
 
-## Recent Coverage Additions (`test_39`–`test_58`)
+## Recent Coverage Additions (`test_39`–`test_59`)
 | Test | Area |
 |---|---|
 | `test_39` | Target-achieved swings: Strong Hold Runner (`HOLD`) vs `TARGET_ACHIEVED_EXIT` |
@@ -28,6 +28,7 @@
 | `test_56` | `V-04/V-05`: Dated 1-Apr-2026 STT (`0.15%` rupee-rounded) & aggregate F&O + equity STCL/LTCG `TaxProfile` |
 | `test_57` | `V-15/V-16`: `NO_DATA` spot/VIX providers & `adaptive_thresholds.vix_source` tracking |
 | `test_58` | `V-06`: Bracketed IV solver `>=99.9%` round-trip accuracy & `n/a` display on `FALLBACK_VIX` |
+| `test_59` | `TODO-P31`: Underlying-scoped `PutWall`/`CallWall` guard (NIFTY wall never holds BANKNIFTY roll) |
 
 ## Planned Kite v3 Integration Tests (`TODO-P20`–`P23`)
 - Mocked `GET /instruments/NFO` CSV parser & `08:30 AM` daily cache hit/miss.
