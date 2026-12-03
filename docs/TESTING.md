@@ -3,9 +3,9 @@
 ## Test Suite
 - File: `tests/test_sutrana.py`
 - Run: `python -m unittest tests/test_sutrana.py`
-- Current: **55 tests, 55/55 passing** (`test_01`–`test_55`)
+- Current: **58 tests, 58/58 passing** (`test_01`–`test_58`)
 
-## Recent Coverage Additions (`test_39`–`test_55`)
+## Recent Coverage Additions (`test_39`–`test_58`)
 | Test | Area |
 |---|---|
 | `test_39` | Target-achieved swings: Strong Hold Runner (`HOLD`) vs `TARGET_ACHIEVED_EXIT` |
@@ -25,6 +25,9 @@
 | `test_53` | Term-Structure expiry overlay (`Desk Activity`, `15m/Day` & `Since-Trade` decay %, `Feedback Risk / Exit Callout`) |
 | `test_54` | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, & Desk/Feedback overlay |
 | `test_55` | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized dedup, & `|Δ|<=0.25` strike guard |
+| `test_56` | `V-04/V-05`: Dated 1-Apr-2026 STT (`0.15%` rupee-rounded) & aggregate F&O + equity STCL/LTCG `TaxProfile` |
+| `test_57` | `V-15/V-16`: `NO_DATA` spot/VIX providers & `adaptive_thresholds.vix_source` tracking |
+| `test_58` | `V-06`: Bracketed IV solver `>=99.9%` round-trip accuracy & `n/a` display on `FALLBACK_VIX` |
 
 ## Planned Kite v3 Integration Tests (`TODO-P20`–`P23`)
 - Mocked `GET /instruments/NFO` CSV parser & `08:30 AM` daily cache hit/miss.

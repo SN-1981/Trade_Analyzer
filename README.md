@@ -64,7 +64,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 * **Top 10 Index Pillars (Heavyweights)**: HDFCBANK, RELIANCE, ICICIBANK, INFY, ITC, TCS, LT, AXISBANK, KOTAKBANK, SBIN.
   * Capital allocated: Standard tranche of ₹1,00,000 per setup (₹10,00,000 total).
   * Real-time mark-to-market gross profit/loss.
-  * Statutory capital gains deduction: **Section 111A STCG @ 20.80%** (20% base + 4% cess).
+  * Statutory capital gains deduction: **Sec 111A/112A (ITA 1961) / Sec 196/198 (Income-tax Act 2025)**: STCG @ **20.80%** (with STCL set-off) & LTCG **12.50%** above ₹1.25L, plus dated equity delivery STT (`0.10%` each side).
   * Action callouts: `HOLD`, `TARGET_ACHIEVED`, `PRE_REMOVAL_WARNING`.
 * **Flexible-Capacity Swing Equities (`4–6w` primary / `8–12w` max horizon)**: DIXON, HAL, MARUTI, BEL, TRENT, M&M, EICHERMOT, BAJAJ-AUTO, POWERGRID, MAXHEALTH, BHARTIARTL, SUNPHARMA, LTM (live-tracked with no fixed 10-stock cap).
   * Capital allocated: Standard tranche of ₹1,00,000 per setup.
@@ -75,18 +75,19 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
   * Monitors **both** Index Pillars and Swings for structural safe-floor breaches.
 
 ### C. Adaptive Options Engine, Greeks Sensitivity & Intelligent Strike Migration
-* **2026 Revised Lot Sizes**: Nifty = 75, Bank Nifty = 30.
-* **F&O Business Taxation**: Flat 30% slab + 4% cess = **31.20%**.
-* **Quantitative Option Greeks & Sensitivity Matrix**:
-  * **Delta (Δ)**: First-order directional price sensitivity; position delta measures exact underlying share equivalent exposure to maintain delta neutrality.
-  * **Gamma (Γ)**: Second-order curvature (acceleration of delta). Monitors the exponential danger zone near ATM where short option losses explode.
-  * **Theta (Θ)**: Deterministic time decay rate calculated in daily cash flow (+₹/day) and 15-minute operational interval slices (+₹/slice) as positive income for the short strangle book.
-  * **Vega (ν)**: Sensitivity to a 1.0% shift in Implied Volatility (-₹/1% IV expansion).
-  * **Implied Volatility (IV)**: Numerical Newton-Raphson solver to extract market-implied volatility from live premiums.
-  * **Gamma Risk Level Badges**: Classifies each leg into `SAFE (Deep Extrinsic OTM)`, `MODERATE`, `ELEVATED`, or `EXTREME (ATM Breach Zone)`.
-* **Anti-Churn Single-Wing Defense & OTM Sanity Guard**: Rolls **only the tested wing** (`|Δ| ≥ 0.35` or `≥ 50%` OTM buffer breached) with a **45-minute cooldown** and **max 1 roll/day/leg** (bypassed only on `≥ 2.0×` credit hard stop). Rejects stale/truncated option-chain matches (`resolve_dynamic_option_contract` OTM drift guard).
-* **Statutory Tax Focus (`F&O 31.20%`, `STCG 20.80%`, `LTCG 12.50%`) & No-BSM Quote Guard**: Never opens option legs on theoretical Black-Scholes-Merton (`BSM`) fallback when live Kite quotes fail (`[QUOTE_FAILURE_SKIP]`). Highlights net-of-loss statutory taxes rather than broker-specific fees, with collapsible `<details>` commentary and an acronym glossary (`BSM`, `CSS`, `STCG`, `LTCG`, `GEX`, `PCR`, `FLD`).
-* **Automated 09:15 AM Strangle Calibration**: Dynamically calculates IV-scaled Out-Of-The-Money (OTM) expected-move wings around opening spot (`Spot * IV * sqrt(DTE/365) * 1.15`, bounded `[250, 600]` Nifty / `[700, 1600]` Bank Nifty) and consolidates Section 2 into **2 clean tables** (`Table 2.1 Active Strangle Book & Action Plan` and `Table 2.2 Realized Closed Rolls & Net Post-Tax P&L Ledger`).
+* **2026 Revised Lot Sizes (`exchange_specs.py`)**: Nifty = **65**, Bank Nifty = **30**, MIDCPNIFTY = **120** (effective-dated Jan-2026); Weekly/Monthly expiry rules (`NIFTY` Tuesday weekly, `BANKNIFTY`/`MIDCPNIFTY` last Tuesday monthly, holiday rollback).
+* **Cost & Tax Model (`cost_and_tax_model.py`, `V-04` / `V-05`)**:
+  * **Dated Transaction Costs (`CostModel`)**: Post 1-Apr-2026 STT (`0.15%` options sell, `0.05%` futures sell, `0.15%` option exercise, `0.10%` equity delivery) with exchange `ROUND_HALF_UP` rupee rounding, brokerage, NSE txn, SEBI fee, stamp duty, and 18% GST.
+  * **Aggregate F&O Business Income Tax (`TaxProfile`)**: Taxed on aggregate net F&O income (`profits − losses − costs` @ configurable slab, default 30% + 4% cess = `31.20%`); unrealized tax is explicitly labeled **`Indicative Tax`**.
+* **Quantitative Option Greeks & Bracketed IV Solver (`options_greeks.py`, `V-06`)**:
+  * **Delta (Δ)**, **Gamma (Γ)**, **Theta (Θ)** (daily + 15m slice), **Vega (ν)**, and **Gamma Risk Level Badges** (`SAFE`, `MODERATE`, `ELEVATED`, `EXTREME`).
+  * **Bracketed IV Solver**: Fast Newton-Raphson (`1e-9`) with bisection fallback on `[0.01, 3.0]` enforcing exact Black-Scholes arbitrage bounds; tracks `iv_source` (`SOLVED` / `FALLBACK_VIX`) and displays **`n/a`** instead of fake IV on fallback.
+* **Autonomous Defense, Self-Healing & 2-Tier Reversal Guard (`TODO-P24`–`P30`)**:
+  * **Anti-Churn Single-Wing Roll**: Rolls only the tested wing (`|Δ| ≥ 0.35` or `≥ 50%` OTM buffer breached) with a 45-min cooldown and max 1 roll/day/leg (`< 09:20` open calibration excluded from cap).
+  * **2-Tier Hard Stop & Oversold/OI-Wall Reversal Guard (`TODO-P27`)**: Tier-1 (`1.50×` credit / `|Δ| ≥ 0.40` / 2-slice escalation) holds when `RSI ≤ 32` or `%B ≤ 0.10` + Put-Wall support + `composite_score ≥ +25` align on still-OTM wings (`REVERSAL_SUPPORT_HOLD`); Tier-2 (`2.00×` credit or ITM `dist ≤ 0`) is unconditional.
+  * **Self-Healing Feedback (`TODO-P25`)**: 2-interval persistence escalation (`FEEDBACK_ESCALATION_OVERRIDE`), dynamic `1.30×` OTM `width_scale` on realized F&O losses or `PREMIUM_EXPANSION`, `|Δ| ≤ 0.25` strike targeting (`TODO-P30`), and `[SELF_AUDIT_WARN]` checks.
+* **No-Fallback & No-BSM Guards (`V-15` / `V-16`)**: Never opens option legs on theoretical BSM fallback when live Kite quotes fail (`[QUOTE_FAILURE_SKIP]`); spot/VIX providers return explicit `NO_DATA` / `MISSING_NO_DATA` (zero hardcoded `25044.65` / `15.5` defaults) and store `vix_source` on `adaptive_thresholds`.
+* **Post-Open Calibration (`09:20–09:35 IST`) & Unified Reporting (`TODO-P26`, `P28`, `P29`, `P30`)**: Defers open strangle calibration past opening-bell spreads; Section 2 consolidates into **Table 2.1** (`Entered At`, `15m Decay %`, `Trade Decay %`, `Indicative Tax`) and **Table 2.2** (`Expiry`, `Exit Status / Reason`, `Closed At`), with expiry-matched Desk/Feedback overlays in Term-Structure Rollover & Forward Multi-Horizon Strike Forecast.
 
 ### D. Quantitative Technical Indicators & Directional Regime Engine
 * **Relative Strength Index (RSI - 14 Period)**: Measures momentum velocity across Nifty 50 and Bank Nifty (Overbought >65, Oversold <35, Centerline 50 baseline).
@@ -146,8 +147,8 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
   * **Options PCR Open Interest Skew ($S_{\text{PCR}}$)**: Accounts for smart-money put writing support floors vs call resistance caps ($\pm 12\text{ pts}$).
   * **Factor Decomposition Inline**: Renders exact point attribution directly into the Section 6 audit table (e.g. `*(Confluence: HW: +21.6p | Fut: +0.0p | VWAP: +0.0p | PCR: +3.0p)*`), eliminating black-box flat equilibrium traps.
 * **09:02 AM / 09:15 AM Reconciliation**: Realized gap vs forecast evaluated via Directional Hit Rate and Bounded Amplitude Accuracy.
-* **Continuous Exponential Bias Calibration**:
-  $\mu_{err, t+1} = (1 - 0.15) \cdot \mu_{err, t} + 0.15 \cdot \epsilon_t$. Automatically adjusts future forecasts based on past realization errors.
+* **Continuous Exponential Bias Calibration (Bounded `±25 pts`)**:
+  $\mu_{err, t+1} = \text{clamp}\big((1 - 0.15) \cdot \mu_{err, t} + 0.15 \cdot \epsilon_t,\ -25,\ +25\big)$. Automatically adjusts future forecasts while preventing multi-day outage gaps from skewing bias (`TODO-P30`).
 
 ### K. Explicit Contract Expiry Dates & Sanity-Guarded BSM Quotes
 * **Explicit Expiry Date & Rollover Target Calling**: Every monitored and traded options leg explicitly shows exact contract expiry (e.g., `26-Nov-2026`) and calls out designated rollover targets (`03-Dec-2026 (Next Weekly) / 31-Dec-2026 (Monthly)`).
@@ -242,7 +243,7 @@ pip install -r requirements.txt
 Create or configure your `.env` file in the root workspace:
 ```ini
 # --- Target Recipient & Mail Credentials ---
-TARGET_EMAIL=sunilnpunjabi@gmail.com
+TARGET_EMAIL=your_target_email@gmail.com
 MAIL_SENDER=your_email@gmail.com
 MAIL_PASSWORD=your_app_password
 SMTP_HOST=smtp.gmail.com
@@ -283,37 +284,17 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an institutional unit test suite (**38/38 tests passing**) verifying all core mathematical, architectural, and safety guarantees:
+SuTrAna includes an isolated, deterministic unit test suite (**58/58 tests passing** in `tests/test_sutrana.py` via `PORTFOLIO_DB_PATH` temp fixtures, plus `20` exchange-spec tests in `tests/test_exchange_specs.py` when run under `pytest`):
 
 ```powershell
-python -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest tests/test_sutrana.py
 ```
 
-**Test Coverage (26 Tests):**
-* `test_01_holiday_calendar_integrity`: Dynamic monthly NSE holiday calendar validation.
-* `test_02_ist_trading_days_active_counter`: Trading day calculation skipping weekends & holidays.
-* `test_03_lot_sizes_and_pnl_math`: 2026 NSE lot sizes (Nifty=75, Bank Nifty=30) and 31.2% tax math.
-* `test_04_push_alert_byte_ceiling`: Decoupled push notification <200 byte limit enforcement.
-* `test_05_portfolio_baskets_capacity`: Capacity verification of 10 Heavyweights + `>= 10` Swings (flexible capacity) + active or settled Options.
-* `test_29_forecast_ledger_pollution_guard` through `test_38_swing_entry_badge_and_stage2_exit_settlement`: Overnight ledger guard, live GIFT/Macro & Bhavcopy seeding, Gann breakout override, OLS activation, live Kite Option Chain OI matrix, expiry-day auto-settlement, forward multi-horizon strike forecasting + containment learning loop, stock-specific F&O futures derivatives, and Swing `NEW_ENTRY` / Stage-2 exit ledger.
-* `test_06_options_first_class_schema`: SQLite schema verification for derivatives columns.
-* `test_07_mcp_failover_and_staleness_honesty`: Multi-MCP cascading failover & staleness tagging.
-* `test_08_top_10_baskets_table_generation`: Markdown table formatting and cushion delta calculation.
-* `test_09_llm_telemetry_logging`: Gemini direct calls and OpenRouter waterfall logging.
-* `test_10_inter_interval_feedback_loop`: Inter-interval momentum, theta velocity, and feedback metrics.
-* `test_11_startup_seeding_and_afterhours_tape`: Mid-day launch milestone pre-seeding and after-hours tape validity.
-* `test_12_email_trigger_criteria`: Milestone schedule matching and test-mode email dispatch.
-* `test_13_index_pillars_tax_and_options_directives`: Index Pillars 20.80% STCG taxation and options strike migration directives.
-* `test_14_technical_indicators_engine`: RSI (14), Bollinger Bands (20, 2), Heikin-Ashi candlestick smoothing, and Intraday VWAP.
-* `test_15_options_greeks_engine`: Black-Scholes Greeks (Delta, Gamma, Theta, Vega), Newton-Raphson IV, and portfolio aggregation.
-* `test_16_report_table_totals_and_bottom_appendix`: Mandatory in-table bold TOTAL rows across all trade tables and bottom informational appendix layout.
-* `test_17_derivatives_engine_and_surface`: Quantitative derivatives math: Basis, Cost of Carry, Rollover Pace, PCR, Max Pain, and Net GEX.
-* `test_18_adaptive_thresholds_fibonacci`: Fibonacci harmonic thresholds (+61.8, +38.2, -23.6, -38.2, -61.8), VIX elasticity scaling, and 6-action mapping.
-* `test_19_forecast_engine_and_closed_loop_learning`: Overnight gap forecasting, morning reconciliation, accuracy scoring (Directional Hit, Amplitude Accuracy, CSS %), and bias update.
-* `test_20_sqlite_zero_loss_migration_and_query_performance`: Zero data loss migration, WAL mode, compound indexes, and sub-50ms query performance.
-* `test_21_pre_market_0910_locked_equilibrium_convergence`: 09:10 AM locked equilibrium convergence velocity ($\mathcal{V}_{auction}$), GIFT anticipation spread, and pre-bell directive migration detection.
-* `test_22_triangulated_confluence_components`: Verification of strike OI matrix, futures buildup quadrant, and heavyweight confluence scoring.
-* `test_23_dynamic_proximity_and_wing_defense`: Dynamic proximity trigger (<75 pts Nifty, <200 pts Bank Nifty) and delta threshold (|Delta| >= 0.30) replacing arbitrary point barriers.
-* `test_24_composite_regime_synthesis_and_directives`: Directional confluence score synthesis and actionable strangle adjustment directives.
-* `test_25_proactive_strangle_defense_and_realized_ledger`: Proactive strangle roll, options_realized_trades table logging, and Section 2 realized settlement ledger.
-* `test_26_orderbook_depth_and_macro_vix_breadth_regime`: Microstructure orderbook depth imbalance, macro VIX vega expansion, and advance/decline breadth divergence.
+**Test Coverage (`test_01`–`test_58`):**
+* `test_01`–`test_04`: Holiday calendar integrity (`holidays_2026.json`), IST trading days counter, 2026 NSE lot sizes (`Nifty=65`, `Bank Nifty=30`), and `<200B` push alert ceiling.
+* `test_05`–`test_20`: Portfolio baskets, first-class options schema, multi-MCP failover, top-10 tables, LLM telemetry, inter-interval feedback, startup seeding, email triggers, technicals, Greeks, derivatives surface, Fibonacci adaptive thresholds, forecast learning, and WAL SQLite migration.
+* `test_21`–`test_38`: `09:10 AM` equilibrium convergence, triangulated confluence, dynamic proximity, proactive roll & realized ledger, orderbook depth/VIX/breadth, forecast ledger pollution guard, Gann breakout override, OLS activation, live Kite Option Chain OI, expiry auto-settlement, forward strike forecast + containment loop, `STOCK_FNO` derivatives, and Swing `NEW_ENTRY` / Stage-2 exit.
+* `test_39`–`test_50`: Target-achieved `RUNNER_HOLD` vs `FULL_SETTLE`, anti-churn & 2-table options consolidation, missed-session guard, ATR-Renko, Ichimoku + GARCH(1,1) + Ridge/Huber OLS, No-BSM quote guard, Most Active F&O contracts, LLM truncation guard, `09:15` cap exclusion, and `TODO-P25` self-healing closed-loop feedback.
+* `test_51`–`test_58`: Options `Entered At` / `Expiry` / `15m & Trade Decay %` (`TODO-P26`), 2-tier Oversold/OI-Wall reversal guard (`TODO-P27`), Term-Structure & Forward Multi-Horizon Desk/Feedback overlays (`TODO-P28`–`P29`), bounded `±25 pts` EMA bias + realized dedup (`TODO-P30`), `V-04/V-05` `CostModel` + `TaxProfile`, `V-15/V-16` `NO_DATA` / `vix_source`, and `V-06` bracketed IV solver (`>=99.9%` round-trip accuracy & `n/a` on fallback).
+
+For architecture, requirements, and full backlog status, see [`docs/ARCHITECTURE_HLD.md`](docs/ARCHITECTURE_HLD.md), [`docs/STRATEGY_AND_LLD.md`](docs/STRATEGY_AND_LLD.md), [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md), [`docs/TESTING.md`](docs/TESTING.md), and [`sutrana_fix_status_and_todo.md`](sutrana_fix_status_and_todo.md).
