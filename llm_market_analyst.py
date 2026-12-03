@@ -238,8 +238,9 @@ class LLMMarketAnalyst:
             if content:
                 elapsed = round(time.time() - start_time, 2)
                 words = len(content.split())
+                self.last_model_used = f"gemini:{gemini_model}"
                 self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
-                return "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n" + content + "\n"
+                return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
             else:
                 self._log("LLM_CASCADE", f"Google Gemini ({gemini_model}) failed or unavailable. Cascading to OpenRouter waterfall...", level="WARN")
 
@@ -252,16 +253,19 @@ class LLMMarketAnalyst:
                 if content:
                     elapsed = round(time.time() - start_time, 2)
                     words = len(content.split())
+                    self.last_model_used = f"openrouter:{model}"
                     self._log("LLM_SUCCESS", f"Provider: OpenRouter | Model: {model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
-                    return "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n" + content + "\n"
+                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
                 else:
                     self._log("LLM_WATERFALL", f"Candidate {model} failed. Cascading to next candidate in waterfall...", level="WARN")
                     time.sleep(0.5)
 
+        self.last_model_used = "pure-python-fallback"
         self._log("LLM_FALLBACK", "All external LLM candidates exhausted or unconfigured. Engaging Pure Python Zero-Token fallback (0 tokens consumed, math intact).", level="WARN")
-        return self._pure_python_fallback(timestamp_str)
+        return self._pure_python_fallback(timestamp_str) + f"* **Model Audit:** `{self.last_model_used}`\n"
 
     def _pure_python_fallback(self, timestamp_str):
+        self.last_model_used = "pure-python-fallback"
         return (
             "\n\n### STRATEGIC DESK COMMENTARY (" + timestamp_str + ")\n"
             "* **Token Consumption Guard:** Pure Python deterministic mode active. 0 LLM tokens consumed.\n"
@@ -274,6 +278,7 @@ class LLMMarketAnalyst:
             "keeping the converted support floor defended into the session close.\n"
             "* **Capital & Tax Allocation:** All net figures reflect statutory deductions (31.20% F&O business tax and "
             "20.80% Section 111A STCG on equity delivery). Realized profits remain locked in the cash ledger.\n"
+            "* **Model Audit:** `pure-python-fallback`\n"
         )
 
 if __name__ == "__main__":

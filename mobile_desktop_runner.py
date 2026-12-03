@@ -442,6 +442,9 @@ def log_telemetry(category: str, message: str, level: str = "INFO"):
     """
     ist_str = get_ist_now().strftime("%Y-%m-%d %I:%M:%S %p IST")
     line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
+    import logging as _logging
+    _lvl_map = {"ERROR": _logging.ERROR, "WARN": _logging.WARNING, "WARNING": _logging.WARNING}.get(level.upper(), _logging.INFO)
+    _logging.getLogger("sutrana").log(_lvl_map, f"[{category.upper()}] {message}")
     print(line, flush=True)
     
     # Write to daily archive log
@@ -609,7 +612,7 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
     sender = (os.getenv("MAIL_SENDER") or os.getenv("SENDER_EMAIL") or "").strip()
     raw_password = (os.getenv("MAIL_PASSWORD") or os.getenv("SENDER_APP_PASSWORD") or "").strip()
     password = raw_password.replace(" ", "")
-    target = os.getenv("TARGET_EMAIL", "sunilnpunjabi@gmail.com").strip()
+    target = os.getenv("TARGET_EMAIL", "").strip()
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     smtp_port = int(os.getenv("SMTP_PORT", "465"))
 
@@ -1007,7 +1010,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     heavyweights = portfolio.get_heavyweights()
     swing_assets = portfolio.get_swing_assets()
 
-    live_vix = mcp_data.get("india_vix", "15.57")
+    live_vix = mcp_data.get("india_vix") or "NO_DATA"
     macro = {
         "brent_crude": "$89.15 / bbl", 
         "us_10y": "4.21%", 

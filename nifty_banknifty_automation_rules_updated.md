@@ -46,7 +46,7 @@
 - **12:00 PM IST:** Midday Momentum & Intraday Theta Decay Checkpoint.
 - **04:30 PM IST:** Post-Market Rollover Spectrum, Volume Profiling & Top 10 Swings.
 - **08:45 PM IST:** Overnight Global Macro Regression & Opening Gap Prediction.
-- **Target Dispatch Recipient:** `sunilnpunjabi@gmail.com`
+- **Target Dispatch Recipient:** Configured via `TARGET_EMAIL` in `.env`
 
 ### 6. STRICT READ-ONLY BROKER & MCP SAFETY PROTOCOL
 1. **Zero Capital Mutation Policy:** Zerodha Kite MCP and direct broker connections are hard-restricted to **READ-ONLY telemetry and market data**.

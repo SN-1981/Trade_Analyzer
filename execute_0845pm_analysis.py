@@ -25,7 +25,7 @@ def run_0845pm_analysis():
     print("Session Date: Friday, 13-November-2026 | Analysis Time: 08:45 PM IST")
     print("=" * 80)
 
-    engine = FullSpectrumTradingEngine(target_email="sunilnpunjabi@gmail.com")
+    engine = FullSpectrumTradingEngine(target_email=os.getenv("TARGET_EMAIL", ""))
 
     # 1. Macro Regression Analysis
     # Multi-variable regression against DXY, Brent, US 10Y Yields, and Gift Nifty
@@ -157,7 +157,7 @@ def run_0845pm_analysis():
 TIMELINE STAGE: 08:45 PM OVERNIGHT GLOBAL SENTIMENT & MACRO REGRESSION AUDIT
 DATA SOURCE: KITE AUTHENTIC LIVE FEED & NSE BHAVCOPY SETTLEMENT (READ-ONLY MCP)
 TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
-TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
+TARGET DISPATCH RECIPIENT: {os.getenv("TARGET_EMAIL", "CONFIGURED_IN_ENV")}
 ========================================================================================
 ```
 
@@ -228,7 +228,7 @@ TARGET DISPATCH RECIPIENT: sunilnpunjabi@gmail.com
 
 *Report generated deterministically by FullSpectrumTradingEngine & CanonicalReportAssembler.*  
 *© 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.*  
-*Target Dispatch Email: sunilnpunjabi@gmail.com*
+*Target Dispatch Email: Configured via TARGET_EMAIL in .env*
 """
 
     # Save to disk (Markdown & HTML)

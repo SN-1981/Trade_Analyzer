@@ -142,15 +142,22 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertIn("lot_size", leg)
 
     def test_07_mcp_failover_and_staleness_honesty(self):
-        """Verifies that Kite failure cascades seamlessly to NSE MCP / bridge and labels stale data truthfully."""
-        from kite_mcp_server import get_spot_indices_impl
-        # Execute cascade in disconnected or standby mode
-        spot_res = get_spot_indices_impl()
+        """V-25: Verifies Kite failure cascades cleanly to stale bridge fallback with honest status & zero network flakiness."""
+        from unittest.mock import patch
+        import kite_mcp_server
+
+        mock_bridge = {
+            "nifty_50": 25600.0,
+            "bank_nifty": 63400.0,
+            "timestamp": "2026-12-03T09:30:00+05:30",
+        }
+        with patch.object(kite_mcp_server, "query_kite_remote_mcp", return_value={}), \
+             patch.object(kite_mcp_server, "query_nse_cmmkt_mcp", return_value={}), \
+             patch.object(kite_mcp_server, "read_mcp_bridge_data", return_value=mock_bridge):
+            spot_res = kite_mcp_server.get_spot_indices_impl()
         self.assertIn("status", spot_res)
-        self.assertIn("nifty_50", spot_res)
-        self.assertIn("bank_nifty", spot_res)
-        self.assertGreater(spot_res["nifty_50"], 20000.0)
-        self.assertGreater(spot_res["bank_nifty"], 50000.0)
+        self.assertEqual(spot_res["nifty_50"], 25600.0)
+        self.assertEqual(spot_res["bank_nifty"], 63400.0)
 
     def test_08_top_10_baskets_table_generation(self):
         """Verifies report builder formats all 10 heavyweights and 10 swings with accurate math."""
@@ -2090,6 +2097,154 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             "PE", 25579.35, 25350.0, tech_dict=tech, comp_regime=comp
         )
         self.assertTrue(hold_n)
+
+    def test_60_v03_banknifty_monthly_expiry_and_v16_vix_defaults(self):
+        """V-03/V-16: BANKNIFTY legs always get last-Tuesday monthly expiry; seed/fallback adaptive_thresholds use SEED/UNKNOWN."""
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        from exchange_specs import next_expiry, is_valid_expiry
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_v03_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_v03.db")
+            shutil.copy2(portfolio.db_path, db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                legs = pm.rebalance_or_roll_strangle(25600.0, 63400.0, underlying="BANKNIFTY", option_types=["CE"], require_live_quote=False)
+            bn_ce = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "CE"][0]
+            bn_exp = str(bn_ce["expiry_date"])[:10]
+            self.assertTrue(is_valid_expiry("BANKNIFTY", bn_exp))
+            self.assertEqual(bn_exp, next_expiry("BANKNIFTY", datetime.now().date(), kind="monthly").strftime("%Y-%m-%d"))
+
+            # Empty adaptive_thresholds fallback returns vix_source='UNKNOWN' and vix_level=0.0
+            with pm._get_connection() as c:
+                c.execute("DELETE FROM adaptive_thresholds")
+                c.commit()
+            fb = pm.get_active_thresholds("2099-01-01")
+            self.assertEqual(fb["vix_source"], "UNKNOWN")
+            self.assertEqual(fb["vix_level"], 0.0)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_61_v08_to_v14_calculations_and_no_data(self):
+        """V-08..V-14: Per-underlying deltas, IST DTE, lots*lot_size, GEX lot_size, VWAP proxy, pop std BB, rollover NO_DATA."""
+        import statistics
+        from datetime import timezone
+        from options_greeks import OptionGreeksEngine
+        from derivatives_engine import DerivativesEngine
+        from technical_indicators import TechnicalIndicatorEngine
+        from rollover_transition_analyzer import RolloverTransitionAnalyzer
+
+        # V-08, V-09, V-10
+        utc_20 = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)  # 2026-12-04 01:30 IST
+        leg_1x = {"name": "Nifty 26,000 CE", "underlying": "NIFTY", "strike_price": 26000.0, "option_type": "CE", "lots": 1, "lot_size": 65, "curr_prem": 80.0, "expiry_date": "2026-12-08"}
+        leg_2x = {**leg_1x, "lots": 2}
+        leg_bn = {"name": "Bank Nifty 65,000 CE", "underlying": "BANKNIFTY", "strike_price": 65000.0, "option_type": "CE", "lots": 1, "lot_size": 30, "curr_prem": 450.0, "expiry_date": "2026-12-29"}
+
+        g1 = OptionGreeksEngine.evaluate_portfolio_greeks([leg_1x, leg_bn], 25600.0, 63400.0, now_dt=utc_20)
+        g2 = OptionGreeksEngine.evaluate_portfolio_greeks([leg_2x], 25600.0, 63400.0, now_dt=utc_20)
+        self.assertEqual(g1["legs"][0]["dte_days"], 4.0)  # Dec 8 - Dec 4 IST = 4 days
+        self.assertAlmostEqual(g2["nifty_delta"], 2.0 * g1["nifty_delta"], delta=0.1)
+        self.assertIn("Nifty:", OptionGreeksEngine.render_markdown_greeks_table(g1))
+        self.assertIn("Bank Nifty:", OptionGreeksEngine.render_markdown_greeks_table(g1))
+        self.assertIn("per 1 vol-point of option IV", OptionGreeksEngine.render_markdown_greeks_table(g1))
+
+        # V-11: GEX multiplies by lot_size & skips missing gamma
+        gex = DerivativesEngine.compute_net_gex([
+            {"option_type": "CE", "gamma": 0.001, "oi": 100000, "lot_size": 65},
+            {"option_type": "PE", "oi": 100000, "lot_size": 65},  # missing gamma -> skipped, no 0.0001!
+        ], 25000.0)
+        self.assertGreater(gex, 100.0)
+
+        # V-12 & V-13: VWAP proxy flagged & BB uses population std (N)
+        vw_proxy = TechnicalIndicatorEngine.compute_vwap(25700.0, 25500.0, 25600.0)
+        self.assertTrue(vw_proxy["is_proxy"])
+        self.assertIn("TYPICAL-PRICE PROXY", vw_proxy["desc"])
+        prices = [100.0 + i for i in range(20)]
+        bb = TechnicalIndicatorEngine.compute_bollinger_bands(prices, period=20, num_std=2.0)
+        expected_u = round(statistics.mean(prices) + 2.0 * statistics.pstdev(prices), 2)
+        self.assertEqual(bb["upper_band"], expected_u)
+
+        # V-14: Rollover returns NO_DATA on missing spot_price
+        ro = RolloverTransitionAnalyzer().analyze_term_structure(spot_price=0.0)
+        self.assertEqual(ro["status"], "NO_DATA")
+
+    def test_62_v07_black76_v18_v19_and_v20_to_v24(self):
+        """V-07, V-18, V-19, V-20..V-24: Black-76 forward Greeks, n/a(n=0), gated bias, CI/Brier/skill, walkforward, LLM model audit."""
+        from options_greeks import OptionGreeksEngine
+        from forecast_engine import ForecastEngine
+        from derivatives_engine import DerivativesEngine
+        from llm_market_analyst import LLMMarketAnalyst
+
+        # V-07: Black-76 on 30-DTE OTM option off futures forward
+        b76 = OptionGreeksEngine.black76_price(25800.0, 24000.0, 30.0 / 365.0, 0.065, 0.15, "PE")
+        self.assertGreater(b76, 0.0)
+        leg_g = OptionGreeksEngine.calculate_leg_greeks(
+            25600.0, 24000.0, 30.0, "PE", b76, 65, forward_price=25800.0, use_black76=True
+        )
+        self.assertEqual(leg_g["pricing_model"], "BLACK_76")
+        self.assertEqual(leg_g["forward_ref"], 25800.0)
+
+        # V-18: n=0 returns None and renders n/a (n=0)
+        m0 = ForecastEngine.calculate_rolling_metrics([])
+        self.assertIsNone(m0["directional_accuracy_7d"])
+        md0 = ForecastEngine.render_markdown_forecast_audit(None, None, m0)
+        self.assertIn("n/a (n=0)", md0)
+
+        # V-19: Max pain docstring corrected
+        self.assertIn("option buyers", DerivativesEngine.compute_max_pain.__doc__)
+
+        # V-20..V-23: Gated bias on >250 pt outage error + CI, skill, Brier, walkforward backtest
+        ev_outage = ForecastEngine.evaluate_realized_forecast(
+            {"forecast_id": 99, "predicted_gap_pts": 10.0, "bias_offset_applied": 5.0},
+            realized_spot=26200.0,
+            previous_close=25800.0,
+        )
+        self.assertTrue(ev_outage["bias_gated"])
+        self.assertEqual(ev_outage["new_bias_offset"], 5.0)
+
+        evals = [
+            {"directional_hit": 1, "amplitude_accuracy_pct": 80.0, "composite_success_score": 90.0, "absolute_error_pts": 40.0, "realized_gap_pts": 80.0, "confidence_score": 70.0},
+            {"directional_hit": 0, "amplitude_accuracy_pct": 50.0, "composite_success_score": 25.0, "absolute_error_pts": 60.0, "realized_gap_pts": 50.0, "confidence_score": 60.0},
+        ]
+        wf = ForecastEngine.walkforward_backtest(evals)
+        self.assertEqual(wf["n"], 2)
+        self.assertIsNotNone(wf["skill_score"])
+        self.assertIsNotNone(wf["brier_score"])
+
+        # V-24: LLM model audit logged in commentary
+        analyst = LLMMarketAnalyst(enabled=False)
+        out = analyst.synthesize_interval("Nifty 25,600", "10:00 AM")
+        self.assertIn("Model Audit", out)
+        self.assertEqual(analyst.last_model_used, "pure-python-fallback")
+
+    def test_63_v28_stock_decisions_helper_and_v27_logging(self):
+        """V-28/V-27: _build_stock_decisions_section helper and narrowed feedback exceptions."""
+        from trading_automation_engine import CanonicalReportAssembler
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        self.assertEqual(CanonicalReportAssembler._build_stock_decisions_section([]), "")
+
+        sample_decisions = [
+            {
+                "ticker": "RELIANCE",
+                "asset_type": "EQUITY",
+                "action_directive": "ENTRY",
+                "composite_score": 72.5,
+                "target_progress_pct": 10.0,
+                "cushion_pct": 5.0,
+                "current_spot": 2950.0,
+                "rationale": "Test breakout",
+            }
+        ]
+        md = CanonicalReportAssembler._build_stock_decisions_section(sample_decisions)
+        self.assertIn("MULTI-FACTOR STOCK ACTIONS", md)
+        self.assertIn("RELIANCE", md)
+        self.assertIn("New Entrant Breakouts", md)
+
+        # Narrowed exception handling on missing/corrupt prior state returns None cleanly
+        self.assertIsNone(InterIntervalFeedbackLoop.get_prior_interval_state("nonexistent_dir_xyz"))
 
 
 if __name__ == "__main__":

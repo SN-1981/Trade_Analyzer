@@ -2,7 +2,7 @@
 **Updated:** 03-Dec-2026 (header refreshed; see **Section 10 — Validation Audit & Exact Fix List** at the end of this file; sections 1–9 are historical status)  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
-**Target Recipient:** `sunilnpunjabi@gmail.com`
+**Target Recipient:** Configured via `TARGET_EMAIL` in `.env`
 
 ---
 
@@ -492,12 +492,19 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | **V-30** | Root: `float`, `test.txt`, `test8.txt`, `test_append.txt`, `base64_payload.txt`, `docs/test*.md`, `docs/test.txt`; `requirements.txt` (`>=` ranges); overlapping READMEs; no LICENSE | Junk files, loose dependency pins, duplicated docs. | Delete junk; pin exact versions; keep one README plus `docs/`; add a license. | Clean `git ls-files` |
 | **V-31** | `README.md`, docs, this file's header (`Target Recipient`) | Personal email address is committed in a public repo. | Move to `.env`; remove from docs and history (with V-01). | Grep finds none |
 
-### 10.7 Suggested order of work
+### 10.7 Ordered Execution Plan (Current Roadmap)
 
-1. **V-01** (exposure), then **V-02, V-03** (wrong lot size and expiry change every number the desk sees).
-2. **V-04, V-05** (cost and tax model), **V-15, V-16** (fallbacks), **V-06** (IV solver), **V-17** (clamp).
-3. **V-25, V-26** (tests and CI) so later fixes are protected, then V-07 to V-14, V-18, V-19.
-4. **V-20 to V-23**, then V-24; V-27 to V-31 alongside.
+1. **V-01, V-30, V-31 (Public Data Cleanup):** Untrack DBs, `current_interval.*`, `portfolio_state.json`, `llm_usage.json`; add to `.gitignore`; remove junk files & personal email; scrub git history with `git filter-repo`, force-push, and re-clone.
+2. **V-26 & V-25 (CI & `test_07` Flakiness):** Add `.github/workflows/tests.yml` running `pytest`; make `test_07` use a mocked data bridge for fast, deterministic CI.
+3. **V-03 Residual (Underlying-Aware Expiries):** Pass `underlying` at `kite_mcp_server.py:237`, `kite_mcp_server.py:779`, and `portfolio_manager.py:1332`; add test ensuring Bank Nifty legs only get last-Tuesday monthly expiry.
+4. **V-02 Data (Lot-Size Migration):** Run `migrate_lot_sizes.py --db portfolio.db` (dry run, then `--apply` ✅); decide separately on the 32 historical NIFTY realized trades stored with `qty 75`.
+5. **V-16 Residual (VIX Defaults):** Remove `"15.57"` / `15.5` defaults at `mobile_desktop_runner.py:1009`, `trading_automation_engine.py:1121-1125`, and `portfolio_manager.py:596, 1054, 1090`; set DB default `vix_source = 'UNKNOWN'` and mark seed row `'SEED'`.
+6. **V-05 Residual (8 Flat-Tax Sites + Equity):** Replace flat per-trade tax at the 8 sites with the aggregate model; wire equity cost & tax functions (without deducting STT from capital gains); decide regime/marginal rate config.
+7. **V-14, V-15 Leftovers & V-17:** Replace `spot_price or 25000.0` in `rollover_transition_analyzer.py:96` with `NO_DATA`; restrict stub heavyweight prices to demo mode; run bias-offset query against live DB (`V-17`).
+8. **V-08 to V-13 (Calculation Correctness):** Report deltas per underlying (don't sum Nifty + Bank Nifty), use IST clock for DTE, define qty as `lots * lot_size`, add lot size to GEX, label/remove VWAP proxy, switch Bollinger Bands to population std dev.
+9. **V-07 (Black-76 Futures-Forward Pricing):** Price options off futures forward using Black-76 with configurable rate & dividend yield (after Step 8).
+10. **V-18 & V-19 (Small Fixes):** Show `n/a (n=0)` instead of fake `100%`/`90%` placeholders; fix max-pain docstring.
+11. **V-20 to V-24 (Learning Loop) & V-27 to V-29 (Structural Clean-Up):** Add baselines/CIs, gate bias offset, proper scoring, walk-forward backtest, log LLM model per report; then replace `print` with `logging`, narrow `except Exception`, split oversized functions, and remove `shell=True`.
 
 ### 10.8 Progress log
 
@@ -510,4 +517,15 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | 03-Dec-2026 | **V-04 / V-05** | **COMPLETE** | Added `cost_and_tax_model.py` (`CostModel` with dated 1-Apr-2026 STT `0.15%` options sell / `0.05%` futures sell / `ROUND_HALF_UP` rupee rounding + `TaxProfile` aggregate F&O tax, equity STCL/LTCG `12.5%` above ₹1.25L, `"Indicative Tax"`, Sec 111A/112A & Sec 196/198 ITA 2025). Wired into `portfolio_manager.py` & `trading_automation_engine.py`. |
 | 03-Dec-2026 | **V-15 / V-16** | **COMPLETE** | Removed hardcoded `25044.65` / `59741.25` / `12.85` spot/VIX fallbacks (`NO_DATA`) in `trading_automation_engine.py`; removed silent `15.5` VIX fallback in `mobile_desktop_runner.py` (`MISSING_NO_DATA` warning) and added `vix_source` column to `adaptive_thresholds`. |
 | 03-Dec-2026 | **V-06** | **COMPLETE** | Added `calculate_implied_volatility_with_source` (Newton-Raphson `1e-9` + bracketed bisection `[0.01, 3.0]`, exact BS bounds) in `options_greeks.py`, returning `iv_source` (`SOLVED`/`FALLBACK_VIX`) and displaying `n/a` on fallback. Verified `>=99.9%` round-trip accuracy (`test_58`). |
+| 03-Dec-2026 | **V-01 / V-30 / V-31** | **Local cleanup done; git history scrub pending** | Updated `.gitignore` (`portfolio.db*`, `current_interval.*`, `portfolio_state.json`, `llm_usage.json`), deleted 9 junk files (`float`, `test*.txt`, `base64_payload.txt`, `docs/test*`), and moved personal `TARGET_EMAIL` to `.env`. Sandbox blocks `.git/index.lock`; run `git rm --cached` + `git filter-repo` + `git push --force` locally to scrub history. |
+| 03-Dec-2026 | **V-26 & V-25** | **COMPLETE** | Added `.github/workflows/tests.yml` (`pytest -q` CI on push/PR) and mocked `test_07` data bridge (`60/60` pass in `4.3s`). |
+| 03-Dec-2026 | **V-03 residual** | **COMPLETE** | Passed `underlying` at `kite_mcp_server.py:237, 779` and `portfolio_manager.py:1260, 1334`; verified BANKNIFTY only receives last-Tuesday monthly expiry (`test_60`). |
+| 03-Dec-2026 | **V-16 residual** | **COMPLETE** | Removed `"15.57"` / `15.5` defaults at `mobile_desktop_runner.py:1010`, `trading_automation_engine.py:1121-1125`, and `portfolio_manager.py:596, 1054, 1090`; set `vix_source` DB default `'UNKNOWN'` and seed row `'SEED'` (`test_60`). |
+| 03-Dec-2026 | **V-05 residual** | **COMPLETE** | Wired `TaxProfile` (env-configurable `SUTRANA_TAX_REGIME`, `SUTRANA_MARGINAL_RATE`, `SUTRANA_SURCHARGE_RATE`, `SUTRANA_CESS_RATE`; default `new`, `0.30`, `0.04`) across all remaining flat-tax sites (`kite_mcp_server.py:1427,1448`, `portfolio_manager.py:1196,1555,1852`, `trading_automation_engine.py:362,396`); updated `compute_equity_tax` to exclude STT from capital-gains deductions. |
+| 03-Dec-2026 | **V-14 / V-15 / V-17** | **COMPLETE** | Removed `spot_price or 25000.0` in `rollover_transition_analyzer.py:96` (`NO_DATA`); gated `WebSearchMarketDataProvider.get_heavyweights_snapshot` behind `demo_mode=True`; verified live `portfolio.db` `current_bias_offset = +21.95` (`2026-12-03 09:02:31`, bounded within `[-25, +25]`). |
+| 03-Dec-2026 | **V-08 to V-13** | **COMPLETE** | `options_greeks.py`: per-underlying `nifty_delta`/`banknifty_delta` + `notional_delta_inr` + `per 1 vol-point of option IV`, IST DTE clock (`now_dt`), `lots * lot_size` qty; `derivatives_engine.py`: GEX multiplied by `lot_size` & no `0.0001` default; `technical_indicators.py`: `TYPICAL-PRICE PROXY` labeled & excluded from consensus vote, Bollinger Bands switched to population std dev (`N`) (`test_61`). |
+| 03-Dec-2026 | **V-07 / V-18 / V-19** | **COMPLETE** | `options_greeks.py`: added `black76_price()` + configurable `SUTRANA_RISK_FREE_RATE` / `SUTRANA_DIVIDEND_YIELD` and Black-76 forward pricing (`BLACK_76`, `forward_ref`); `forecast_engine.py` & `report_html_renderer.py`: `n/a (n=0)` instead of `100%`/`90%` placeholders; `derivatives_engine.py`: corrected `compute_max_pain` docstring. |
+| 03-Dec-2026 | **V-20 to V-24** | **COMPLETE** | `forecast_engine.py`: added `ci_95_low`/`ci_95_high`, `naive_zero_mae`/`model_mae`/`skill_score`, `brier_score`, `bias_gated` (>250 pt outage guard), and `walkforward_backtest()`; `llm_market_analyst.py`: added `last_model_used` & `Model Audit` line per report (`test_62`). |
+| 03-Dec-2026 | **V-27 / V-28 / V-29** | **COMPLETE** | Replaced all 3 `shell=True` subprocess calls in `kite_mcp_server.py` (`L122,296,550`) with `shell=False` list commands (`V-29`); wired `logging.getLogger("sutrana")` and narrowed exception handling in `trading_automation_engine.py` (`_build_stock_decisions_section`, `_term_realized`) and `interval_feedback_loop.py` (`get_prior_interval_state`, `append_journal`) (`V-27`); extracted `_build_stock_decisions_section` helper from `assemble_report` (`V-28`, `test_63`, `63/63` tests pass). |
+| 03-Dec-2026 | **V-02** historical DB recompute | **COMPLETE** | Backed up `portfolio.db` to `portfolio.db.bak_v02_realized` and recomputed all 32 post-Jan-2026 `NIFTY` realized trades from `lot_qty=75` to `lot_qty=65` (recalculating `gross_pnl`, `charges`, `fno_tax`, `net_pnl`; `0` remaining at `qty=75`). |
 

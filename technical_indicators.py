@@ -89,7 +89,8 @@ class TechnicalIndicatorEngine:
         current_price = prices[-1]
 
         if n > 1:
-            variance = sum((p - sma) ** 2 for p in sample) / (n - 1)
+            # V-13: Population std dev (N) matching standard TradingView / Bollinger convention
+            variance = sum((p - sma) ** 2 for p in sample) / n
             std_dev = math.sqrt(variance)
         else:
             std_dev = current_price * 0.008  # Default ~0.8% volatility floor
@@ -207,31 +208,36 @@ class TechnicalIndicatorEngine:
         """
         if cumulative_value and cumulative_volume and cumulative_volume > 0:
             vwap = round(cumulative_value / cumulative_volume, 2)
+            is_proxy = False
+            source = "EXCHANGE_VWAP"
+            lbl = "VWAP"
         else:
-            # Intraday typical-price weighted benchmark
             op = open_p if open_p else close_p
-            pc = prev_close if prev_close else op
-            # Weighted intraday median: (Open + 2*High + 2*Low + 3*Close) / 8
             vwap = round((op + 2.0 * high_p + 2.0 * low_p + 3.0 * close_p) / 8.0, 2)
+            is_proxy = True
+            source = "TYPICAL_PRICE_PROXY"
+            lbl = "TYPICAL-PRICE PROXY"
 
         diff_pts = round(close_p - vwap, 2)
         diff_pct = round((diff_pts / vwap) * 100.0, 2) if vwap > 0 else 0.0
 
         if diff_pct >= 0.25:
             bias = "BULLISH_ABOVE_VWAP"
-            desc = f"Spot trading +{diff_pts:,.1f} pts (+{diff_pct:+.2f}%) above VWAP. Buyers in command."
+            desc = f"Spot trading +{diff_pts:,.1f} pts (+{diff_pct:+.2f}%) above {lbl}."
         elif diff_pct <= -0.25:
             bias = "BEARISH_BELOW_VWAP"
-            desc = f"Spot trading {diff_pts:,.1f} pts ({diff_pct:+.2f}%) below VWAP. Sellers pressing."
+            desc = f"Spot trading {diff_pts:,.1f} pts ({diff_pct:+.2f}%) below {lbl}."
         else:
             bias = "AT_VWAP_EQUILIBRIUM"
-            desc = f"Spot oscillating around VWAP (spread: {diff_pts:+.1f} pts, {diff_pct:+.2f}%)."
+            desc = f"Spot oscillating around {lbl} (spread: {diff_pts:+.1f} pts, {diff_pct:+.2f}%)."
 
         return {
             "vwap": vwap,
             "diff_pts": diff_pts,
             "diff_pct": diff_pct,
             "bias": bias,
+            "is_proxy": is_proxy,
+            "source": source,
             "desc": desc
         }
 
@@ -284,11 +290,12 @@ class TechnicalIndicatorEngine:
         elif rsi <= 45:
             score -= 15
 
-        # VWAP contribution (-30 to +30)
-        if vwap_data["bias"] == "BULLISH_ABOVE_VWAP":
-            score += 30 if vwap_data["diff_pct"] >= 0.5 else 15
-        elif vwap_data["bias"] == "BEARISH_BELOW_VWAP":
-            score -= 30 if vwap_data["diff_pct"] <= -0.5 else -15
+        # VWAP contribution (-30 to +30) — V-12: exclude TYPICAL_PRICE_PROXY from consensus vote
+        if not vwap_data.get("is_proxy"):
+            if vwap_data["bias"] == "BULLISH_ABOVE_VWAP":
+                score += 30 if vwap_data["diff_pct"] >= 0.5 else 15
+            elif vwap_data["bias"] == "BEARISH_BELOW_VWAP":
+                score -= 30 if vwap_data["diff_pct"] <= -0.5 else -15
 
         # Heikin-Ashi contribution (-25 to +25)
         if ha["signal"] == "STRONG_BULLISH":

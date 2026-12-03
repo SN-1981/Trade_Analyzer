@@ -164,8 +164,10 @@ class WebSearchMarketDataProvider(BaseMarketDataProvider):
             "INDIA_VIX": None,
         }
 
-    def get_heavyweights_snapshot(self) -> Dict[str, Dict[str, float]]:
-        """Returns verified spot and Safe Floor levels for Top 10 heavyweights."""
+    def get_heavyweights_snapshot(self, demo_mode: bool = False) -> Dict[str, Dict[str, float]]:
+        """V-15: Stub heavyweight prices only returned when demo_mode=True; production returns {}."""
+        if not demo_mode:
+            return {}
         return {
             "HDFCBANK": {"spot": 821.80, "safe_floor": 800.00, "weight": 11.60},
             "RELIANCE": {"spot": 1375.60, "safe_floor": 1255.00, "weight": 9.20},
@@ -357,8 +359,9 @@ class TaxAndCapitalCalculator:
         
         target_progress_pct = min(100.0, round((gain_pct / target_gain_pct) * 100.0, 1))
 
-        # Effective tax rate including 4% Health & Education Cess
-        tax_rate = 0.208 if tax_regime == TaxRegime.EQUITY_STCG_111A else 0.312
+        # Effective tax rate via TaxProfile (Sec 111A/196 STCG or F&O slab)
+        from cost_and_tax_model import default_tax_profile
+        tax_rate = default_tax_profile.stcg_effective_rate if tax_regime == TaxRegime.EQUITY_STCG_111A else default_tax_profile.fno_effective_rate
         stcg_tax_inr = round(max(0.0, gross_pnl_inr * tax_rate), 2)
         net_profit_inr = round(gross_pnl_inr - stcg_tax_inr, 2)
         net_roi_pct = round((net_profit_inr / actual_capital_deployed) * 100.0, 2) if actual_capital_deployed > 0 else 0.0
@@ -390,8 +393,9 @@ class TaxAndCapitalCalculator:
         decay_pct = round((decay_pts / entry_premium) * 100.0, 2) if entry_premium > 0 else 0.0
         gross_profit_inr = round(decay_pts * total_qty, 2)
 
-        # F&O Business Income Tax rate (30% slab + 4% cess = 31.20%)
-        tax_rate = 0.312 if tax_regime == TaxRegime.FNO_BUSINESS_30 else 0.208
+        # F&O Business Income Tax rate via TaxProfile
+        from cost_and_tax_model import default_tax_profile
+        tax_rate = default_tax_profile.fno_effective_rate if tax_regime == TaxRegime.FNO_BUSINESS_30 else default_tax_profile.stcg_effective_rate
         tax_inr = round(max(0.0, gross_profit_inr * tax_rate), 2)
         net_profit_inr = round(gross_profit_inr - tax_inr, 2)
         net_roi_pct = round((net_profit_inr / margin_inr) * 100.0, 2) if margin_inr > 0 else 0.0
@@ -1069,6 +1073,45 @@ class CanonicalReportAssembler:
 
         return "\n".join(lines)
 
+    @staticmethod
+    def _build_stock_decisions_section(stock_decisions: Optional[List[Dict[str, Any]]]) -> str:
+        """V-28: Extracted helper building the Multi-Factor Stock Decisions markdown section."""
+        if not stock_decisions:
+            return ""
+        try:
+            from stock_action_engine import stock_action_engine
+            new_entries = [d["ticker"] for d in stock_decisions if d.get("action_directive") == "ENTRY"]
+            harvest_alerts = [d["ticker"] for d in stock_decisions if d.get("action_directive") == "PARTIALLY_EXIT" and d.get("target_progress_pct", 0.0) >= 70.0]
+            stop_alerts = [d["ticker"] for d in stock_decisions if d.get("action_directive") in ("DEFENSIVE_TRIM", "EXIT") or (d.get("action_directive") == "HOLD" and 0.0 < d.get("cushion_pct", 10.0) <= 2.5)]
+            other_exits = [d["ticker"] for d in stock_decisions if d.get("action_directive") in ("EXIT", "FULL_SETTLE") and d["ticker"] not in stop_alerts]
+
+            trans_parts = []
+            if harvest_alerts:
+                trans_parts.append(f"🎯 **Profit Harvest Zone (≥ 70% Target):** {', '.join(harvest_alerts)}")
+            if stop_alerts:
+                trans_parts.append(f"⚠️ **Stop-Loss Proximity Alert (< 2.5% Cushion):** {', '.join(stop_alerts)}")
+            if new_entries:
+                trans_parts.append(f"🟢 **New Entrant Breakouts:** {', '.join(new_entries)}")
+            if other_exits:
+                trans_parts.append(f"🔴 **Exits / Trims Alerted:** {', '.join(other_exits)}")
+
+            trans_banner = "*Interval Transitions:* " + " | ".join(trans_parts) if trans_parts else "*Interval Transitions: No new equity entries or exits triggered in this interval. All holdings operating within steady bands.*"
+            stock_decisions_md = stock_action_engine.render_markdown_decisions_table(stock_decisions)
+            return f"""
+---
+
+### MULTI-FACTOR STOCK ACTIONS & EXECUTION DIRECTIVES (FIBONACCI-VOLATILITY CALIBRATED)
+*Action Directives: Session-calibrated via dynamic Fibonacci harmonic anchors (Golden Pocket +61.8, Accumulation +38.2, Trim -38.2, Stop -61.8) and India VIX regime elasticity.*  
+*Composite Score Scale: -100.0 (Max Bearish Invalidation) to +100.0 (Max Bullish Breakout). Evaluates technical momentum, trend, basis, and floor cushion against session thresholds:*
+{trans_banner}
+
+{stock_decisions_md}
+"""
+        except (ImportError, KeyError, TypeError, ValueError) as e:
+            import logging as _logging
+            _logging.getLogger("sutrana").warning("Multi-factor stock decisions table unavailable: %s", e)
+            return f"\n*(Multi-Factor Stock Decisions Table unavailable: {e})*\n"
+
     @classmethod
     def assemble_report(
         cls,
@@ -1118,11 +1161,11 @@ class CanonicalReportAssembler:
         # 0. Quantitative Option Greeks & Sensitivity Matrix (Delta, Gamma, Theta, Vega)
         try:
             from options_greeks import options_greeks_engine
-            raw_vix = str(macro_indicators.get("india_vix", "15.5")).strip().replace("%", "")
+            raw_vix = str(macro_indicators.get("india_vix") or "").strip().replace("%", "")
             try:
-                live_vix = float(raw_vix)
+                live_vix = float(raw_vix) if raw_vix and raw_vix not in ("NO_DATA", "N/A") else 0.0
             except ValueError:
-                live_vix = 15.5
+                live_vix = 0.0
             portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
                 options_legs=options_legs,
                 nifty_spot=nifty_spot,
@@ -1140,7 +1183,9 @@ class CanonicalReportAssembler:
             try:
                 from portfolio_manager import portfolio as _pm_term
                 _term_realized = _pm_term.get_realized_options_trades()
-            except Exception:
+            except (ImportError, OSError, ValueError, RuntimeError) as _te:
+                import logging as _logging
+                _logging.getLogger("sutrana").warning("Term-structure realized lookup skipped: %s", _te)
                 _term_realized = []
             term_res = rollover_analyzer.analyze_term_structure(spot_price=nifty_spot)
             term_md = rollover_analyzer.render_markdown_table(
@@ -1197,46 +1242,7 @@ class CanonicalReportAssembler:
             forward_strikes_md = ""
 
         # 0. Multi-Factor Stock Decision Table
-        stock_decisions_section = ""
-        if stock_decisions:
-            try:
-                from stock_action_engine import stock_action_engine
-                # Highlight interval equity transitions
-                new_entries = [d["ticker"] for d in stock_decisions if d.get("action_directive") == "ENTRY"]
-                harvest_alerts = [d["ticker"] for d in stock_decisions if d.get("action_directive") == "PARTIALLY_EXIT" and d.get("target_progress_pct", 0.0) >= 70.0]
-                stop_alerts = [d["ticker"] for d in stock_decisions if d.get("action_directive") in ("DEFENSIVE_TRIM", "EXIT") or (d.get("action_directive") == "HOLD" and 0.0 < d.get("cushion_pct", 10.0) <= 2.5)]
-                other_exits = [d["ticker"] for d in stock_decisions if d.get("action_directive") in ("EXIT", "FULL_SETTLE") and d["ticker"] not in stop_alerts]
-                
-                trans_parts = []
-                if harvest_alerts:
-                    trans_parts.append(f"🎯 **Profit Harvest Zone (≥ 70% Target):** {', '.join(harvest_alerts)}")
-                if stop_alerts:
-                    trans_parts.append(f"⚠️ **Stop-Loss Proximity Alert (< 2.5% Cushion):** {', '.join(stop_alerts)}")
-                if new_entries:
-                    trans_parts.append(f"🟢 **New Entrant Breakouts:** {', '.join(new_entries)}")
-                if other_exits:
-                    trans_parts.append(f"🔴 **Exits / Trims Alerted:** {', '.join(other_exits)}")
-                
-                if trans_parts:
-                    trans_banner = "*Interval Transitions:* " + " | ".join(trans_parts)
-                else:
-                    trans_banner = "*Interval Transitions: No new equity entries or exits triggered in this interval. All holdings operating within steady bands.*"
-
-                stock_decisions_md = stock_action_engine.render_markdown_decisions_table(stock_decisions)
-                stock_decisions_section = f"""
----
-
-### MULTI-FACTOR STOCK ACTIONS & EXECUTION DIRECTIVES (FIBONACCI-VOLATILITY CALIBRATED)
-*Action Directives: Session-calibrated via dynamic Fibonacci harmonic anchors (Golden Pocket +61.8, Accumulation +38.2, Trim -38.2, Stop -61.8) and India VIX regime elasticity.*  
-*Composite Score Scale: -100.0 (Max Bearish Invalidation) to +100.0 (Max Bullish Breakout). Evaluates technical momentum, trend, basis, and floor cushion against session thresholds:*
-* **Confirmed Entry Breakout:** Score >= Entry Threshold (+63.3) | **Institutional Accumulation Zone:** Score between Accumulate (+39.1) and Entry (+63.3)
-* **Neutral Core Hold:** Score between Trim (-39.1) and Accumulate (+39.1) | **Defensive Trim / Exit:** Score below Trim (-39.1) or Exit Stop (-63.3)  
-{trans_banner}
-
-{stock_decisions_md}
-"""
-            except Exception as e:
-                stock_decisions_section = f"\n*(Stock Decision Matrix rendering note: {e})*\n"
+        stock_decisions_section = cls._build_stock_decisions_section(stock_decisions)
 
         # 1. Module 1: Decoupled Push Alert (<200 bytes) with clean sign formatting
         opt_net_val = opt_sum['total_net']
@@ -1397,7 +1403,8 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
         return report, push_msg
 
 class FullSpectrumTradingEngine:
-    def __init__(self, target_email: str = "sunilnpunjabi@gmail.com"):
+    def __init__(self, target_email: Optional[str] = None):
+        self.target_email = (target_email if target_email is not None else os.getenv("TARGET_EMAIL", "")).strip()
         self.target_email = target_email
         self.pipeline = UnifiedMarketPipeline()
         print(f"[ENGINE ACTIVE] Linked Target Recipient: {self.target_email}")

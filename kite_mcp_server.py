@@ -112,14 +112,14 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
 
     def _chain_worker():
         try:
-            cmd = "cmd.exe /c npx.cmd -y mcp-remote https://mcp.kite.trade/mcp" if os.name == "nt" else "npx -y mcp-remote https://mcp.kite.trade/mcp"
+            cmd = ["cmd.exe", "/c", "npx.cmd", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"] if os.name == "nt" else ["npx", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"]
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                shell=True
+                shell=False
             )
 
             init_req = {
@@ -234,7 +234,7 @@ def resolve_dynamic_option_contract(
     # 2. Dynamic Fallback: Calendar Calculation
     try:
         from portfolio_manager import get_dynamic_expiry_date
-        dyn_exp = expiry or get_dynamic_expiry_date()
+        dyn_exp = expiry or get_dynamic_expiry_date(underlying=u_clean)
     except Exception:
         dyn_exp = expiry or (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=5)).strftime("%Y-%m-%d")
         
@@ -286,14 +286,14 @@ def _call_remote_mcp_tool(
     def _worker():
         proc = None
         try:
-            cmd = f"cmd.exe /c npx.cmd -y mcp-remote {url}" if os.name == "nt" else f"npx -y mcp-remote {url}"
+            cmd = ["cmd.exe", "/c", "npx.cmd", "-y", "mcp-remote", url] if os.name == "nt" else ["npx", "-y", "mcp-remote", url]
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                shell=True
+                shell=False
             )
             init_req = {
                 "jsonrpc": "2.0",
@@ -540,14 +540,14 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
 
     def _worker():
         try:
-            cmd = "cmd.exe /c npx.cmd -y mcp-remote https://mcp.kite.trade/mcp" if os.name == "nt" else "npx -y mcp-remote https://mcp.kite.trade/mcp"
+            cmd = ["cmd.exe", "/c", "npx.cmd", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"] if os.name == "nt" else ["npx", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"]
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                shell=True
+                shell=False
             )
 
             init_req = {
@@ -776,7 +776,7 @@ def fetch_stock_futures_derivatives(
     if not exp_date_str:
         try:
             from portfolio_manager import get_dynamic_expiry_date
-            exp_date_str = get_dynamic_expiry_date()
+            exp_date_str = get_dynamic_expiry_date(underlying="BANKNIFTY")  # Monthly last-Tuesday expiry for stock futures
         except Exception:
             exp_date_str = (today_d + timedelta(days=20)).strftime("%Y-%m-%d")
 
@@ -1420,11 +1420,12 @@ def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: flo
         "put_ltp": put_ltp
     }
 
-def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_size: int = 75) -> Dict[str, Any]:
-    """Computes exact theta decay, gross harvest, 31.20% F&O tax, and net take-home deterministically."""
+def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_size: int = 65) -> Dict[str, Any]:
+    """Computes exact theta decay, gross harvest, TaxProfile F&O tax, and net take-home deterministically."""
+    from cost_and_tax_model import default_tax_profile
     decay_pct = round(((entry_prem - current_prem) / entry_prem) * 100.0, 2) if entry_prem > 0 else 0.0
     gross_pnl = round((entry_prem - current_prem) * lot_size, 2)
-    fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
+    fno_tax = round(max(0.0, gross_pnl * default_tax_profile.fno_effective_rate), 2)
     net_pnl = round(gross_pnl - fno_tax, 2)
     breakeven_lock = decay_pct >= 50.0
     
@@ -1440,12 +1441,13 @@ def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_siz
     }
 
 def calculate_swing_stcg_impl(capital_inr: float, entry_price: float, current_spot: float, target_gain_pct: float = 18.0) -> Dict[str, Any]:
-    """Calculates Section 111A Short-Term Capital Gains Tax (20.80%) on equity delivery deterministically."""
+    """Calculates Sec 111A / Sec 196 STCG tax on equity delivery deterministically (STT not deducted)."""
+    from cost_and_tax_model import default_tax_profile
     shares = int(capital_inr // entry_price) if entry_price > 0 else 0
     actual_cap = round(shares * entry_price, 2)
     current_val = round(shares * current_spot, 2)
     gross_pnl = round(current_val - actual_cap, 2)
-    stcg_tax = round(max(0.0, gross_pnl * 0.208), 2)
+    stcg_tax = round(max(0.0, gross_pnl * default_tax_profile.stcg_effective_rate), 2)
     net_profit = round(gross_pnl - stcg_tax, 2)
     net_roi = round((net_profit / actual_cap) * 100.0, 2) if actual_cap > 0 else 0.0
     

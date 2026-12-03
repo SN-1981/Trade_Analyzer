@@ -567,12 +567,12 @@ class PortfolioManager:
                 exit_threshold REAL NOT NULL,         -- e.g. -61.8 * M_vol
                 calibration_reason TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                vix_source TEXT DEFAULT 'LIVE_MCP'
+                vix_source TEXT DEFAULT 'UNKNOWN'
             )
             """)
             _at_cols = {r[1] for r in c.execute("PRAGMA table_info(adaptive_thresholds)").fetchall()}
             if "vix_source" not in _at_cols:
-                c.execute("ALTER TABLE adaptive_thresholds ADD COLUMN vix_source TEXT DEFAULT 'LIVE_MCP'")
+                c.execute("ALTER TABLE adaptive_thresholds ADD COLUMN vix_source TEXT DEFAULT 'UNKNOWN'")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_thresh_date ON adaptive_thresholds(trading_date)")
 
             c.commit()
@@ -590,12 +590,12 @@ class PortfolioManager:
                 now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
                 cur.execute("""
                 INSERT OR IGNORE INTO adaptive_thresholds
-                (trading_date, regime_type, vix_level, vol_multiplier, entry_threshold, accumulate_threshold, hold_min, hold_max, trim_threshold, exit_threshold, calibration_reason, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (trading_date, regime_type, vix_level, vol_multiplier, entry_threshold, accumulate_threshold, hold_min, hold_max, trim_threshold, exit_threshold, calibration_reason, created_at, vix_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    today_str, "NORMAL_VOL", 15.50, 1.0000, 
-                    61.80, 38.20, -23.60, 38.20, -38.20, -61.80, 
-                    "Initial Fibonacci Harmonic Baseline (VIX Baseline 15.5)", now_str
+                    today_str, "NORMAL_VOL", 0.0, 1.0000,
+                    61.80, 38.20, -23.60, 38.20, -38.20, -61.80,
+                    "Initial Fibonacci Harmonic Baseline (SEED)", now_str, "SEED"
                 ))
                 c.commit()
                 print(f"[PORTFOLIO DB] Seeded initial Fibonacci adaptive thresholds for '{today_str}'.")
@@ -1051,7 +1051,7 @@ class PortfolioManager:
             """, (
                 thresh_data.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
                 thresh_data.get("regime_type", "NORMAL_VOL"),
-                float(thresh_data.get("vix_level", 15.5)),
+                float(thresh_data.get("vix_level") or 0.0),
                 float(thresh_data.get("vol_multiplier", 1.0)),
                 float(thresh_data.get("entry_threshold", 61.8)),
                 float(thresh_data.get("accumulate_threshold", 38.2)),
@@ -1087,7 +1087,8 @@ class PortfolioManager:
             return {
                 "trading_date": t_date,
                 "regime_type": "NORMAL_VOL",
-                "vix_level": 15.50,
+                "vix_level": 0.0,
+                "vix_source": "UNKNOWN",
                 "vol_multiplier": 1.0000,
                 "entry_threshold": 61.80,
                 "accumulate_threshold": 38.20,
@@ -1189,10 +1190,11 @@ class PortfolioManager:
         expiry_date: str = "",
     ) -> Tuple[float, float, float, float]:
         """Shared helper to compute NSE charges + insert into options_realized_trades."""
+        from cost_and_tax_model import default_tax_profile
         gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
         chg = self.calculate_fno_charges(entry_prem, exit_prem, lot_qty, is_short=True)["total_charges"]
         net_pretax = round(gross_pnl - chg, 2)
-        fno_tax = round(max(0.0, net_pretax * 0.312), 2)
+        fno_tax = round(max(0.0, net_pretax * default_tax_profile.fno_effective_rate), 2)
         net_pnl = round(net_pretax - fno_tax, 2)
         cur.execute(
             """
@@ -1257,14 +1259,15 @@ class PortfolioManager:
         target_types = {str(t).upper().strip() for t in option_types} if option_types else {"CE", "PE"}
 
         def _resolve_otm(u_sym: str, raw_strike: float, opt_t: str, spot_val: float) -> Dict[str, Any]:
+            u_exp = get_dynamic_expiry_date(underlying=u_sym)
             if resolve_dynamic_option_contract is not None:
-                c_res = resolve_dynamic_option_contract(u_sym, raw_strike, opt_t)
+                c_res = resolve_dynamic_option_contract(u_sym, raw_strike, opt_t, expiry=u_exp)
             else:
-                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": dyn_exp}
+                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": u_exp}
             # Hard OTM sanity guard: never accept an ITM/ATM fallback strike
             s_val = float(c_res.get("strike") or raw_strike)
             if (opt_t == "CE" and s_val <= spot_val) or (opt_t == "PE" and s_val >= spot_val):
-                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": dyn_exp}
+                c_res = {"instrument_id": f"NFO:{u_sym}{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": u_exp}
             return c_res
 
         inst_ids = []
@@ -1329,7 +1332,8 @@ class PortfolioManager:
             bs_fair = None
             try:
                 from options_greeks import OptionGreeksEngine
-                exp_s = str(c_info.get("expiry") or get_dynamic_expiry_date())[:10]
+                _u_infer = "BANKNIFTY" if "BANK" in str(inst or "").upper() else "NIFTY"
+                exp_s = str(c_info.get("expiry") or get_dynamic_expiry_date(underlying=_u_infer))[:10]
                 days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
                 bs_fair = max(1.0, round(OptionGreeksEngine.black_scholes_price(u_spot, c_info["strike"], days/365.0, 0.07, 0.14, opt_t), 2))
             except Exception:
@@ -1548,8 +1552,9 @@ class PortfolioManager:
             if decay_pct < 70.0 or new_strike <= old_strike:
                 return None
 
+            from cost_and_tax_model import default_tax_profile
             gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
-            fno_tax = round(max(0.0, gross_pnl * 0.312), 2)
+            fno_tax = round(max(0.0, gross_pnl * default_tax_profile.fno_effective_rate), 2)
             net_pnl = round(gross_pnl - fno_tax, 2)
 
             # 1. Record realized trade
@@ -1845,8 +1850,9 @@ class PortfolioManager:
             exit_p = float(r.get("current_spot") or 0.0)
             cap = float(r.get("capital_inr") or 100000.0)
             shares = int(cap // entry_p) if entry_p > 0 else 0
+            from cost_and_tax_model import default_tax_profile
             gross_pnl = round((exit_p - entry_p) * shares, 2)
-            stcg_tax = round(max(0.0, gross_pnl * 0.208), 2)
+            stcg_tax = round(max(0.0, gross_pnl * default_tax_profile.stcg_effective_rate), 2)
             net_pnl = round(gross_pnl - stcg_tax, 2)
 
             c.execute("""
