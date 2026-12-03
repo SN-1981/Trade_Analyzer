@@ -217,17 +217,21 @@ def refresh_mcp_bridge() -> bool:
                 }
 
         # 3. Secondary Fallback for Indices & Stocks via Official NSE MCP Servers + HTTP
-        if nifty is None or bnifty is None or gift_nifty is None:
+        if nifty is None or bnifty is None or gift_nifty is None or nifty_ohlc is None or bnifty_ohlc is None:
             try:
                 from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
-                if nifty is None or bnifty is None:
+                if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
                     cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
-                    if nifty is None and cmmkt_res.get("nifty_50") is not None:
-                        nifty = float(cmmkt_res["nifty_50"])
-                        nifty_ohlc = cmmkt_res.get("nifty_ohlc")
-                    if bnifty is None and cmmkt_res.get("bank_nifty") is not None:
-                        bnifty = float(cmmkt_res["bank_nifty"])
-                        bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
+                    if cmmkt_res.get("nifty_50") is not None:
+                        if nifty is None:
+                            nifty = float(cmmkt_res["nifty_50"])
+                        if nifty_ohlc is None:
+                            nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+                    if cmmkt_res.get("bank_nifty") is not None:
+                        if bnifty is None:
+                            bnifty = float(cmmkt_res["bank_nifty"])
+                        if bnifty_ohlc is None:
+                            bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
                     if cmmkt_res.get("gift_nifty") is not None:
                         gift_nifty = float(cmmkt_res["gift_nifty"])
                 if gift_nifty is None:
@@ -246,7 +250,7 @@ def refresh_mcp_bridge() -> bool:
             except Exception:
                 pass
 
-        if nifty is None or bnifty is None:
+        if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
             cookie_jar = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
             req_home = urllib.request.Request("https://www.nseindia.com", headers=_NSE_HEADERS)
@@ -266,24 +270,28 @@ def refresh_mcp_bridge() -> bool:
                     if raw_val is not None:
                         try:
                             f_val = float(str(raw_val).replace(",", "").strip())
-                            if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
-                                nifty = f_val
-                                nifty_ohlc = {
-                                    "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                    "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                    "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                    "close": f_val,
-                                    "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                }
-                            elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
-                                bnifty = f_val
-                                bnifty_ohlc = {
-                                    "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                    "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                    "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                    "close": f_val,
-                                    "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                }
+                            if idx_name in ("NIFTY 50", "NIFTY50"):
+                                if nifty is None:
+                                    nifty = f_val
+                                if nifty_ohlc is None:
+                                    nifty_ohlc = {
+                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
+                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
+                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
+                                        "close": f_val,
+                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
+                                    }
+                            elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY"):
+                                if bnifty is None:
+                                    bnifty = f_val
+                                if bnifty_ohlc is None:
+                                    bnifty_ohlc = {
+                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
+                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
+                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
+                                        "close": f_val,
+                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
+                                    }
                         except ValueError:
                             pass
             except Exception:
@@ -365,6 +373,8 @@ def refresh_mcp_bridge() -> bool:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
 
         latency = round(time.time() - t0, 3)
+        _today_str = get_ist_now().strftime("%Y-%m-%d")
+        _same_day_cache = str(existing_data.get("timestamp", ""))[:10] == _today_str
         payload = {
             "nifty_50":    nifty,
             "bank_nifty":  bnifty,
@@ -381,8 +391,8 @@ def refresh_mcp_bridge() -> bool:
                 "last":         bnifty,
                 "nseTimestamp": get_ist_now().strftime("%d-%b-%Y %H:%M:%S"),
             },
-            "nifty_ohlc":       nifty_ohlc or existing_data.get("nifty_ohlc"),
-            "banknifty_ohlc":   bnifty_ohlc or existing_data.get("banknifty_ohlc"),
+            "nifty_ohlc":       nifty_ohlc or (existing_data.get("nifty_ohlc") if _same_day_cache else None),
+            "banknifty_ohlc":   bnifty_ohlc or (existing_data.get("banknifty_ohlc") if _same_day_cache else None),
             "stocks_ltp":       stocks_ltp if stocks_ltp else existing_data.get("stocks_ltp", {}),
             "options_data":     options_data if options_data else existing_data.get("options_data", {}),
             "option_chain":     option_chain_rows,
