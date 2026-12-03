@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+SuTrAna exchange contract specifications (single source of truth).
+
+Fixes TODO-V02 (lot sizes) and TODO-V03 (expiry rules). Everything here is a pure
+function of dates: no network, no database, no module-level state.
+
+Sources (verified 03-Dec-2026):
+  * NSE circular FAOP70616 (03-Oct-2025): NIFTY 75 -> 65, BANKNIFTY 35 -> 30.
+    Last expiries with the OLD lot: weekly 23-Dec-2025, monthly 30-Dec-2025.
+    First expiries with the NEW lot: weekly 06-Jan-2026, monthly 27-Jan-2026.
+  * NSE moved index derivative expiries from Thursday to Tuesday from 01-Sep-2025
+    (last Thursday expiry: 28-Aug-2025).
+  * NSE discontinued BANKNIFTY weekly contracts after Nov-2024; BANKNIFTY is
+    monthly-only (last Tuesday of the month).
+  * If an expiry day is a trading holiday, the contract expires on the previous
+    trading day.
+
+Lot size is a property of the CONTRACT (its expiry date), not of the trade date.
+Dates before 01-Jan-2025 are deliberately unsupported and raise ValueError, so a
+stale assumption fails loudly instead of silently producing wrong quantities.
+"""
+
+from __future__ import annotations
+
+from calendar import monthrange
+from datetime import date, timedelta
+from typing import Iterable, List, Optional, Set, Union
+
+DateLike = Union[date, str]
+
+SUPPORTED_FROM = date(2025, 1, 1)
+TUESDAY_REGIME_FROM = date(2025, 9, 2)   # first nominal expiry date on the Tuesday cycle
+
+# (last expiry date to which this lot size applies, lot size) in ascending order.
+# The final entry's date is None = open ended.
+_LOT_HISTORY = {
+    "NIFTY": [(date(2025, 12, 30), 75), (None, 65)],
+    "BANKNIFTY": [(date(2025, 6, 30), 30), (date(2025, 12, 30), 35), (None, 30)],
+    "MIDCPNIFTY": [(date(2025, 6, 30), 120), (date(2025, 12, 30), 140), (None, 120)],
+}
+
+_ALIASES = {
+    "NIFTY": "NIFTY", "NIFTY50": "NIFTY", "NIFTY_50": "NIFTY",
+    "BANKNIFTY": "BANKNIFTY", "NIFTYBANK": "BANKNIFTY", "BANK_NIFTY": "BANKNIFTY",
+    "MIDCPNIFTY": "MIDCPNIFTY", "NIFTYMIDSELECT": "MIDCPNIFTY",
+}
+
+_WEEKLY_UNDERLYINGS = {"NIFTY"}          # only Nifty 50 has weekly contracts on NSE
+
+
+def _d(x: DateLike) -> date:
+    return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
+
+
+def normalize_underlying(name: str) -> str:
+    key = str(name).upper().replace(" ", "").replace("-", "")
+    if key in _ALIASES:
+        return _ALIASES[key]
+    if "BANK" in key:
+        return "BANKNIFTY"
+    if "MIDC" in key or "MIDSELECT" in key:
+        return "MIDCPNIFTY"
+    if "NIFTY" in key:
+        return "NIFTY"
+    raise ValueError(f"Unsupported underlying: {name!r}")
+
+
+def lot_size(underlying: str, expiry: DateLike) -> int:
+    """Lot size (units per lot) for the contract expiring on `expiry`."""
+    u = normalize_underlying(underlying)
+    exp = _d(expiry)
+    if exp < SUPPORTED_FROM:
+        raise ValueError(f"Lot size history before {SUPPORTED_FROM} is not modelled: {exp}")
+    for last, lot in _LOT_HISTORY[u]:
+        if last is None or exp <= last:
+            return lot
+    raise AssertionError("unreachable")
+
+
+def current_lot_size(underlying: str = "NIFTY", as_of: Optional[DateLike] = None) -> int:
+    """Lot size for the next monthly contract as of `as_of` (default: today). Use for defaults."""
+    ref = _d(as_of) if as_of else date.today()
+    return lot_size(underlying, next_expiry(underlying, max(ref, SUPPORTED_FROM), "monthly"))
+
+
+def _is_trading_day(d: date, holidays: Set[str]) -> bool:
+    return d.weekday() < 5 and d.isoformat() not in holidays
+
+
+def _roll_back(d: date, holidays: Set[str]) -> date:
+    while not _is_trading_day(d, holidays):
+        d -= timedelta(days=1)
+    return d
+
+
+def _expiry_weekday(nominal: date) -> int:
+    return 1 if nominal >= TUESDAY_REGIME_FROM else 3   # Tue after the switch, Thu before
+
+
+def _last_weekday_of_month(year: int, month: int, weekday: int) -> date:
+    d = date(year, month, monthrange(year, month)[1])
+    while d.weekday() != weekday:
+        d -= timedelta(days=1)
+    return d
+
+
+def monthly_expiry(year: int, month: int, holidays: Optional[Iterable[str]] = None) -> date:
+    """Monthly expiry (all NSE index contracts): last Tuesday, rolled back for holidays."""
+    hol = set(holidays or [])
+    nominal = _last_weekday_of_month(year, month, 1)
+    if nominal < TUESDAY_REGIME_FROM:
+        nominal = _last_weekday_of_month(year, month, 3)
+    return _roll_back(nominal, hol)
+
+
+def next_expiry(underlying: str, as_of: DateLike, kind: str = "weekly",
+                holidays: Optional[Iterable[str]] = None) -> date:
+    """
+    Next unexpired contract date on or after `as_of` (expiry day itself still counts).
+    kind: 'weekly' (NIFTY only) or 'monthly' (NIFTY and BANKNIFTY).
+    """
+    u = normalize_underlying(underlying)
+    cur = _d(as_of)
+    if cur < SUPPORTED_FROM:
+        raise ValueError(f"Expiry rules before {SUPPORTED_FROM} are not modelled: {cur}")
+    hol = set(holidays or [])
+    kind = kind.lower()
+
+    if kind == "weekly":
+        if u not in _WEEKLY_UNDERLYINGS:
+            raise ValueError(f"{u} has no weekly contracts on NSE (monthly only)")
+        best: Optional[date] = None
+        for offset in range(0, 15):
+            probe = cur + timedelta(days=offset)
+            if probe.weekday() != _expiry_weekday(probe):
+                continue
+            actual = _roll_back(probe, hol)
+            if actual >= cur and (best is None or actual < best):
+                best = actual
+        assert best is not None
+        return best
+
+    if kind == "monthly":
+        y, m = cur.year, cur.month
+        for _ in range(3):
+            exp = monthly_expiry(y, m, hol)
+            if exp >= cur:
+                return exp
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        raise AssertionError("unreachable")
+
+    raise ValueError(f"Unknown expiry kind: {kind!r}")
+
+
+def upcoming_expiries(underlying: str, as_of: DateLike, count: int = 4, kind: str = "weekly",
+                      holidays: Optional[Iterable[str]] = None) -> List[date]:
+    out: List[date] = []
+    cursor = _d(as_of)
+    for _ in range(count):
+        nxt = next_expiry(underlying, cursor, kind, holidays)
+        out.append(nxt)
+        cursor = nxt + timedelta(days=1)
+    return out
+
+
+def is_valid_expiry(underlying: str, expiry: DateLike, holidays: Optional[Iterable[str]] = None) -> bool:
+    """True if `expiry` is a real NSE contract date for the underlying (weekly or monthly)."""
+    u = normalize_underlying(underlying)
+    exp = _d(expiry)
+    if exp < SUPPORTED_FROM:
+        return False
+    hol = set(holidays or [])
+    start = exp - timedelta(days=7)
+    if u in _WEEKLY_UNDERLYINGS and next_expiry(u, start, "weekly", hol) == exp:
+        return True
+    # a weekly probe starting a week earlier can skip past exp only if exp is not an expiry
+    if u in _WEEKLY_UNDERLYINGS:
+        for d in upcoming_expiries(u, start, 3, "weekly", hol):
+            if d == exp:
+                return True
+    return next_expiry(u, exp - timedelta(days=31), "monthly", hol) == exp or \
+        monthly_expiry(exp.year, exp.month, hol) == exp

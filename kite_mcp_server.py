@@ -1003,7 +1003,9 @@ class MultiMCPConnector:
         return f"Kite: {kite_status} | NSE MCP #1: {nse1_status} | NSE MCP #2: {nse2_status}"
 
 # NSE lot sizes revised Nov 2026: Nifty=75, BankNifty=30
-NSE_LOT_SIZES = {"NIFTY": 75, "BANKNIFTY": 30, "MIDCPNIFTY": 50}
+# Lot sizes come from exchange_specs (NSE circular FAOP70616: NIFTY 65, BANKNIFTY 30, MIDCPNIFTY 120 from Jan-2026).
+from exchange_specs import current_lot_size as _current_lot_size
+NSE_LOT_SIZES = {u: _current_lot_size(u) for u in ("NIFTY", "BANKNIFTY", "MIDCPNIFTY")}
 
 connector = MultiMCPConnector()
 

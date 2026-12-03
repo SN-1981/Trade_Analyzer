@@ -1,5 +1,5 @@
 # SuTrAna — Fix Status & Architecture Roadmap
-**Updated:** 19-Nov-2026, 05:37 PM IST  
+**Updated:** 03-Dec-2026 (header refreshed; see **Section 10 — Validation Audit & Exact Fix List** at the end of this file; sections 1–9 are historical status)  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
 **Target Recipient:** `sunilnpunjabi@gmail.com`
@@ -403,3 +403,106 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - **No Market-Wide NSE F&O Screener in MCP:** Neither Kite MCP nor NSE `cm-market`/`nse-bhavcopy` MCP exposes NSE’s all-180-stock "Most Active Contracts" leaderboard; rankings remain scoped to SuTrAna’s tracked F&O universe (`TODO-P18`).
 - **Kite MCP vs. Direct REST Auth:** Kite Remote MCP wraps `quote` and `option_chain`; endpoints like `/instruments/historical` or `/margins/basket` require checking MCP tool availability or direct read-only Kite Connect v3 `api_key` + daily `access_token` (`ReadOnlyKiteConnectProxy`).
 - **Pre-Open & After-Hours Illiquidity:** NSE options have no cleared ticks `< 09:15 AM` (pre-open guard active), and BSM fallback is strictly forbidden for new entries (`require_live_quote=True`).
+
+
+---
+
+## 10. Validation Audit & Exact Fix List (03-Dec-2026, repo commit `e118c10`)
+
+**Scope:** math (Black-Scholes Greeks, IV, RSI, Bollinger, max pain, GEX, cost of carry), statutory tax/cost rules, exchange contract specs, and the learning loop, checked against independent reference implementations and current sources (NSE circulars, Union Budget 2026-27, Income-tax Act 2025). Tax items are engineering requirements, **not tax advice**: confirm with your CA.
+**Test status at this commit:** 55 tests collected; **3 fail on a fresh clone** (`test_05`, `test_38` need an untracked `portfolio.db`; `test_07` passes alone, fails in the full run).
+
+### 10.1 What was verified CORRECT (no change needed)
+
+| Item | Result |
+|---|---|
+| Black-Scholes price (`options_greeks.py`) | Matches textbook (S=K=100, T=1, r=5%, σ=20%): call 10.4506, put 5.5735 |
+| Put-call parity | Max error 5e-12 over 2,000 random cases |
+| Delta / Gamma / Vega | Match finite-difference to <0.2% |
+| Theta sign convention | Short = positive income, correct. 1-day finite difference differs by up to ~8% on far-OTM legs (convexity), expected, not a bug |
+| RSI (Wilder) | Exact match to reference (51.85) |
+| Max pain | Matches brute force (code correct; **docstring formula is inverted**, see V-19) |
+| Cost of carry | 14.6% p.a. for fut 25,100 / spot 25,000 / 10 DTE, correct |
+| STCG rate | 20% + 4% cess = **20.8%** is correct for FY 2026-27 (unchanged by Budget 2026) |
+| Slab/F&O classification | F&O is non-speculative business income at slab rates; 31.2% = 30% + 4% cess is valid **only** for taxable income above ₹24L (new regime), excluding surcharge |
+
+**Not validated (heuristics with no ground truth, or out of scope):** Gann/Fibonacci thresholds, Heikin-Ashi regime rules, GARCH/Hurst forecast models, SPAN margin estimates, swing-signal logic, live Kite/NSE integration.
+
+### 10.2 P0: Wrong market facts or public exposure (fix first)
+
+| ID | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|
+| **V-01** | Repo root: `portfolio.db.bak_p30` (1.2 MB), `portfolio_backup_20261120_080916.db`, `portfolio_state.json`, `current_interval.{html,json,md}`; `.gitignore` | Repo is public and tracks your full working DB (23 stocks, 103 option legs, 63 realized option trades, 3,738 decision rows) and live state. `.gitignore` misses `*.db.bak_*`. | Delete the files from the tree; add `*.db`, `*.db*`, `*.bak*`, `portfolio_state.json`, `current_interval.*` to `.gitignore`; scrub history with `git filter-repo --invert-paths`; force-push. | `git ls-files \| grep -Ei '\.db\|bak\|state\.json\|current_interval'` is empty **and** `git log --all --name-only` shows none |
+| **V-02** | `kite_mcp_server.py:1006` (`NSE_LOT_SIZES`), `portfolio_manager.py:349` and `:1624` (`75 if NIFTY else 30`), `options_greeks.py` (`lot_qty` default 75/30), DB `options_legs.lot_size` (54 NIFTY rows = 75) | **Nifty lot size is 65, not 75, since the 30-Dec-2025 revision** (NSE circular FAOP70616; Bank Nifty 35→30). Active Nifty legs store 75, so quantity, P&L, margin and Greeks for Nifty are overstated by 75/65 = **15.4%**. Bank Nifty = 30 matches today. | Single source of truth `exchange_specs.py` with effective-dated lot sizes; remove all inline 75/30; migrate ACTIVE legs to 65; recompute `options_realized_trades` P&L for Nifty trades entered after 30-Dec-2025. | Grep finds no inline `75`/`30` lot literals; a test asserts NIFTY=65, BANKNIFTY=30 as of 2026-12-03 |
+| **V-03** | `portfolio_manager.py:63` (`weekday_target=3`, Thursday), callers `kite_mcp_server.py:237`, `:779`, `portfolio_manager.py:358`, `:1271`, `:1348`; `kite_mcp_server.py:764` comment | **NSE moved to Tuesday expiry on 1-Sep-2025.** Nifty weekly = every Tuesday; Nifty and Bank Nifty monthly = last Tuesday; **Bank Nifty has no weekly contracts** (discontinued Nov 2024); holiday rolls to the previous trading day. DB contains Thursday expiries (2026-11-26, 2026-12-03) that do not exist on NSE. | Per-underlying expiry rules (NIFTY weekly+monthly, BANKNIFTY monthly only), Tuesday-based, holiday-aware; reject/flag legs whose expiry is not a valid contract date. | Tests: Nifty weekly Dec 2026 = 1, 8, 15, 22, 29; Bank Nifty monthly = 29-Dec-2026; no ACTIVE leg with an invalid expiry |
+| **V-04** | `trading_automation_engine.py:360,393,485,591`; `kite_mcp_server.py:1425,1446`; `portfolio_manager.py:1211,1568,1865` | "Net take-home" ignores all transaction costs. **STT since 1-Apr-2026:** options sell **0.15% of premium**, futures sell **0.05%**, option exercise 0.15% of intrinsic; equity delivery 0.1% each side. Also brokerage, exchange charges, SEBI fee, stamp duty, GST. | Add a config-driven `CostModel` (STT rates dated, broker charges configurable); compute costs per fill; net P&L = gross − costs. | Net P&L on a worked example (1 lot Nifty, premium ₹150 sold = ₹9,750 turnover) shows STT ₹14.63 before rounding (₹15 after the exchange's round-to-nearest-rupee rule) |
+| **V-05** | Same tax lines as V-04 (`max(0, gross * 0.312)` / `* 0.208`) | Tax is taken per leg on positive gross only: losing legs don't offset winning legs, flat 31.2% assumes top slab, no surcharge/rebate/regime, STT not treated as an expense, equity STCG has no loss set-off and no LTCG (12.5% above ₹1.25L) path. Section names changed: 111A/112A are **Sec 196/198 under the Income-tax Act 2025** (effective 1-Apr-2026). | `TaxProfile` config (regime, other income, marginal rate, surcharge). F&O: tax on **aggregate FY net business income** (profits − losses − costs). Equity: STCL set off against STCG; add LTCG 12.5% above ₹1.25L. Label unrealized tax "indicative". Cite both section numbers in reports. | Mixed-book test: +₹10,000 leg and −₹4,000 leg are taxed on ₹6,000 |
+
+### 10.3 P1: Calculation and data-integrity defects
+
+| ID | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|
+| **V-06** | `options_greeks.py:75-116` | Newton-Raphson starts at VIX with no bracketing. **4.5% of solvable OTM options more than 3% from spot (112 of 2,483 tested) silently return the VIX fallback (15.5%)** and are printed as "IV". Example: 26,850 CE, 7 DTE, true IV 32.1% → returned 15.5%; bisection recovers 32.1%. Deep-OTM strangle legs are the ones affected. | Bracketed solver (Brent or bisection fallback on [0.01, 3.0]); return `iv_source` = `SOLVED` / `FALLBACK_VIX`; show "n/a" instead of a fake IV when fallback. | Round-trip test: ≥99.9% within 0.1 vol point for premium ≥ ₹1 |
+| **V-07** | `options_greeks.py:127` (`r=0.065`, spot-based, no carry/dividend) | Indian index options price off the **futures forward**. Spot-BSM with r=6.5% and no dividend differs ~4.2–4.3% on 30-DTE OTM options (e.g. 24,000 PE 75.94 vs 79.37 on the forward). Matters most for monthly Bank Nifty. | Use Black-76 on the live futures price (or forward implied by put-call parity); `r` and dividend yield from config. | Greeks computed on forward; unit test vs Black-76 reference |
+| **V-08** | `options_greeks.py:282-286`, `:303-310` (net delta/gamma/vega) | Nifty and Bank Nifty deltas/gammas/vegas are summed in raw units and labelled "Nifty share equivalents"; vega labelled "per 1% India VIX". Units differ per underlying and vega is per 1% option IV, not VIX. | Report per-underlying Greeks plus a ₹-notional delta (`delta × spot × qty`); relabel vega "per 1 vol-point of option IV". | Report shows two delta lines + one ₹-delta total |
+| **V-09** | `options_greeks.py:226` (`datetime.now()`) | DTE uses the server's timezone; the rest of the code uses IST. Wrong date near midnight on a UTC host. | Use the shared IST clock. | Test with a mocked UTC clock at 20:00 UTC |
+| **V-10** | `options_greeks.py` (`lot_qty` default), DB `options_legs` (`lot_qty`, `lots`, `lot_size`) | `lot_qty` holds units (75/30) while `lots` and `lot_size` exist separately; position Greeks use `lot_qty` alone. Multi-lot positions would be under-counted. | Define quantity = `lots × lot_size`, use it everywhere. | Test with `lots=2` gives 2× the single-lot Greeks |
+| **V-11** | `derivatives_engine.py:115-135` (`compute_net_gex`), `:129` (default gamma 0.0001) | OI is not multiplied by lot size (unit error of 30–65×); missing gamma silently defaults to 0.0001; sign convention (dealers long calls / short puts) is borrowed from US markets and unvalidated for India. | Multiply by lot size; compute gamma per strike via BSM or exclude the strike and flag it; label result "indicative, assumption-dependent". | Unit test with a known chain; no strike uses the 0.0001 default |
+| **V-12** | `technical_indicators.py:193-238` (`compute_vwap`) | Fallback `(O + 2H + 2L + 3C)/8` is not VWAP; its close-weighted blend pulls the "VWAP" toward price and mutes the ±0.25% bias signal. | Use cumulative value/volume from the feed; otherwise label it "TYPICAL-PRICE PROXY" and exclude it from the consensus vote. | No report line says VWAP unless it came from value/volume |
+| **V-13** | `technical_indicators.py:92` | Bollinger uses sample std (n−1); standard (Bollinger/TradingView) is population std (n). Bands are 2.6% too wide. | Switch to population std, or document the choice. | Matches `statistics.pstdev` reference |
+| **V-14** | `rollover_transition_analyzer.py:96` (`spot_price or 25000.0`), `:137-178` (literal OI lots) | Hardcoded term-structure OI and default spot feed the rollover analysis when no live feed is given. | Allow only under `--test` and stamp output `SIMULATED`; otherwise return `NO_DATA`. | No literal OI in non-test code paths |
+| **V-15** | `trading_automation_engine.py:161-162`, `:200` (Nifty 25,044.65 / Bank Nifty 59,741.25 / VIX 12.85), `:1604-1615` | Fallback prices are still hardcoded (FLAWS C2 / Phase S says zero hardcoding). A stale number is printed as plausible. | Remove; raise or return an explicit `NO_DATA` state; suppress decisions when spot age exceeds a threshold. | Grep for those literals returns nothing outside tests |
+| **V-16** | `mobile_desktop_runner.py:1037-1041` (VIX default 15.5); `adaptive_thresholds` DB rows | Seven consecutive days of adaptive thresholds are identical with `vix_level = 15.5` (the fallback constant), so the "adaptive" thresholds are not adapting to live VIX. | Fail loudly when VIX is missing; store `vix_source`; recompute thresholds from live VIX. | Distinct VIX values appear in `adaptive_thresholds` |
+| **V-17** | `forecast_engine.py:467` vs `forecast_rolling_metrics.current_bias_offset` | TODO-P30 ("bias clamp ±25") is marked complete, but the rolling-metrics table holds **+50.15 (2026-12-01)** and −70.62 (2026-11-24). The clamp is not applied on the path that writes the metric. | One code path for the offset; add a test asserting `\|offset\| ≤ 25` on every stored row. | Test passes on current DB |
+| **V-18** | `forecast_engine.py:493-500`, `:710` | With no data the report shows 100% hit rate and 90% CSS. | Show `n/a (n=0)`. | Fresh DB renders "n/a" |
+| **V-19** | `derivatives_engine.py` (`compute_max_pain` docstring) | Docstring formula has the CE/PE terms reversed (the code is correct). | Fix the docstring. | Docstring matches code |
+
+### 10.4 P2: Learning loop and LLM evaluation
+
+**Evidence (from `portfolio.db.bak_p30`):** 36 evaluated forecasts, **20 directional hits = 55.6%, 95% Wilson CI [39.6%, 70.5%]**, which cannot be told apart from a coin flip. Amplitude accuracy is ~49%. Realized swings: 3 trades. Realized options: 63 trades, 37 wins (58.7%). Bias offset swung −70.6 → +2.2 → +50.2 → +20.8 in eight days (`ALPHA_BIAS = 0.15`, `forecast_engine.py:180`): it is chasing noise.
+
+| ID | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|
+| **V-20** | `forecast_engine.py` (evaluation), `interval_feedback_loop.py` | No naive baseline, no significance test, no minimum sample. | Compare against zero-gap, persistence and VIX-implied-move baselines; report Wilson CI and "NOT SIGNIFICANT" until the sample supports it (≈780 forecasts to detect a 5-point edge over 50% at 80% power). | Report prints CI and baseline delta |
+| **V-21** | `forecast_engine.py:180,465-467` | Offset updates on every forecast regardless of evidence. | Apply a learned offset only when n ≥ 30 and \|mean error\| > 2 × standard error; otherwise offset = 0. | Offset stays 0 on the current 36-sample history |
+| **V-22** | `forecast_engine.py:461` (`CSS = 0.5·hit + 0.5·amp`) | Composite score is ad hoc and not a proper scoring rule. | Add pinball loss, interval coverage and CRPS; calibrate bands with conformal prediction. | Coverage of the stated band ≈ nominal on backtest |
+| **V-23** | New `backtest/` | Learning is validated only on ~36 live days. | Walk-forward backtest on multi-year Nifty daily/15-min history before trusting any live-learned parameter. | Backtest report committed with fixed seeds |
+| **V-24** | `llm_market_analyst.py`, `mobile_desktop_runner.py:1638-1643` | **LLM is a narrator only** (commentary appended to the report; it does not change thresholds or offsets): good, keep it that way. But the model varies by day (`gemini-3-flash-preview` 22 calls, free `nemotron` 7 calls on 2026-12-02) and nothing records which model wrote which text. | Log model, prompt hash and response per interval; pin a model; add JSON-schema tasks (see 10.5). | Every report footer names the model |
+
+### 10.5 Is LLM usage a great option for *learning* here? Verdict: not as the learner
+
+1. **Too little data to learn from.** 36 forecasts, 3 swing trades, 63 option trades. Any learner (LLM or statistical) fits noise at this size; the hit-rate is not distinguishable from 50%.
+2. **LLMs are poor numeric learners.** Outputs are non-deterministic, hard to backtest, can hallucinate numbers, and your free-tier waterfall changes the model day to day, so the "learner" is not stationary or reproducible.
+3. **Feedback-loop risk.** Feeding the LLM its own prior commentary invites drift and echo. Today it is safely read-only; keep it that way.
+
+**Where an LLM does add value (recommended):** (a) narrating already-computed deterministic metrics (current use); (b) structured trade post-mortems into reason codes (gap, event, expiry effect, stop breach) that become *features* for statistical review; (c) event/news extraction to a validated JSON schema (RBI, results, global cues) as risk flags; (d) a consistency auditor that cross-checks report numbers and labels against source data and flags stale or contradictory lines.
+
+**Better learning options first:** Beta-Binomial or shrinkage-based hit-rate with a 50% prior; sample-size-aware EWMA; conformal bands; proper scoring rules; walk-forward backtests (V-20 to V-23). Revisit LLM-assisted learning once there are several hundred evaluated forecasts.
+
+### 10.6 Engineering hygiene backlog
+
+| ID | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|
+| **V-25** | `tests/test_sutrana.py` (`test_05`, `test_07`, `test_38`) | Tests depend on a gitignored `portfolio.db` and **write into the repo**: running the suite rewrites tracked `portfolio_state.json` and creates `portfolio_backup_*.db` / `portfolio.db.bak_*`. | Use `tmp_path` and a `DB_PATH` env override; build a fixture DB; make `test_07` order-independent. | `git status` is clean after `pytest`; 55/55 pass on a fresh clone |
+| **V-26** | New `.github/workflows/tests.yml` | No CI. | Run pytest on push/PR. | Green badge in README |
+| **V-27** | All modules (105 `print`, 128 `except Exception`, 0 `logging`) | Errors swallowed and unstructured. | Introduce `logging`; narrow exception types; surface failures in the report's data-health block. | Zero bare `except Exception: pass` |
+| **V-28** | `mobile_desktop_runner.py:707` (`run_interval` 1,149 lines), `trading_automation_engine.py` (`assemble_report` 325), `interval_feedback_loop.py` (`compute_feedback` 314), `mobile_desktop_runner.py` (`refresh_mcp_bridge` 283), `kite_mcp_server.py` (`get_spot_indices_impl` 274) | Giant functions hide defects. | Split `run_interval` into ingest → mark → decide → render → distribute. | No function over ~150 lines |
+| **V-29** | `kite_mcp_server.py:122,296,550` | `shell=True` (fixed strings, but unnecessary risk). | `shell=False` with argument lists. | Grep returns 0 |
+| **V-30** | Root: `float`, `test.txt`, `test8.txt`, `test_append.txt`, `base64_payload.txt`, `docs/test*.md`, `docs/test.txt`; `requirements.txt` (`>=` ranges); overlapping READMEs; no LICENSE | Junk files, loose dependency pins, duplicated docs. | Delete junk; pin exact versions; keep one README plus `docs/`; add a license. | Clean `git ls-files` |
+| **V-31** | `README.md`, docs, this file's header (`Target Recipient`) | Personal email address is committed in a public repo. | Move to `.env`; remove from docs and history (with V-01). | Grep finds none |
+
+### 10.7 Suggested order of work
+
+1. **V-01** (exposure), then **V-02, V-03** (wrong lot size and expiry change every number the desk sees).
+2. **V-04, V-05** (cost and tax model), **V-15, V-16** (fallbacks), **V-06** (IV solver), **V-17** (clamp).
+3. **V-25, V-26** (tests and CI) so later fixes are protected, then V-07 to V-14, V-18, V-19.
+4. **V-20 to V-23**, then V-24; V-27 to V-31 alongside.
+
+### 10.8 Progress log
+
+| Date | Item | Status | Notes |
+|---|---|---|---|
+| 03-Dec-2026 | **V-02** lot sizes | **Code done, data migration pending your approval** | New `exchange_specs.py` (effective-dated: NIFTY 65, BANKNIFTY 30, MIDCPNIFTY 120 from Jan-2026). Inline `75`/`30` defaults replaced in `portfolio_manager.py`, `options_greeks.py`, `trading_automation_engine.py`, `kite_mcp_server.py` (`NSE_LOT_SIZES`; MIDCPNIFTY was 50). Run `python migrate_lot_sizes.py --db portfolio.db` (dry run) then `--apply`. 32 realized NIFTY trades are stored with qty 75: reported only, not rewritten. |
+| 03-Dec-2026 | **V-03** expiry rules | **Code done** | `get_dynamic_expiry_date()` now delegates to `exchange_specs`: NIFTY weekly = Tuesday, BANKNIFTY/MIDCPNIFTY = last Tuesday monthly, holiday rolls back. Underlying passed at the call sites in `portfolio_manager.py`. **Still open:** `kite_mcp_server.py:237` and `:779` call it without an underlying (defaults to NIFTY weekly). |
+| 03-Dec-2026 | Tests | 20 new tests in `tests/test_exchange_specs.py`; brute-force check over all 2026 dates (0 mismatches). Updated `test_sutrana.py` Nifty lot assertion 75 → 65. | Full suite: 75 collected, 72 pass. Remaining 3 failures are pre-existing: `test_05`, `test_38` (need untracked `portfolio.db`), `test_40` (wall-clock dependent: fails before 09:20 IST; fails identically on the original code). Add to V-25. |
+

@@ -23,6 +23,7 @@ from datetime import datetime, date
 from enum import Enum
 from typing import Dict, List, Optional, Any, Tuple
 import numpy as np
+from exchange_specs import current_lot_size
 import pandas as pd
 
 # =========================================================================
@@ -471,7 +472,7 @@ class CanonicalReportAssembler:
         for leg in options_legs:
             name = leg.get("name", "Unknown")
             margin = float(leg.get("min_margin_inr", leg.get("margin_required_inr", leg.get("margin", 0.0))))
-            lot_size = int(leg.get("lot_size", 75))
+            lot_size = int(leg.get("lot_size") or current_lot_size(leg.get("underlying", "NIFTY")))
             lots = int(leg.get("lots", 1))
             lot_qty = int(leg.get("lot_qty", lot_size * lots))
 
@@ -550,7 +551,7 @@ class CanonicalReportAssembler:
         total_gross_str = f"+₹{total_gross:,.2f}" if total_gross >= 0 else f"-₹{abs(total_gross):,.2f}"
         total_tax_str = f"-₹{total_tax:,.2f}" if total_tax > 0 else "₹0.00"
         total_net_str = f"+₹{total_net:,.2f}" if total_net >= 0 else f"-₹{abs(total_net):,.2f}"
-        total_lot_qty = sum(int(leg.get("lot_qty", int(leg.get("lot_size", 75)) * int(leg.get("lots", 1)))) for leg in options_legs)
+        total_lot_qty = sum(int(leg.get("lot_qty", int(leg.get("lot_size") or current_lot_size(leg.get("underlying", "NIFTY"))) * int(leg.get("lots", 1)))) for leg in options_legs)
         avg_15m_decay = round(sum(round(((float(l.get("prev_prem", l.get("curr_prem", 0))) - float(l.get("curr_prem", 0))) / float(l.get("prev_prem", 1))) * 100.0, 2) for l in options_legs if float(l.get("prev_prem", 0)) > 0) / len(options_legs), 2) if options_legs else 0.0
         avg_decay = round(sum(round(((float(l.get("entry_prem", 0)) - float(l.get("curr_prem", 0))) / float(l.get("entry_prem", 1))) * 100.0, 2) for l in options_legs if float(l.get("entry_prem", 0)) > 0) / len(options_legs), 2) if options_legs else 0.0
 
@@ -622,7 +623,7 @@ class CanonicalReportAssembler:
                 g = float(t.get("gross_pnl", 0.0))
                 tx_leg = round(max(0.0, g * 0.312), 2) if tot_realized_gross > 0 else 0.0
                 nt_leg = round(g - tx_leg, 2)
-                q = int(t.get("lot_qty", 75))
+                q = int(t.get("lot_qty") or current_lot_size(t.get("underlying", "NIFTY")))
                 g_str = f"+₹{g:,.2f}" if g >= 0 else f"-₹{abs(g):,.2f}"
                 nt_str = f"+₹{nt_leg:,.2f}" if nt_leg >= 0 else f"-₹{abs(nt_leg):,.2f}"
                 r_exp_raw = str(t.get("expiry_date") or "")[:10]
