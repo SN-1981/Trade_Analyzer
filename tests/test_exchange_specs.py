@@ -1,6 +1,10 @@
 """Tests for exchange_specs (TODO-V02 lot sizes, TODO-V03 expiry rules). Pure, no DB, no network."""
+import os
+import sys
 from datetime import date
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import exchange_specs as x
 
 
