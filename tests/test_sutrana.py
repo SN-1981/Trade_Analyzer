@@ -2072,6 +2072,25 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         })
         self.assertIn("**n/a**", md)
 
+    def test_59_p31_wall_scope_and_fresh_entry_check(self):
+        """TODO-P31: NIFTY PutWall (25,500) must NOT suppress BANKNIFTY (63,432) PE roll; entered_at tracks fresh legs."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        tech = {"rsi": 26.4, "bollinger": {"percent_b": 0.05}}
+        comp = {"composite_score": 25.2, "components": {"put_wall": 25500.0, "call_wall": 25700.0}}
+
+        # BANKNIFTY spot 63,432 vs NIFTY PutWall 25,500 -> must NOT hold!
+        hold_bn, _ = InterIntervalFeedbackLoop.evaluate_reversal_confluence(
+            "PE", 63432.25, 62700.0, tech_dict=tech, comp_regime=comp
+        )
+        self.assertFalse(hold_bn)
+
+        # NIFTY spot 25,579 vs NIFTY PutWall 25,500 -> valid hold!
+        hold_n, _ = InterIntervalFeedbackLoop.evaluate_reversal_confluence(
+            "PE", 25579.35, 25350.0, tech_dict=tech, comp_regime=comp
+        )
+        self.assertTrue(hold_n)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

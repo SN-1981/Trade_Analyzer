@@ -744,13 +744,13 @@ class InterIntervalFeedbackLoop:
 
         if ot == "PE":
             oversold = (rsi <= 32.0) or (pct_b <= 0.10)
-            at_put_wall = (put_wall > 0 and spot >= put_wall - 25.0)
+            at_put_wall = (put_wall > 0 and abs(put_wall - spot) / spot <= 0.10 and spot >= put_wall - 25.0)
             bullish_flow = (comp_score >= 25.0)
             if oversold and at_put_wall and bullish_flow:
                 return True, f"REVERSAL_SUPPORT_HOLD (RSI {rsi:.1f}, %B {pct_b:.2f}, PutWall {put_wall:,.0f}, Flow {comp_score:+.1f})"
         else:
             overbought = (rsi >= 68.0) or (pct_b >= 0.90)
-            at_call_wall = (call_wall > 0 and spot <= call_wall + 25.0)
+            at_call_wall = (call_wall > 0 and abs(call_wall - spot) / spot <= 0.10 and spot <= call_wall + 25.0)
             bearish_flow = (comp_score <= -25.0)
             if overbought and at_call_wall and bearish_flow:
                 return True, f"REVERSAL_RESISTANCE_HOLD (RSI {rsi:.1f}, %B {pct_b:.2f}, CallWall {call_wall:,.0f}, Flow {comp_score:+.1f})"
