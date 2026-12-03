@@ -566,9 +566,13 @@ class PortfolioManager:
                 trim_threshold REAL NOT NULL,         -- e.g. -38.2 * M_vol
                 exit_threshold REAL NOT NULL,         -- e.g. -61.8 * M_vol
                 calibration_reason TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                vix_source TEXT DEFAULT 'LIVE_MCP'
             )
             """)
+            _at_cols = {r[1] for r in c.execute("PRAGMA table_info(adaptive_thresholds)").fetchall()}
+            if "vix_source" not in _at_cols:
+                c.execute("ALTER TABLE adaptive_thresholds ADD COLUMN vix_source TEXT DEFAULT 'LIVE_MCP'")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_thresh_date ON adaptive_thresholds(trading_date)")
 
             c.commit()
@@ -1042,8 +1046,8 @@ class PortfolioManager:
             INSERT OR REPLACE INTO adaptive_thresholds (
                 trading_date, regime_type, vix_level, vol_multiplier,
                 entry_threshold, accumulate_threshold, hold_min, hold_max,
-                trim_threshold, exit_threshold, calibration_reason, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                trim_threshold, exit_threshold, calibration_reason, created_at, vix_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 thresh_data.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
                 thresh_data.get("regime_type", "NORMAL_VOL"),
@@ -1056,7 +1060,8 @@ class PortfolioManager:
                 float(thresh_data.get("trim_threshold", -38.2)),
                 float(thresh_data.get("exit_threshold", -61.8)),
                 thresh_data.get("calibration_reason", "Fibonacci Harmonic Baseline"),
-                now_str
+                now_str,
+                thresh_data.get("vix_source", "LIVE_MCP"),
             ))
             c.commit()
             return cur.lastrowid
@@ -1104,39 +1109,24 @@ class PortfolioManager:
         exit_prem: float,
         lot_qty: int,
         is_short: bool = True,
+        trade_date: Optional[str] = None,
     ) -> Dict[str, float]:
         """
-        Computes exact NSE Options round-trip statutory charges for a closed leg:
-        - Brokerage: ₹20/order (₹40 round-trip)
-        - STT: 0.10% on sell-side option premium value
-        - NSE Exchange Txn: 0.03503% on total premium turnover
-        - SEBI Fee: ₹10/Cr (0.000001) on total premium turnover
-        - Stamp Duty: 0.003% on buy-side premium value
-        - GST: 18% on (Brokerage + Exchange Txn + SEBI Fee)
+        V-04: Delegates to config-driven CostModel (dated STT: 0.15% options sell since 1-Apr-2026,
+        round-to-nearest-rupee STT rule, brokerage, NSE txn, SEBI, stamp duty, GST).
         """
-        qty = max(0, int(lot_qty))
-        ent_val = max(0.0, float(entry_prem)) * qty
-        ext_val = max(0.0, float(exit_prem)) * qty
-        sell_val = ent_val if is_short else ext_val
-        buy_val = ext_val if is_short else ent_val
-        turnover = ent_val + ext_val
-
-        brokerage = 40.0 if qty > 0 else 0.0
-        stt = round(sell_val * 0.001, 2)
-        exchange_txn = round(turnover * 0.0003503, 2)
-        sebi = round(turnover * 0.000001, 2)
-        stamp_duty = round(buy_val * 0.00003, 2)
-        gst = round((brokerage + exchange_txn + sebi) * 0.18, 2)
-        total = round(brokerage + stt + exchange_txn + sebi + stamp_duty + gst, 2)
-        return {
-            "brokerage": brokerage,
-            "stt": stt,
-            "exchange_txn": exchange_txn,
-            "sebi": sebi,
-            "stamp_duty": stamp_duty,
-            "gst": gst,
-            "total_charges": total,
-        }
+        from cost_and_tax_model import default_cost_model
+        if int(lot_qty) <= 0:
+            return {"brokerage": 0.0, "stt": 0.0, "stt_raw": 0.0, "exchange_txn": 0.0, "sebi": 0.0, "stamp_duty": 0.0, "gst": 0.0, "total_charges": 0.0}
+        res = default_cost_model.compute_fno_leg_costs(
+            entry_prem=entry_prem,
+            exit_prem=exit_prem,
+            lot_qty=lot_qty,
+            is_short=is_short,
+            trade_date=trade_date,
+        )
+        res["stamp_duty"] = res.get("stamp", 0.0)
+        return res
 
     def can_roll_wing(
         self,
@@ -2177,7 +2167,7 @@ class PortfolioManager:
 
         # Phase B8: Sync exported JSON snapshot for live dashboard
         try:
-            self.export_json("portfolio_state.json")
+            self.export_json()
         except Exception:
             pass
 
@@ -2197,8 +2187,10 @@ class PortfolioManager:
             "options_legs": self.get_options_legs()
         }
 
-    def export_json(self, out_path: str = "portfolio_state.json") -> Dict[str, Any]:
+    def export_json(self, out_path: Optional[str] = None) -> Dict[str, Any]:
         """Exports current SQLite portfolio tables to a JSON file for the Web UI."""
+        if out_path is None:
+            out_path = os.path.join(os.path.dirname(os.path.abspath(self.db_path)), "portfolio_state.json")
         payload = self.export_firebase_schema()
         with self._get_connection() as conn:
             cursor = conn.cursor()

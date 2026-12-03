@@ -16,6 +16,9 @@ Validates all core operational guarantees:
 import os
 import sys
 import json
+import atexit
+import shutil
+import tempfile
 import unittest
 from datetime import datetime, date
 
@@ -23,6 +26,11 @@ from datetime import datetime, date
 WORKSPACE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if WORKSPACE_DIR not in sys.path:
     sys.path.insert(0, WORKSPACE_DIR)
+
+# V-25: Isolate test DB & backups in a temporary directory so tests never require or mutate repo files
+_V25_TEST_TMP_DIR = tempfile.mkdtemp(prefix="sutrana_v25_suite_")
+atexit.register(shutil.rmtree, _V25_TEST_TMP_DIR, True)
+os.environ["PORTFOLIO_DB_PATH"] = os.path.join(_V25_TEST_TMP_DIR, "fixture_portfolio.db")
 
 from mobile_desktop_runner import evaluate_market_calendar, NSE_HOLIDAYS_2026
 from portfolio_manager import count_trading_days, portfolio
@@ -101,6 +109,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         heavyweights = portfolio.get_heavyweights()
         swings = portfolio.get_swing_assets()
         options = portfolio.get_options_legs()
+        if not options:
+            from unittest.mock import patch
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                options = portfolio.rebalance_or_roll_strangle(25600.0, 63400.0, require_live_quote=False)
 
         self.assertGreaterEqual(len(heavyweights), 10, "Top 10 Heavyweights must be present")
         self.assertGreaterEqual(len(swings), 10, "Top 10 Swing assets must be present")
@@ -1164,7 +1177,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp()
         try:
             db_copy = os.path.join(tmp_dir, "test_exp.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as conn:
                 # Ensure a clean slate with a known expiring leg for 2026-11-26
@@ -1226,7 +1239,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp()
         try:
             db_copy = os.path.join(tmp_dir, "test_fwd.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             sf = res["strike_forecasts"][0]
             pm.record_forward_strike_forecast({"created_date": "2026-11-26", **sf})
@@ -1289,10 +1302,17 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp()
         try:
             db_copy = os.path.join(tmp_dir, "test_sw.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as c:
-                c.execute("UPDATE stocks SET status = 'ACTIVE', action = 'HOLD' WHERE ticker = 'DIXON'")
+                c.execute(
+                    """
+                    INSERT OR REPLACE INTO stocks
+                    (ticker, asset_type, callout_date, entry_price, current_spot, safe_floor, target_price, capital_inr, status, action, created_at, updated_at)
+                    VALUES ('DIXON', 'SWING', ?, 13200.0, 13500.0, 12800.0, 15000.0, 100000.0, 'ACTIVE', 'HOLD', ?, ?)
+                    """,
+                    (today_s, today_s + " 09:30:00", today_s + " 09:30:00"),
+                )
                 c.commit()
             pm.update_spot("DIXON", 12700.0)  # Below 12800 safe_floor -> PRE_REMOVAL_WARNING
             settled = pm.settle_breached_swings(session_date=today_s)
@@ -1330,7 +1350,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_tgt_")
         try:
             db_copy = os.path.join(tmp_dir, "test_tgt.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as c:
                 c.execute(
@@ -1389,7 +1409,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_opt_")
         try:
             db_copy = os.path.join(tmp_dir, "test_opt.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
                  patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
@@ -1405,6 +1425,13 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 self.assertEqual(bn_pe_after["strike_price"], bn_pe["strike_price"])
 
             # Cooldown / daily roll cap blocks immediate second roll unless hard_stop_breached=True
+            # Normalize closed_at to 10:00 IST so test is deterministic before 09:20 IST (TODO-P24)
+            with pm._get_connection() as _c40:
+                _c40.execute(
+                    "UPDATE options_realized_trades SET closed_at = ? WHERE session_date = ? AND underlying = 'BANKNIFTY' AND option_type = 'CE'",
+                    (f"{today_s} 10:00:00", today_s),
+                )
+                _c40.commit()
             allowed, _ = pm.can_roll_wing("BANKNIFTY", "CE", hard_stop_breached=False, session_date=today_s)
             self.assertFalse(allowed)
             allowed_hs, _ = pm.can_roll_wing("BANKNIFTY", "CE", hard_stop_breached=True, session_date=today_s)
@@ -1444,7 +1471,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_fcst_")
         try:
             db_copy = os.path.join(tmp_dir, "test_fcst.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as c:
                 c.execute(
@@ -1558,7 +1585,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p17_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p17.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             before_legs = {l["name"] for l in pm.get_options_legs()}
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
@@ -1656,7 +1683,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p24_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p24.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as c:
                 c.execute("DELETE FROM options_realized_trades WHERE session_date = ?", (today_s,))
@@ -1749,7 +1776,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p26_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p26.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             pm.record_realized_option_trade(
@@ -1928,7 +1955,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p30_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p30.db")
-            shutil.copy2("portfolio.db", db_copy)
+            shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
             with pm._get_connection() as c:
                 c.execute("DELETE FROM options_realized_trades WHERE session_date = ?", ("2099-01-01",))
@@ -1945,6 +1972,105 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(len(rows), 1)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_56_v04_v05_cost_model_and_tax_profile(self):
+        """V-04/V-05: Dated 2026 STT (0.15% rounded to rupee) & aggregate F&O + equity STCL/LTCG TaxProfile."""
+        from cost_and_tax_model import CostModel, TaxProfile
+
+        cm = CostModel()
+        # 1 lot Nifty (65 qty) sold at Rs.150 = Rs.9,750 turnover -> STT raw 14.63 -> rounded 15.0
+        c = cm.compute_fno_leg_costs(150.0, 0.0, 65, is_short=True, trade_date="2026-12-03")
+        self.assertEqual(c["sell_turnover"], 9750.0)
+        self.assertEqual(c["stt_raw"], 14.63)
+        self.assertEqual(c["stt"], 15.0)
+
+        tp = TaxProfile()
+        # Mixed-book F&O: +10,000 and -4,000 taxed on 6,000 aggregate net
+        fno_res = tp.compute_fno_aggregate_tax([10000.0, -4000.0], total_costs=0.0)
+        self.assertEqual(fno_res["taxable_income"], 6000.0)
+        self.assertEqual(fno_res["tax_inr"], 1872.0)
+
+        # Equity STCL offsets STCG + LTCG 12.5% above Rs.1.25L, citing Sec 196/198 ITA 2025
+        eq_res = tp.compute_equity_tax(stcg_pnls=[-50000.0], ltcg_pnls=[200000.0])
+        self.assertEqual(eq_res["taxable_ltcg"], 25000.0)  # 200k - 50k STCL - 125k exemption
+        self.assertIn("196/198", eq_res["section_ref"])
+
+    def test_57_v15_v16_no_hardcoded_fallback_and_vix_source(self):
+        """V-15/V-16: Spot providers return NO_DATA instead of 25044.65; adaptive_thresholds stores vix_source."""
+        from trading_automation_engine import WebSearchMarketDataProvider, BrokerAPIDataProvider
+        from portfolio_manager import PortfolioManager
+
+        ws = WebSearchMarketDataProvider().get_spot_indices()
+        br = BrokerAPIDataProvider("k", "t").get_spot_indices()
+        self.assertEqual(ws["status"], "NO_DATA")
+        self.assertIsNone(ws["NIFTY_50"])
+        self.assertEqual(br["status"], "NO_DATA")
+
+        tmp_dir = tempfile.mkdtemp(prefix="sutrana_v16_")
+        try:
+            db_copy = os.path.join(tmp_dir, "test_v16.db")
+            shutil.copy2(portfolio.db_path, db_copy)
+            pm = PortfolioManager(db_path=db_copy)
+            pm.record_adaptive_thresholds({
+                "trading_date": "2099-02-02",
+                "regime_type": "HIGH_VOL_EXPANSION",
+                "vix_level": 18.4,
+                "vol_multiplier": 1.15,
+                "vix_source": "LIVE_MCP",
+            })
+            row = pm.get_active_thresholds("2099-02-02")
+            self.assertEqual(row["vix_level"], 18.4)
+            self.assertEqual(row["vix_source"], "LIVE_MCP")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_58_v06_bracketed_iv_solver_roundtrip(self):
+        """V-06: Bracketed IV solver recovers >=99.9% within 0.1 vol pt (incl. deep-OTM 26,850 CE 32.1%) & shows n/a on fallback."""
+        from options_greeks import OptionGreeksEngine
+
+        # Deep-OTM 26,850 CE at spot 25,600, 7 DTE, true IV 32.1%
+        spot, strike, t_yr, r, true_sig = 25600.0, 26850.0, 7.0 / 365.0, 0.065, 0.321
+        prem = OptionGreeksEngine.black_scholes_price(spot, strike, t_yr, r, true_sig, "CE")
+        solved_sig, src = OptionGreeksEngine.calculate_implied_volatility_with_source(
+            spot, strike, t_yr, r, prem, "CE", default_vix=15.5
+        )
+        self.assertEqual(src, "SOLVED")
+        self.assertAlmostEqual(solved_sig, true_sig, delta=0.001)
+
+        # Round-trip grid check for premium >= Rs.1
+        total = 0
+        passed = 0
+        for sp in (25000.0, 25600.0):
+            for mult in (0.94, 0.97, 1.0, 1.03, 1.05):
+                k = round(sp * mult / 50.0) * 50.0
+                for dte in (3.0, 7.0, 14.0, 30.0):
+                    for sig in (0.12, 0.22, 0.35, 0.55):
+                        for ot in ("CE", "PE"):
+                            p = OptionGreeksEngine.black_scholes_price(sp, k, dte / 365.0, r, sig, ot)
+                            if p < 1.0:
+                                continue
+                            total += 1
+                            s_hat, s_src = OptionGreeksEngine.calculate_implied_volatility_with_source(
+                                sp, k, dte / 365.0, r, p, ot, default_vix=15.5
+                            )
+                            if s_src == "SOLVED" and abs(s_hat - sig) <= 0.001:
+                                passed += 1
+        self.assertGreater(total, 100)
+        self.assertGreaterEqual(passed / total, 0.999)
+
+        # Fallback renders 'n/a' instead of fake IV
+        md = OptionGreeksEngine.render_markdown_greeks_table({
+            "legs": [{
+                "name": "Nifty 28,000 CE", "strike": 28000.0, "spot_ref": 25600.0,
+                "iv_pct": 15.5, "iv_source": "FALLBACK_VIX",
+                "contract_delta": 0.01, "pos_delta": -0.65, "contract_gamma": 0.0001,
+                "pos_theta_daily": 10.0, "pos_theta_15m": 0.4, "pos_vega": -5.0,
+                "risk_badge": "🟢 SAFE",
+            }],
+            "net_delta": -0.65, "delta_badge": "🟢 NEUTRAL",
+            "total_theta_daily_inr": 10.0, "total_theta_15m_inr": 0.4, "total_vega_inr": -5.0,
+        })
+        self.assertIn("**n/a**", md)
 
 
 if __name__ == "__main__":

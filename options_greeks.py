@@ -73,6 +73,59 @@ class OptionGreeksEngine:
             return (strike * df * cls.norm_cdf(-d2)) - (spot * cls.norm_cdf(-d1))
 
     @classmethod
+    def calculate_implied_volatility_with_source(
+        cls,
+        spot: float,
+        strike: float,
+        t_years: float,
+        r: float,
+        market_price: float,
+        opt_type: str,
+        default_vix: float = 15.5
+    ) -> Tuple[float, str]:
+        """
+        V-06: Bracketed Implied Volatility solver (Newton-Raphson + bisection fallback on [0.01, 3.0]).
+        Returns (sigma, iv_source) where iv_source is 'SOLVED' or 'FALLBACK_VIX'.
+        """
+        vix_val = float(default_vix) if (default_vix is not None and float(default_vix) > 0) else 15.5
+        default_sigma = max(0.08, min(0.60, vix_val / 100.0))
+        if market_price <= 0.5 or t_years <= 0.001 or spot <= 0.0 or strike <= 0.0:
+            return round(default_sigma, 4), "FALLBACK_VIX"
+
+        # 1. Fast Newton-Raphson pass (skip undiscounted intrinsic check; European Puts can trade < K - S)
+        sigma = default_sigma
+        for _ in range(25):
+            price = cls.black_scholes_price(spot, strike, t_years, r, sigma, opt_type)
+            diff = price - market_price
+            if abs(diff) < 1e-9:
+                return round(sigma, 4), "SOLVED"
+            d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+            vega = spot * math.sqrt(t_years) * cls.norm_pdf(d1)
+            if vega < 1e-4:
+                break
+            sigma -= diff / vega
+            if sigma <= 0.01 or sigma > 3.0:
+                break
+
+        # 2. Bracketed bisection fallback on [0.01, 3.0] (also enforces exact BS lower/upper arbitrage bounds)
+        lo, hi = 0.01, 3.0
+        p_lo = cls.black_scholes_price(spot, strike, t_years, r, lo, opt_type)
+        p_hi = cls.black_scholes_price(spot, strike, t_years, r, hi, opt_type)
+        if p_lo <= market_price <= p_hi:
+            for _ in range(70):
+                mid = 0.5 * (lo + hi)
+                p_mid = cls.black_scholes_price(spot, strike, t_years, r, mid, opt_type)
+                if abs(p_mid - market_price) < 1e-10 or (hi - lo) < 1e-6:
+                    return round(mid, 4), "SOLVED"
+                if p_mid < market_price:
+                    lo = mid
+                else:
+                    hi = mid
+            return round(0.5 * (lo + hi), 4), "SOLVED"
+
+        return round(default_sigma, 4), "FALLBACK_VIX"
+
+    @classmethod
     def calculate_implied_volatility(
         cls,
         spot: float,
@@ -83,38 +136,11 @@ class OptionGreeksEngine:
         opt_type: str,
         default_vix: float = 15.5
     ) -> float:
-        """
-        Inverts Black-Scholes using Newton-Raphson iteration to derive Implied Volatility (IV).
-        Falls back to default VIX reference if premium is near intrinsic or out of bounds.
-        """
-        default_sigma = max(0.08, min(0.60, float(default_vix) / 100.0))
-        if market_price <= 0.5 or t_years <= 0.001 or spot <= 0.0 or strike <= 0.0:
-            return default_sigma
-
-        # Intrinsic lower bound check
-        intrinsic = max(0.0, spot - strike) if opt_type.upper() == "CE" else max(0.0, strike - spot)
-        if market_price <= intrinsic + 0.1:
-            return default_sigma
-
-        # Newton-Raphson solver
-        sigma = default_sigma
-        for _ in range(15):
-            price = cls.black_scholes_price(spot, strike, t_years, r, sigma, opt_type)
-            diff = price - market_price
-            if abs(diff) < 0.05:
-                return round(sigma, 4)
-
-            # Vega for denominator
-            d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
-            vega = spot * math.sqrt(t_years) * cls.norm_pdf(d1)
-            if vega < 1e-4:
-                break
-
-            sigma -= diff / vega
-            if sigma <= 0.03 or sigma > 2.0:
-                break
-
-        return round(default_sigma, 4)
+        """Backward-compatible wrapper returning solved sigma."""
+        sigma, _ = cls.calculate_implied_volatility_with_source(
+            spot, strike, t_years, r, market_price, opt_type, default_vix=default_vix
+        )
+        return sigma
 
     @classmethod
     def calculate_leg_greeks(
@@ -137,8 +163,10 @@ class OptionGreeksEngine:
         t_years = max(float(dte_days) / 365.0, 0.25 / 365.0)
         opt_type = opt_type.upper()
 
-        # 1. Compute Implied Volatility
-        iv = cls.calculate_implied_volatility(spot, strike, t_years, r, current_prem, opt_type, default_vix=default_vix)
+        # 1. Compute Implied Volatility with source tracking (V-06)
+        iv, iv_source = cls.calculate_implied_volatility_with_source(
+            spot, strike, t_years, r, current_prem, opt_type, default_vix=default_vix
+        )
 
         # 2. Compute d1, d2
         d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * t_years) / (iv * math.sqrt(t_years))
@@ -197,6 +225,7 @@ class OptionGreeksEngine:
             "dte_days": round(dte_days, 1),
             "opt_type": opt_type,
             "iv_pct": round(iv * 100.0, 2),
+            "iv_source": iv_source,
             "contract_delta": round(contract_delta, 3),
             "contract_gamma": round(contract_gamma, 6),
             "contract_theta_daily": round(contract_theta_daily, 2),
@@ -341,7 +370,7 @@ class OptionGreeksEngine:
             name = l["name"]
             strike = f"₹{l['strike']:,.0f}"
             spot = f"₹{l['spot_ref']:,.2f}"
-            iv = f"{l['iv_pct']:.1f}%"
+            iv = "n/a" if l.get("iv_source") == "FALLBACK_VIX" else f"{l['iv_pct']:.1f}%"
             # Contract delta and position delta
             delta_str = f"{l['contract_delta']:+.3f} (`{l['pos_delta']:+.1f}`)"
             gamma_str = f"{l['contract_gamma']:.6f}"

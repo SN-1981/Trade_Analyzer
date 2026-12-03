@@ -155,13 +155,13 @@ class WebSearchMarketDataProvider(BaseMarketDataProvider):
 
         return parsed_data
 
-    def get_spot_indices(self) -> Dict[str, float]:
-        """Returns baseline ground truth from the latest verified official trading session."""
-        # Latest verified settlement: Monday, 09-Nov-2026 (pre-Diwali Balipratipada)
+    def get_spot_indices(self) -> Dict[str, Any]:
+        """V-15: Never fabricate hardcoded fallback spot/VIX levels."""
         return {
-            "NIFTY_50": 25044.65,
-            "BANK_NIFTY": 59741.25,
-            "INDIA_VIX": 12.85
+            "status": "NO_DATA",
+            "NIFTY_50": None,
+            "BANK_NIFTY": None,
+            "INDIA_VIX": None,
         }
 
     def get_heavyweights_snapshot(self) -> Dict[str, Dict[str, float]]:
@@ -196,9 +196,9 @@ class BrokerAPIDataProvider(BaseMarketDataProvider):
         # Live broker heartbeat query
         return MarketStatus.OPEN_REGULAR, f"Connected to {self.broker_name} Live Socket."
 
-    def get_spot_indices(self) -> Dict[str, float]:
-        # Placeholder for broker socket streaming
-        return {"NIFTY_50": 25044.65, "BANK_NIFTY": 59741.25, "INDIA_VIX": 12.85}
+    def get_spot_indices(self) -> Dict[str, Any]:
+        # V-15: Stub placeholder — never return hardcoded spot/VIX prices
+        return {"status": "NO_DATA", "NIFTY_50": None, "BANK_NIFTY": None, "INDIA_VIX": None}
 
     def get_heavyweights_snapshot(self) -> Dict[str, Dict[str, float]]:
         return {}
@@ -455,7 +455,7 @@ class CanonicalReportAssembler:
         headers = [
             "Contract / Pair", "Expiry", "Entered At", "Margin (₹)", "Qty",
             "Entry → Live LTP (₹)", "15m Decay % (4–5% Target)", "Trade Decay %",
-            "Unrealized Gross (₹)", "Est. Tax (31.2%)", "Net MTM (₹)", "Action & Defense Barrier"
+            "Unrealized Gross (₹)", "Indicative Tax (31.2%)", "Net MTM (₹)", "Action & Defense Barrier"
         ]
         rows = []
         total_margin = 0.0
@@ -587,9 +587,15 @@ class CanonicalReportAssembler:
             except Exception:
                 all_session_trades = []
 
-        # Compute true net-of-loss 31.20% statutory F&O tax across the session (brokerage-agnostic)
+        # V-04 / V-05: Aggregate F&O net-of-loss tax & transaction costs via CostModel + TaxProfile
+        from cost_and_tax_model import default_tax_profile
         tot_realized_gross = round(sum(float(t.get("gross_pnl", 0.0)) for t in all_session_trades), 2)
-        tot_realized_tax = round(max(0.0, tot_realized_gross * 0.312), 2)
+        tot_realized_charges = round(sum(float(t.get("charges", 0.0) or 0.0) for t in all_session_trades), 2)
+        _agg_fno = default_tax_profile.compute_fno_aggregate_tax(
+            [float(t.get("gross_pnl", 0.0)) for t in all_session_trades],
+            total_costs=tot_realized_charges,
+        )
+        tot_realized_tax = _agg_fno["tax_inr"]
         tot_realized_net = round(tot_realized_gross - tot_realized_tax, 2)
 
         real_cash_g_str = f"+₹{tot_realized_gross:,.2f}" if tot_realized_gross >= 0 else f"-₹{abs(tot_realized_gross):,.2f}"
@@ -651,7 +657,7 @@ class CanonicalReportAssembler:
             realized_section_md += "| " + " | ".join(r_headers) + " |\n"
             realized_section_md += "| " + " | ".join([":---" if i in [0, 1] else ":---:" for i in range(len(r_headers))]) + " |\n"
             realized_section_md += "\n".join(r_rows) + "\n"
-            realized_section_md += "\n*Brokerage/exchange fees vary by broker and are excluded; statutory tax is F&O 31.20% net-of-loss.*\n"
+            realized_section_md += "\n*Transaction costs use dated STT (0.15% options sell since 1-Apr-2026); F&O business tax is computed on aggregate net income (profits − losses − costs); equity capital gains cite Sec 111A/112A (ITA 1961) / Sec 196/198 (Income-tax Act 2025).*\n"
         else:
             realized_section_md += (
                 f"> 🛡️ **No Closed Rolls Today**: 0 closed legs in today's session. "
@@ -1602,8 +1608,8 @@ if __name__ == "__main__":
     # 4. Test 09:02 AM Pre-Open Directional Pipeline
     preopen_res = engine.execute_0902am_preopen_pipeline(
         gift_nifty=25120.00,
-        prior_close_nifty=25044.65,
-        prior_close_banknifty=59741.25
+        prior_close_nifty=25100.00,
+        prior_close_banknifty=59700.00
     )
 
     # 5. Test 08:45 PM Macro Pipeline
@@ -1613,7 +1619,7 @@ if __name__ == "__main__":
     ])
 
     # 6. Test <200 Byte Push Alert
-    push = engine.format_decoupled_push_alert("08:45 PM", 25044.65, 72.4, "Holiday Guard Active")
+    push = engine.format_decoupled_push_alert("08:45 PM", 25100.00, 72.4, "Holiday Guard Active")
     print(f"\nPush Alert Output ({len(push.encode('utf-8'))} bytes):\n\"{push}\"")
     
     # 7. Test Capital Allocation & Indian STCG (Sec 111A) / F&O Business Tax

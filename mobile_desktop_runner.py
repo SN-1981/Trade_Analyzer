@@ -1034,16 +1034,25 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "bank_nifty": banknifty_tech
     }
 
-    raw_vix = str(mcp_data.get("india_vix", "15.5")).strip().replace("%", "")
-    try:
-        live_vix_val = float(raw_vix)
-    except ValueError:
-        live_vix_val = 15.5
+    # V-16: Never silently default missing India VIX to 15.5
+    raw_vix = mcp_data.get("india_vix")
+    live_vix_val = None
+    vix_source = "MISSING_NO_DATA"
+    if raw_vix not in (None, "", "N/A", "NO_DATA"):
+        try:
+            _v_parsed = float(str(raw_vix).strip().replace("%", ""))
+            if _v_parsed > 0:
+                live_vix_val = _v_parsed
+                vix_source = "LIVE_MCP"
+        except ValueError:
+            pass
+    if live_vix_val is None:
+        log_telemetry("VIX_MISSING_WARN", "Live India VIX unavailable (NO_DATA); skipping fake 15.5 fallback.", level="WARN")
     portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
         options_legs=options_legs,
         nifty_spot=nifty_spot,
         banknifty_spot=banknifty_spot,
-        default_vix=live_vix_val
+        default_vix=live_vix_val if live_vix_val is not None else 0.0
     )
 
     # Phase 2: Quantitative Derivatives & Directional Confluence Architecture (Phase U - TODO-U1 to TODO-U5)
@@ -1325,20 +1334,28 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     except Exception as _dse:
         log_telemetry("DERIV_SNAPSHOT_NOTE", f"record_derivatives_snapshot notice: {_dse}", level="WARN")
 
-    # 2. Calibrate Adaptive Session Thresholds at market open (if missing for today) or After-Hours Close
+    # 2. Calibrate Adaptive Session Thresholds from live VIX (V-16: fail loudly if VIX missing, store vix_source)
     active_thresholds = portfolio.get_active_thresholds(current_date_str)
-    _needs_today_thresh = not active_thresholds or str(active_thresholds.get("trading_date", ""))[:10] != current_date_str
+    _needs_today_thresh = (
+        not active_thresholds
+        or str(active_thresholds.get("trading_date", ""))[:10] != current_date_str
+        or (live_vix_val is not None and str(active_thresholds.get("vix_source", "")) != "LIVE_MCP")
+    )
     if _needs_today_thresh or "16:30" in timestamp_str or "20:45" in timestamp_str or "04:30" in timestamp_str or "08:45" in timestamp_str or interval_num == 25:
-        calibrated_thresh = adaptive_threshold_engine.calibrate_session_thresholds(
-            current_vix=live_vix_val,
-            trading_date=current_date_str
-        )
-        try:
-            portfolio.record_adaptive_thresholds(calibrated_thresh)
-            log_telemetry("ADAPTIVE_THRESHOLDS", f"Calibrated Fibonacci thresholds (Multiplier: {calibrated_thresh['vol_multiplier']}x | Regime: {calibrated_thresh['regime_type']})")
-        except Exception as _ate:
-            log_telemetry("ADAPTIVE_THRESHOLDS_WARN", f"record_adaptive_thresholds notice: {_ate}", level="WARN")
-        active_thresholds = portfolio.get_active_thresholds(current_date_str)
+        if live_vix_val is None:
+            log_telemetry("ADAPTIVE_THRESHOLDS_SKIP", "Skipped adaptive threshold calibration: live India VIX is MISSING_NO_DATA.", level="WARN")
+        else:
+            calibrated_thresh = adaptive_threshold_engine.calibrate_session_thresholds(
+                current_vix=live_vix_val,
+                trading_date=current_date_str
+            )
+            calibrated_thresh["vix_source"] = vix_source
+            try:
+                portfolio.record_adaptive_thresholds(calibrated_thresh)
+                log_telemetry("ADAPTIVE_THRESHOLDS", f"Calibrated Fibonacci thresholds (VIX: {live_vix_val:.2f} [{vix_source}] | Multiplier: {calibrated_thresh['vol_multiplier']}x | Regime: {calibrated_thresh['regime_type']})")
+            except Exception as _ate:
+                log_telemetry("ADAPTIVE_THRESHOLDS_WARN", f"record_adaptive_thresholds notice: {_ate}", level="WARN")
+            active_thresholds = portfolio.get_active_thresholds(current_date_str)
 
     # 3. Multi-Factor Stock Decision Matrix for all 20 assets
     all_assets = heavyweights + swing_assets
