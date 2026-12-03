@@ -25,6 +25,7 @@ index options (Nifty 50 and Bank Nifty):
 """
 
 import math
+from exchange_specs import current_lot_size
 from datetime import datetime, date
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -250,7 +251,7 @@ class OptionGreeksEngine:
                 strike = spot
 
             opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
-            lot_qty = int(leg.get("lot_qty", leg.get("lot_size", 75 if not is_bn else 30)))
+            lot_qty = int(leg.get("lot_qty") or leg.get("lot_size") or current_lot_size("BANKNIFTY" if is_bn else "NIFTY"))
             curr_p = float(leg.get("curr_prem", leg.get("current_premium", 50.0)))
 
             # Calculate DTE from expiry_date

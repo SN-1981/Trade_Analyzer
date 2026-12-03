@@ -21,6 +21,8 @@ import argparse
 from datetime import datetime, date, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 
+from exchange_specs import current_lot_size
+
 # Load .env configuration
 try:
     from dotenv import load_dotenv
@@ -60,28 +62,20 @@ def count_trading_days(start_dt: date, end_dt: Optional[date] = None) -> int:
         curr += timedelta(days=1)
     return max(1, trading_days)
 
-def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: int = 3) -> str:
+def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: Optional[int] = None,
+                            underlying: str = "NIFTY") -> str:
     """
-    Calculates the next active unexpired NSE derivative expiry date (default Thursday=3),
-    automatically rolling forward and shifting backward if the target is an exchange holiday.
-    Zero hardcoded dates.
+    Next unexpired NSE index contract date for `underlying`, per current NSE rules
+    (see exchange_specs.py): NIFTY weekly = Tuesday; BANKNIFTY / MIDCPNIFTY = monthly
+    (last Tuesday). Holidays roll back to the previous trading day.
+    `weekday_target` is accepted for backward compatibility and ignored: the old default
+    (Thursday) is no longer an NSE expiry day.
     """
+    from exchange_specs import next_expiry, normalize_underlying
     cur = as_of or datetime.now(IST_OFFSET).date()
-    holidays = _get_holidays_set(cur.year)
-    days_ahead = (weekday_target - cur.weekday()) % 7
-    candidate = cur + timedelta(days=days_ahead)
-    
-    # If candidate is a holiday or weekend, shift backward to previous trading day
-    while candidate.strftime("%Y-%m-%d") in holidays or candidate.weekday() >= 5:
-        candidate -= timedelta(days=1)
-        
-    # If candidate is already in the past, advance to next week
-    if candidate < cur:
-        candidate = cur + timedelta(days=days_ahead + 7)
-        while candidate.strftime("%Y-%m-%d") in holidays or candidate.weekday() >= 5:
-            candidate -= timedelta(days=1)
-            
-    return candidate.strftime("%Y-%m-%d")
+    und = normalize_underlying(underlying)
+    kind = "weekly" if und == "NIFTY" else "monthly"
+    return next_expiry(und, cur, kind, _get_holidays_set(cur.year)).strftime("%Y-%m-%d")
 
 class PortfolioManager:
     def __init__(self, db_path: str = DB_PATH):
@@ -346,7 +340,7 @@ class PortfolioManager:
                 qty = r["lot_qty"]
                 # Default parsing heuristics
                 underlying = "BANKNIFTY" if "Bank" in name else "NIFTY"
-                lot_size = 30 if underlying == "BANKNIFTY" else 75
+                lot_size = current_lot_size(underlying)
                 lots = max(1, qty // lot_size)
                 opt_type = "PE" if "PE" in name.upper() else "CE"
                 
@@ -355,7 +349,7 @@ class PortfolioManager:
                 strike_m = re.search(r'([0-9]{2},[0-9]{3}|[0-9]{5})', name)
                 strike = float(strike_m.group(1).replace(",", "")) if strike_m else 0.0
 
-                dyn_exp = get_dynamic_expiry_date()
+                dyn_exp = get_dynamic_expiry_date(underlying=underlying)
                 cur.execute("""
                     UPDATE options_legs 
                     SET underlying = ?, expiry_date = ?, strike_price = ?, 
@@ -1268,7 +1262,7 @@ class PortfolioManager:
             resolve_dynamic_option_contract = None
             query_kite_remote_mcp = None
 
-        dyn_exp = get_dynamic_expiry_date()
+        dyn_exp = get_dynamic_expiry_date(underlying=underlying or "NIFTY")
         target_underlying = underlying.upper() if underlying else None
         target_types = {str(t).upper().strip() for t in option_types} if option_types else {"CE", "PE"}
 
@@ -1411,7 +1405,7 @@ class PortfolioManager:
                 u_lying = leg.get("underlying", "NIFTY")
                 opt_t = leg.get("option_type", "CE")
                 k_strike = float(leg.get("strike_price", 0.0))
-                l_qty = int(leg.get("lot_qty", 75))
+                l_qty = int(leg.get("lot_qty") or current_lot_size(leg.get("underlying", "NIFTY")))
                 ent_p = float(leg.get("entry_prem", 0.0))
                 curr_p = float(leg.get("curr_prem", ent_p))
                 self._insert_realized_option_row(
@@ -1554,7 +1548,7 @@ class PortfolioManager:
             old_strike = float(put_leg.get("strike_price", 0.0))
             entry_p = float(put_leg.get("entry_prem", 0.0))
             curr_p = float(put_leg.get("curr_prem", entry_p))
-            lot_qty = int(put_leg.get("lot_qty", 75))
+            lot_qty = int(put_leg.get("lot_qty") or current_lot_size(put_leg.get("underlying", "NIFTY")))
 
             if entry_p <= 0:
                 return None
@@ -1601,7 +1595,7 @@ class PortfolioManager:
             if resolve_dynamic_option_contract is not None:
                 c_pe = resolve_dynamic_option_contract(underlying.upper(), new_strike, "PE")
             else:
-                dyn_exp = get_dynamic_expiry_date()
+                dyn_exp = get_dynamic_expiry_date(underlying=underlying)
                 c_pe = {"instrument_id": f"NFO:{underlying.upper()}{int(new_strike)}PE", "strike": new_strike, "expiry": dyn_exp}
 
             new_prem = 45.0 if "NIFTY" in underlying.upper() else 140.0
@@ -1615,13 +1609,13 @@ class PortfolioManager:
             if new_prem == 45.0 or new_prem == 140.0:
                 try:
                     from options_greeks import OptionGreeksEngine
-                    exp_s = str(c_pe.get("expiry") or get_dynamic_expiry_date())[:10]
+                    exp_s = str(c_pe.get("expiry") or get_dynamic_expiry_date(underlying=underlying))[:10]
                     days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
                     new_prem = max(1.0, round(OptionGreeksEngine.black_scholes_price(spot_price, new_strike, days/365.0, 0.07, 0.14, "PE"), 2))
                 except Exception:
                     pass
 
-            lot_size = int(put_leg.get("lot_size", 75 if "NIFTY" in underlying.upper() else 30))
+            lot_size = int(put_leg.get("lot_size") or current_lot_size(underlying))
             min_margin = float(put_leg.get("min_margin_inr", 150000.0 if "NIFTY" in underlying.upper() else 90000.0))
             new_leg_name = f"{'Bank Nifty' if 'BANK' in underlying.upper() else 'Nifty'} {int(new_strike):,} PE"
 
@@ -1697,7 +1691,7 @@ class PortfolioManager:
                 strike = float(leg.get("strike_price") or 0.0)
                 entry_p = float(leg.get("entry_prem") or 0.0)
                 curr_p = float(leg.get("curr_prem") or 0.0)
-                lot_qty = int(leg.get("lot_qty") or (int(leg.get("lot_size", 75)) * int(leg.get("lots", 1))))
+                lot_qty = int(leg.get("lot_qty") or (int(leg.get("lot_size") or current_lot_size(leg.get("underlying", "NIFTY"))) * int(leg.get("lots", 1))))
 
                 if is_post_close and u_spot > 0 and strike > 0:
                     exit_p = round(max(0.0, u_spot - strike) if opt_type == "CE" else max(0.0, strike - u_spot), 2)

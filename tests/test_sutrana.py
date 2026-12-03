@@ -6,7 +6,7 @@ SUTRANA AUTOMATED VERIFICATION & UNIT TEST SUITE (PHASE E)
 Validates all core operational guarantees:
 1. Calendar Guard & Holiday Logic (holidays_2026.json).
 2. IST Trading Day Counter (excluding weekends and NSE holidays).
-3. 2026 NSE Lot Sizes & Options Decay P&L (Nifty=75, Bank Nifty=30).
+3. 2026 NSE Lot Sizes & Options Decay P&L (Nifty=65, Bank Nifty=30 per NSE circular FAOP70616).
 4. Decoupled Push Alert Byte Limit (<200 bytes ceiling with automatic trimming).
 5. Data Staleness & Fail-Closed Detection.
 6. Portfolio DB Schema & Top 10 Baskets Integrity.
@@ -66,8 +66,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(count_trading_days(start, start), 1)
 
     def test_03_lot_sizes_and_pnl_math(self):
-        """Verifies 2026 NSE lot sizes (Nifty=75, Bank Nifty=30) and decay calculation."""
-        self.assertEqual(NSE_LOT_SIZES["NIFTY"], 75)
+        """Verifies 2026 NSE lot sizes (Nifty=65, Bank Nifty=30) and decay calculation."""
+        self.assertEqual(NSE_LOT_SIZES["NIFTY"], 65)
         self.assertEqual(NSE_LOT_SIZES["BANKNIFTY"], 30)
 
         # Nifty short strangle decay: Entry 40.0, Mark 20.0, Lot 75
