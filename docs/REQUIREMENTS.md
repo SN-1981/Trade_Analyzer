@@ -45,7 +45,7 @@
 | FR-38 | Autonomous self-healing closed-loop feedback (`2`-slice escalation, dynamic OTM `width_scale`, `[SELF_AUDIT_WARN]`) (`TODO-P25`) | ✅ |
 | FR-39 | Options strike entry/exit timestamp (`entered_at`, `closed_at`), `expiry_date`, & dual decay (`15m Decay %` + `Trade Decay %`) in Table 2.1 & 2.2 (`TODO-P26`) | ✅ |
 | FR-40 | 2-Tier Hard Stop with Oversold/OI-Wall Reversal Guard (`REVERSAL_SUPPORT_HOLD` vs unconditional `2.00x`/ITM Tier-2) (`TODO-P27`) | ✅ |
-| FR-41 | Term-Structure Expiry Rollover overlay with `Desk Activity (Entry/Exit)`, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`) | ✅ |
+| FR-41 | Term-Structure Expiry Rollover overlay with `Desk Activity (Entry/Exit)` strike labels, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`) | ✅ |
 | FR-42 | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, and expiry-matched `Desk & Feedback Callout` overlay (`TODO-P29`) | ✅ |
 | FR-43 | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized-trade dedup, & `|Δ|<=0.25` strangle strike targeting (`TODO-P30`) | ✅ |
 

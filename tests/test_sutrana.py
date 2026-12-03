@@ -1875,7 +1875,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("15m / Day Decay %", md)
         self.assertIn("Since-Trade Decay %", md)
         self.assertIn("Feedback Risk / Exit Callout", md)
-        self.assertIn("🟢 1 Active @11:15 / 🔄 1 Exited @11:15", md)
+        self.assertIn("🟢 1 Active (25,350 PE) @11:15 / 🔄 1 Exited (25,500 PE) @11:15", md)
         self.assertIn("⚠️ CRITICAL_EXIT_WATCH", md)
 
     def test_54_forward_strikes_entry_date_breakeven_and_desk_overlay(self):

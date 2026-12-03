@@ -22,7 +22,7 @@
 | `test_50` | Autonomous self-healing closed-loop feedback (`2`-slice escalation & `1.30x` `width_scale`) |
 | `test_51` | Options Table 2.1 & 2.2 `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, `🟢 NEW_ENTRY`, and `🔄 ROLLED_OUT` badges |
 | `test_52` | 2-Tier hard stop with Oversold/OI-Wall reversal guard (`REVERSAL_SUPPORT_HOLD` vs ITM Tier-2) |
-| `test_53` | Term-Structure expiry overlay (`Desk Activity`, `15m/Day` & `Since-Trade` decay %, `Feedback Risk / Exit Callout`) |
+| `test_53` | Term-Structure expiry overlay (`Desk Activity` strike labels, `15m/Day` & `Since-Trade` decay %, `Feedback Risk / Exit Callout`) |
 | `test_54` | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, & Desk/Feedback overlay |
 | `test_55` | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized dedup, & `|Δ|<=0.25` strike guard |
 | `test_56` | `V-04/V-05`: Dated 1-Apr-2026 STT (`0.15%` rupee-rounded) & aggregate F&O + equity STCL/LTCG `TaxProfile` |
