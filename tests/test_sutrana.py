@@ -3326,6 +3326,34 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             )
             self.assertFalse(st_tail["promotion_ready"])
 
+    def test_85_v48_multiplier_shrinkage_and_daily_cap(self):
+        """V-48: safety_multiplier is unchanged by intraday snapshots and respects shrinkage + +-0.03 daily cap."""
+        import tempfile
+        from datetime import date, timedelta
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v48.db"))
+            w1_exp = (date.today() + timedelta(days=10)).strftime("%Y-%m-%d")
+            pm.open_paper_horizon_strangle(
+                "NIFTY", "W1", w1_exp, 26200.0, 100.0, 25400.0, 100.0,
+                ce_inst="NFO:NIFTY_W1_26200CE", pe_inst="NFO:NIFTY_W1_25400PE",
+            )
+            # Intraday snapshots do not create or mutate safety_multiplier
+            for px in (95.0, 130.0, 160.0):
+                pm.mark_and_manage_paper_horizon_legs(quotes_by_inst={"NFO:NIFTY_W1_26200CE": px, "NFO:NIFTY_W1_25400PE": px})
+            self.assertEqual(pm.get_horizon_feedback_stats(), [])
+
+            # Even 10 consecutive same-day closed losses cannot move multiplier beyond +0.03 on one day
+            ts_day1 = "2026-12-04 14:30:00"
+            for _ in range(10):
+                st = pm.record_horizon_feedback(
+                    "W1", "NIFTY", contained=False, decay_pct=-50.0,
+                    realized_pnl_inr=-3000.0, entry_credit_inr=6000.0, now_str=ts_day1,
+                )
+            self.assertLessEqual(st["safety_multiplier"], 1.03)
+            self.assertGreater(st["safety_multiplier"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -2473,6 +2473,8 @@ class PortfolioManager:
         h_tag = str(horizon_tag).upper().strip()
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        today_d = ts[:10]
+        DAILY_CAP = 0.03
         with self._get_connection() as conn:
             row = conn.execute(
                 "SELECT * FROM horizon_feedback_stats WHERE horizon_tag = ? AND underlying = ?",
@@ -2489,18 +2491,18 @@ class PortfolioManager:
                     worst_list = json.loads(d.get("worst_losses_json") or "[]")
                 except Exception:
                     worst_list = []
-                mult = float(d["safety_multiplier"])
+                prev_mult = float(d["safety_multiplier"])
+                last_m_date = str(d.get("last_mult_update_date") or "")[:10]
+                daily_delta = float(d.get("daily_mult_delta") or 0.0) if last_m_date == today_d else 0.0
                 n_new = n_prev + 1
                 wins_new = wins_prev + (1 if contained else 0)
                 win_rate = round((wins_new / n_new) * 100.0, 2)
                 avg_decay = round(((avg_prev * n_prev) + float(decay_pct)) / n_new, 2)
                 tot_inr = round(tot_inr_prev + float(realized_pnl_inr), 2)
                 avg_cred = round(((avg_cred_prev * n_prev) + float(entry_credit_inr)) / n_new, 2)
-                if not contained and win_rate < 60.0:
-                    mult = min(1.30, round(mult + 0.03, 3))
-                elif contained and win_rate >= 80.0 and avg_decay > 0:
-                    mult = max(0.90, round(mult - 0.02, 3))
             else:
+                prev_mult = 1.0
+                daily_delta = 0.0
                 n_new = 1
                 wins_new = 1 if contained else 0
                 win_rate = 100.0 if contained else 0.0
@@ -2508,7 +2510,22 @@ class PortfolioManager:
                 tot_inr = round(float(realized_pnl_inr), 2)
                 avg_cred = round(float(entry_credit_inr), 2)
                 worst_list = []
-                mult = 1.0 if contained else 1.03
+
+            # V-48: Shrinkage toward 1.0 + sample-size shrinkage + daily change cap (<= +-0.03/day)
+            shrunk_base = 1.0 + (prev_mult - 1.0) * 0.90
+            shrink_w = n_new / (n_new + 10.0)
+            raw_step = 0.0
+            if not contained and win_rate < 60.0:
+                raw_step = 0.03 * shrink_w
+            elif contained and win_rate >= 80.0 and avg_decay > 0:
+                raw_step = -0.02 * shrink_w
+            target_mult = shrunk_base + raw_step
+            desired_delta = target_mult - prev_mult
+            max_up = max(0.0, DAILY_CAP - daily_delta)
+            max_dn = min(0.0, -DAILY_CAP - daily_delta)
+            capped_delta = max(max_dn, min(max_up, desired_delta))
+            mult = max(0.90, min(1.30, round(prev_mult + capped_delta, 4)))
+            new_daily_delta = round(daily_delta + (mult - prev_mult), 4)
 
             worst_list.append(round(float(realized_pnl_inr), 2))
             worst_5 = sorted(worst_list)[:5]
@@ -2534,13 +2551,14 @@ class PortfolioManager:
                 INSERT OR REPLACE INTO horizon_feedback_stats
                 (horizon_tag, underlying, sample_count, containment_wins, containment_win_rate,
                  avg_decay_pct, total_realized_inr, avg_credit_inr, expectancy_inr, worst_losses_json,
-                 max_loss_inr, wilson_low_pct, safety_multiplier, promotion_ready, last_reason, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 max_loss_inr, wilson_low_pct, last_mult_update_date, daily_mult_delta,
+                 safety_multiplier, promotion_ready, last_reason, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     h_tag, u_norm, n_new, wins_new, win_rate, avg_decay, tot_inr, avg_cred,
                     expectancy_inr, json.dumps(worst_5), max_loss_inr, wilson_low,
-                    mult, 1 if is_ready else 0, reason, ts,
+                    today_d, new_daily_delta, mult, 1 if is_ready else 0, reason, ts,
                 ),
             )
             conn.commit()
