@@ -3050,6 +3050,58 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_80_enh14_phase1_schema_and_live_term_structure_modes(self):
+        """ENH-14 Phase 1: DB migration, Bank Nifty forward chains, and Rollover mode badges + live OI."""
+        import sqlite3
+        import tempfile
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+        from portfolio_manager import PortfolioManager
+        from rollover_transition_analyzer import RolloverTransitionAnalyzer
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            db_p = os.path.join(td, "enh14_p1.db")
+            pm = PortfolioManager(db_path=db_p)
+            with sqlite3.connect(db_p) as conn:
+                ol_cols = {r[1] for r in conn.execute("PRAGMA table_info(options_legs)").fetchall()}
+                ort_cols = {r[1] for r in conn.execute("PRAGMA table_info(options_realized_trades)").fetchall()}
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            self.assertIn("horizon_tag", ol_cols)
+            self.assertIn("execution_mode", ol_cols)
+            self.assertIn("horizon_tag", ort_cols)
+            self.assertIn("execution_mode", ort_cols)
+            self.assertIn("paper_horizon_legs", tables)
+            self.assertIn("horizon_feedback_stats", tables)
+            for leg in pm.get_options_legs():
+                self.assertEqual(leg.get("horizon_tag"), "W0")
+                self.assertEqual(leg.get("execution_mode"), "ACTIVE")
+
+        # Generalization of fetch_forward_horizon_chains for BANKNIFTY (monthly-only)
+        from datetime import date, timedelta
+        today_d = date.today()
+        m1_d = (today_d + timedelta(days=20)).strftime("%Y-%m-%d")
+        m2_d = (today_d + timedelta(days=50)).strftime("%Y-%m-%d")
+        m3_d = (today_d + timedelta(days=85)).strftime("%Y-%m-%d")
+        with patch.object(kms, "fetch_option_chain_mcp", return_value={"expiries": [m1_d, m2_d, m3_d]}), \
+             patch.object(kms, "fetch_index_option_chain_with_oi", return_value=[{"strike": 64300.0, "option_type": "CE", "oi": 100000}]):
+            bn_fwd = kms.fetch_forward_horizon_chains(64320.0, ref_date=today_d, underlying="BANKNIFTY")
+        self.assertEqual(set(bn_fwd.keys()), {"M1_MONTHLY", "M2_FAR", "M3_FAR"})
+        self.assertEqual(bn_fwd["M1_MONTHLY"]["underlying"], "BANKNIFTY")
+
+        # Rollover table mode badges & live forward-chain OI overlay
+        rta = RolloverTransitionAnalyzer("NIFTY 50")
+        live_fwd = {
+            "WK1_NEXT": {"expiry": (today_d + timedelta(days=10)).strftime("%Y-%m-%d"), "dte": 10, "chain": [{"option_type": "CE", "oi": 111000}, {"option_type": "PE", "oi": 222000}]},
+            "M2_FAR": {"expiry": m2_d, "dte": 50, "chain": [{"option_type": "CE", "oi": 333000}, {"option_type": "PE", "oi": 444000}]},
+        }
+        res = rta.analyze_term_structure(spot_price=25775.0, forward_chains=live_fwd)
+        md = rta.render_markdown_table(res)
+        self.assertIn("🟢 ACTIVE", md)
+        self.assertIn("🧪 PAPER", md)
+        self.assertIn("👁️ MONITOR_ONLY", md)
+        self.assertIn("111,000", md)
+        self.assertIn("*(Live)*", md)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

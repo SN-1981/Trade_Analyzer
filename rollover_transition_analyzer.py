@@ -72,7 +72,8 @@ class RolloverTransitionAnalyzer:
     def analyze_term_structure(
         self,
         spot_price: Optional[float] = None,
-        simulated_oi_feed: Optional[Dict[str, Any]] = None
+        simulated_oi_feed: Optional[Dict[str, Any]] = None,
+        forward_chains: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Analyzes the open interest and volume term-structure migration across
@@ -148,55 +149,98 @@ class RolloverTransitionAnalyzer:
         term_data = [
             {
                 "horizon": "W0 (Current Weekly)",
+                "horizon_tag": "W0",
+                "mode_badge": "🟢 ACTIVE",
                 "expiry": w0_exp,
                 "days_to_expiry": _calc_dte(w0_exp),
                 "call_oi_lots": 142500,
                 "put_oi_lots": 168200,
                 "call_volume_cr": 4820.5,
                 "put_volume_cr": 5110.2,
+                "data_source": "BASELINE_ESTIMATE",
                 "primary_focus": "Intraday Theta Harvest (4-5% decay)"
             },
             {
                 "horizon": "W1 (Next Weekly)",
+                "horizon_tag": "W1",
+                "mode_badge": "🧪 PAPER",
                 "expiry": w1_exp,
                 "days_to_expiry": _calc_dte(w1_exp),
                 "call_oi_lots": 86400,
                 "put_oi_lots": 94100,
                 "call_volume_cr": 1950.0,
                 "put_volume_cr": 2140.0,
+                "data_source": "BASELINE_ESTIMATE",
                 "primary_focus": "Near-term Tactical Hedging"
             },
             {
                 "horizon": "M1 (Near-Month)",
+                "horizon_tag": "M1",
+                "mode_badge": "🧪 PAPER (BN: ACTIVE)",
                 "expiry": m1_exp,
                 "days_to_expiry": _calc_dte(m1_exp),
                 "call_oi_lots": 215000,
                 "put_oi_lots": 248000,
                 "call_volume_cr": 7250.0,
                 "put_volume_cr": 8100.0,
+                "data_source": "BASELINE_ESTIMATE",
                 "primary_focus": "Institutional Monthly Core Book"
             },
             {
                 "horizon": "M2 (Next-Month ~1.5m)",
+                "horizon_tag": "M2",
+                "mode_badge": "🧪 PAPER",
                 "expiry": m2_exp,
                 "days_to_expiry": _calc_dte(m2_exp),
                 "call_oi_lots": 112000,
                 "put_oi_lots": 128500,
                 "call_volume_cr": 3120.0,
                 "put_volume_cr": 3480.0,
+                "data_source": "BASELINE_ESTIMATE",
                 "primary_focus": "Early Rollover Accumulation"
             },
             {
                 "horizon": "M3 (Far-Month ~2.5m)",
+                "horizon_tag": "M3",
+                "mode_badge": "👁️ MONITOR_ONLY",
                 "expiry": m3_exp,
                 "days_to_expiry": _calc_dte(m3_exp),
                 "call_oi_lots": 58000,
                 "put_oi_lots": 74500,
                 "call_volume_cr": 1420.0,
                 "put_volume_cr": 1650.0,
+                "data_source": "BASELINE_ESTIMATE",
                 "primary_focus": "Macro Tail-Risk & 2-3M Forward Roll"
             }
         ]
+
+        # ENH-14 Phase 1: Overlay live forward-chain OI when available
+        if isinstance(forward_chains, dict) and forward_chains:
+            _fc_map = {
+                "W0": ("W0", "WK0_CURRENT"),
+                "W1": ("WK1_NEXT", "W1"),
+                "M1": ("M1_MONTHLY", "M1"),
+                "M2": ("M2_FAR", "M2"),
+                "M3": ("M3_FAR", "M3"),
+            }
+            for h in term_data:
+                _htag = h["horizon_tag"]
+                _fc_obj = None
+                for _ck in _fc_map.get(_htag, ()):
+                    if isinstance(forward_chains.get(_ck), dict) and forward_chains[_ck].get("chain"):
+                        _fc_obj = forward_chains[_ck]
+                        break
+                if _fc_obj:
+                    _chain = _fc_obj["chain"]
+                    _c_oi = sum(float(r.get("oi") or 0.0) for r in _chain if str(r.get("option_type", "")).upper() == "CE")
+                    _p_oi = sum(float(r.get("oi") or 0.0) for r in _chain if str(r.get("option_type", "")).upper() == "PE")
+                    if (_c_oi + _p_oi) > 0:
+                        h["call_oi_lots"] = int(round(_c_oi))
+                        h["put_oi_lots"] = int(round(_p_oi))
+                        if _fc_obj.get("expiry"):
+                            h["expiry"] = str(_fc_obj["expiry"])[:10]
+                            h["days_to_expiry"] = int(_fc_obj.get("dte") or _calc_dte(h["expiry"]))
+                        h["data_source"] = "LIVE_CHAIN"
 
         total_oi = sum(h["call_oi_lots"] + h["put_oi_lots"] for h in term_data)
         total_turnover_cr = sum(h["call_volume_cr"] + h["put_volume_cr"] for h in term_data)
@@ -358,20 +402,22 @@ class RolloverTransitionAnalyzer:
             return desk_str, day_str, trade_str, callout
 
         headers = [
-            "Expiry Horizon", "Expiry Date", "DTE", "Call OI (Lots)", "Put OI (Lots)",
+            "Expiry Horizon", "Mode", "Expiry Date", "DTE", "Call OI (Lots)", "Put OI (Lots)",
             "Total OI (Lots)", "OI Share (%)", "PCR", "Turnover Share (%)", "Primary Desk Stance",
             "Desk Activity (Entry / Exit)", "15m / Day Decay %", "Since-Trade Decay %", "Feedback Risk / Exit Callout"
         ]
         md.append("| " + " | ".join(headers) + " |")
-        md.append("| " + " | ".join([":---" if i in (0, 9, 10, 13) else ":---:" for i in range(len(headers))]) + " |")
+        md.append("| " + " | ".join([":---" if i in (0, 1, 10, 11, 14) else ":---:" for i in range(len(headers))]) + " |")
 
         matched_exps = set()
         for h in analysis["term_horizons"]:
             exp_key = str(h["expiry"])[:10]
             matched_exps.add(exp_key)
             desk_str, day_str, trade_str, callout = _overlay_cells(exp_key)
+            src_tag = " *(Live)*" if h.get("data_source") == "LIVE_CHAIN" else ""
             row = [
-                f"**{h['horizon']}**",
+                f"**{h['horizon']}**{src_tag}",
+                h.get("mode_badge", "🟢 ACTIVE"),
                 h["expiry"],
                 f"{h['days_to_expiry']}d",
                 f"{h['call_oi_lots']:,}",
