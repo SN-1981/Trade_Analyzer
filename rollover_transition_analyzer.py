@@ -22,7 +22,10 @@ import os
 import sys
 import json
 import time
+import logging
 from datetime import datetime, date, timedelta
+
+_logger = logging.getLogger("sutrana.rollover")
 from typing import Dict, Any, List, Optional, Tuple
 
 class RolloverTransitionAnalyzer:
@@ -84,16 +87,16 @@ class RolloverTransitionAnalyzer:
                 from kite_mcp_server import get_spot_indices_impl
                 spot_data = get_spot_indices_impl()
                 spot_price = float(spot_data.get("nifty_50") or 0.0)
-            except Exception:
-                pass
+            except (ImportError, ValueError, TypeError, KeyError, OSError) as _e:
+                _logger.debug("spot_indices fallback skipped: %s", _e)
             if not spot_price:
                 try:
                     from kite_mcp_server import read_mcp_bridge_data
                     bridge = read_mcp_bridge_data(max_age_sec=86400 * 30)
                     if bridge:
                         spot_price = float(bridge.get("nifty_50") or 0.0)
-                except Exception:
-                    pass
+                except (ImportError, ValueError, TypeError, KeyError, OSError) as _e:
+                    _logger.debug("bridge spot fallback skipped: %s", _e)
         if not spot_price or float(spot_price) <= 0:
             return {
                 "status": "NO_DATA",
@@ -127,8 +130,8 @@ class RolloverTransitionAnalyzer:
                     cached = json.load(f)
                     if "expiries" in cached and len(cached["expiries"]) >= 5:
                         known_expiries = cached["expiries"]
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, KeyError) as _e:
+                _logger.debug("term expiries cache skipped: %s", _e)
         
         horizons = self.categorize_expiries(known_expiries)
 

@@ -18,8 +18,11 @@ import json
 import shutil
 import sqlite3
 import argparse
+import logging
 from datetime import datetime, date, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
+
+_logger = logging.getLogger("sutrana.portfolio")
 
 from exchange_specs import current_lot_size, lot_size as contract_lot_size
 
@@ -442,7 +445,7 @@ class PortfolioManager:
             for col_name, col_def in new_cols:
                 if col_name not in cols:
                     cur.execute(f"ALTER TABLE options_legs ADD COLUMN {col_name} {col_def}")
-                    print(f"[PORTFOLIO DB] Added column '{col_name}' to options_legs.")
+                    _logger.info("[PORTFOLIO DB] Added column '%s' to options_legs.", col_name)
 
             # Backfill parsed attributes from name
             cur.execute("SELECT name, lot_qty FROM options_legs")
@@ -503,7 +506,7 @@ class PortfolioManager:
             bank_updated = cur.rowcount
             c.commit()
             if nifty_updated or bank_updated:
-                print(f"[PORTFOLIO DB] upgrade_lot_sizes: Nifty legs updated={nifty_updated}, BankNifty legs updated={bank_updated}.")
+                _logger.info("[PORTFOLIO DB] upgrade_lot_sizes: Nifty legs updated=%s, BankNifty legs updated=%s.", nifty_updated, bank_updated)
 
         if conn is not None:
             _run(conn)
@@ -547,16 +550,16 @@ class PortfolioManager:
                     backup_path = f"{os.path.splitext(self.db_path)[0]}_backup_{ts_backup}.db"
                     try:
                         shutil.copy2(self.db_path, backup_path)
-                        print(f"[PORTFOLIO DB] Pre-migration automated snapshot created at '{backup_path}'.")
-                    except Exception as e:
-                        print(f"[PORTFOLIO DB WARNING] Backup creation note: {e}", file=sys.stderr)
+                        _logger.info("[PORTFOLIO DB] Pre-migration automated snapshot created at '%s'.", backup_path)
+                    except (OSError, shutil.Error) as e:
+                        _logger.warning("[PORTFOLIO DB WARNING] Backup creation note: %s", e)
 
             # Enable WAL mode and normal synchronous for non-blocking concurrent performance
             try:
                 cur.execute("PRAGMA journal_mode = WAL;")
                 cur.execute("PRAGMA synchronous = NORMAL;")
-            except Exception:
-                pass
+            except sqlite3.Error as _e:
+                _logger.debug("SQLite WAL/synchronous pragma skipped: %s", _e)
 
             # 1. Derivatives Snapshot Table
             cur.execute("""
@@ -712,7 +715,7 @@ class PortfolioManager:
                     "Initial Fibonacci Harmonic Baseline (SEED)", now_str, "SEED"
                 ))
                 c.commit()
-                print(f"[PORTFOLIO DB] Seeded initial Fibonacci adaptive thresholds for '{today_str}'.")
+                _logger.info("[PORTFOLIO DB] Seeded initial Fibonacci adaptive thresholds for '%s'.", today_str)
 
         if conn is not None:
             _run(conn)
@@ -1000,8 +1003,8 @@ class PortfolioManager:
                         current_bias_offset, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (t_date, tot, dir_acc, amp_acc, css, dir_acc, css, dir_acc, bias_off, now_str))
-            except Exception:
-                pass
+            except (sqlite3.Error, ValueError, TypeError) as _e:
+                _logger.debug("forecast_rolling_metrics update skipped: %s", _e)
 
             c.commit()
             return cur.lastrowid
@@ -1284,8 +1287,8 @@ class PortfolioManager:
                 mins_since = (now_ist - last_dt).total_seconds() / 60.0
                 if mins_since < cooldown_minutes:
                     return False, f"COOLDOWN ({mins_since:.0f}m < {cooldown_minutes}m)"
-            except Exception:
-                pass
+            except (ValueError, TypeError) as _e:
+                _logger.debug("can_roll_wing timestamp parse skipped: %s", _e)
         return True, "ALLOWED"
 
     def _insert_realized_option_row(
@@ -1420,8 +1423,8 @@ class PortfolioManager:
                     if d_val <= 0.25:
                         break
                     raw_k = raw_k + step if opt_t == "CE" else raw_k - step
-            except Exception:
-                pass
+            except (ImportError, ValueError, TypeError, ZeroDivisionError) as _e:
+                _logger.debug("delta_safe_strike BSM refinement skipped: %s", _e)
             return raw_k
 
         if target_underlying is None or target_underlying == "NIFTY":
@@ -1467,10 +1470,10 @@ class PortfolioManager:
             if inst and inst in live_quotes and live_quotes[inst] is not None and float(live_quotes[inst]) > 0:
                 q_val = float(live_quotes[inst])
                 if bs_fair and bs_fair > 15.0 and q_val < (bs_fair * 0.25):
-                    print(f"[QUOTE_FAILURE_SKIP] Suspicious illiquid quote ₹{q_val:.2f} vs BSM ₹{bs_fair:.2f} for {inst} — skipping entry/roll.")
+                    _logger.warning("[QUOTE_FAILURE_SKIP] Suspicious illiquid quote ₹%.2f vs BSM ₹%.2f for %s — skipping entry/roll.", q_val, bs_fair, inst)
                     return None
                 return q_val
-            print(f"[QUOTE_FAILURE_SKIP] Live Kite quote unavailable for {inst} — skipping entry/roll (never entering on theoretical/hardcoded fallback).")
+            _logger.warning("[QUOTE_FAILURE_SKIP] Live Kite quote unavailable for %s — skipping entry/roll (never entering on theoretical/hardcoded fallback).", inst)
             return None
 
         resolved_pairs = set()
@@ -1722,8 +1725,8 @@ class PortfolioManager:
                     q = query_kite_remote_mcp([c_pe["instrument_id"]], timeout=4)
                     if q.get(c_pe["instrument_id"]) is not None and float(q[c_pe["instrument_id"]]) > 0:
                         new_prem = float(q[c_pe["instrument_id"]])
-                except Exception:
-                    pass
+                except (ValueError, TypeError, KeyError, RuntimeError, OSError) as _e:
+                    _logger.debug("roll_profitable_put_wing live quote skipped: %s", _e)
             if new_prem is None:
                 try:
                     from options_greeks import OptionGreeksEngine
@@ -2227,7 +2230,7 @@ class PortfolioManager:
             """, (ticker, entry_price, now_str, f"Added to {asset_type} basket at ₹{entry_price:.2f}"))
             conn.commit()
 
-        print(f"[PORTFOLIO DB] Successfully triggered & saved: {ticker} ({asset_type}) | Entry: ₹{entry_price:.2f} | Floor: ₹{safe_floor:.2f} | Target: ₹{target_price:.2f} | Date: {callout_date}")
+        _logger.info("[PORTFOLIO DB] Successfully triggered & saved: %s (%s) | Entry: ₹%.2f | Floor: ₹%.2f | Target: ₹%.2f | Date: %s", ticker, asset_type, entry_price, safe_floor, target_price, callout_date)
         self._maybe_sync_firebase()
 
     def remove_stock(self, ticker: str, exit_price: Optional[float] = None, reason: str = "Exit / Rollover"):
@@ -2240,7 +2243,7 @@ class PortfolioManager:
             cursor.execute("SELECT * FROM stocks WHERE ticker = ?", (ticker,))
             stock = cursor.fetchone()
             if not stock:
-                print(f"[PORTFOLIO DB] Error: Ticker '{ticker}' not found in active portfolio.", file=sys.stderr)
+                _logger.warning("[PORTFOLIO DB] Error: Ticker '%s' not found in active portfolio.", ticker)
                 return False
 
             px = exit_price or stock["current_spot"]
@@ -2256,7 +2259,7 @@ class PortfolioManager:
             """, (ticker, px, now_str, f"Status: CLOSED. Reason: {reason}"))
             conn.commit()
 
-        print(f"[PORTFOLIO DB] Successfully removed '{ticker}' from active tracking. Reason: {reason}")
+        _logger.info("[PORTFOLIO DB] Successfully removed '%s' from active tracking. Reason: %s", ticker, reason)
         self._maybe_sync_firebase()
         return True
 
@@ -2303,8 +2306,8 @@ class PortfolioManager:
         # Phase B8: Sync exported JSON snapshot for live dashboard
         try:
             self.export_json()
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError, sqlite3.Error) as _e:
+            _logger.debug("export_json sync skipped: %s", _e)
 
     # -------------------------------------------------------------------------
     # DORMANT / OPTIONAL FIREBASE CLOUD MIRROR STRUCTURE
@@ -2353,9 +2356,9 @@ class PortfolioManager:
             req = urllib.request.Request(firebase_url, data=payload, headers={"Content-Type": "application/json"}, method="PUT")
             with urllib.request.urlopen(req, timeout=5) as resp:
                 if resp.status == 200:
-                    print(f"[FIREBASE SYNC] Mirrored portfolio state to Firebase Realtime DB ({resp.status}).")
+                    _logger.info("[FIREBASE SYNC] Mirrored portfolio state to Firebase Realtime DB (%s).", resp.status)
         except Exception as e:
-            print(f"[FIREBASE SYNC WARNING] Cloud mirror skipped: {e}", file=sys.stderr)
+            _logger.warning("[FIREBASE SYNC WARNING] Cloud mirror skipped: %s", e)
 
     # ── ENH-14 Phase 2: Isolated Paper/Shadow Multi-Horizon Book & Feedback Stats ─────────
     def get_paper_horizon_legs(

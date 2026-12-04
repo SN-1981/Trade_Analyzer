@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-import os, sys, json, time
+import os, sys, json, time, logging
 from typing import Optional
+
+_logger = logging.getLogger("sutrana.llm")
 
 # Auto-load environment variables from .env
 try:
@@ -35,8 +37,8 @@ def _get_disk_usage() -> dict:
         if os.path.exists(USAGE_FILE):
             with open(USAGE_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError) as _e:
+        _logger.debug("llm_usage read skipped: %s", _e)
     return {}
 
 def _record_disk_call(provider: str, model: str):
@@ -51,8 +53,8 @@ def _record_disk_call(provider: str, model: str):
         data["calls"][model_key] = data["calls"].get(model_key, 0) + 1
         with open(USAGE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    except (OSError, TypeError, ValueError) as _e:
+        _logger.debug("llm_usage write skipped: %s", _e)
 
 def _append_to_daily_log(line: str):
     """Fallback file writer to append telemetry directly to logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log."""
@@ -70,8 +72,8 @@ def _append_to_daily_log(line: str):
         log_path = os.path.join(base_dir, f"telemetry_{now.strftime('%d%m%Y')}.log")
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except Exception:
-        pass
+    except OSError as _e:
+        _logger.debug("daily log append skipped: %s", _e)
 
 class LLMMarketAnalyst:
     def __init__(self, enabled=None, logger=None):
@@ -96,12 +98,12 @@ class LLMMarketAnalyst:
             try:
                 self.logger(category, message, level=level)
                 return
-            except Exception:
-                pass
+            except (TypeError, RuntimeError, ValueError) as _e:
+                _logger.debug("injected logger failed: %s", _e)
         from datetime import datetime
         ist_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p IST")
         line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
-        print(line, flush=True)
+        _logger.info(line)
         _append_to_daily_log(line)
 
     def _query_openrouter_model(self, model_name, prompt):

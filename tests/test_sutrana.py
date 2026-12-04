@@ -3581,6 +3581,33 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(r.returncode, 0, msg=r.stderr)
             self.assertEqual(os.listdir(td), [])
 
+    def test_93_v27_zero_bare_except_pass_and_v28_run_interval_ast_size(self):
+        """V-27 / V-28: Zero bare `except Exception: pass` across top-level modules and `run_interval` <= 150 AST lines."""
+        import ast
+        import pathlib
+
+        repo_dir = pathlib.Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        bare_passes = []
+        for py_file in sorted(repo_dir.glob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.ExceptHandler)
+                    and getattr(node.type, "id", None) == "Exception"
+                    and len(node.body) == 1
+                    and isinstance(node.body[0], ast.Pass)
+                ):
+                    bare_passes.append(f"{py_file.name}:{node.lineno}")
+        self.assertEqual(bare_passes, [], msg=f"Found bare except Exception: pass at {bare_passes}")
+
+        mdr_tree = ast.parse((repo_dir / "mobile_desktop_runner.py").read_text(encoding="utf-8"))
+        run_int = next(
+            n for n in ast.walk(mdr_tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "run_interval"
+        )
+        ast_len = run_int.end_lineno - run_int.lineno + 1
+        self.assertLessEqual(ast_len, 150, msg=f"run_interval AST length {ast_len} > 150")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

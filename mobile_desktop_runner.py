@@ -17,6 +17,9 @@ Features:
 
 import os
 import sys
+import logging
+
+_logger = logging.getLogger("sutrana.runner")
 
 # Auto-load environment variables from .env
 try:
@@ -106,8 +109,8 @@ def fetch_stock_ltp(ticker: str) -> Optional[float]:
                 stocks = _data.get("stocks_ltp", {})
                 if ticker_clean in stocks and stocks[ticker_clean] is not None:
                     return float(stocks[ticker_clean])
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as _e:
+        _logger.debug("MCP bridge cache read skipped: %s", _e)
 
     # 2. Query NSE India quote API with session handshake
     try:
@@ -118,8 +121,8 @@ def fetch_stock_ltp(ticker: str) -> Optional[float]:
         try:
             with opener.open(req_home, timeout=4) as _:
                 pass
-        except Exception:
-            pass
+        except (urllib.error.URLError, OSError, TimeoutError) as _e:
+            _logger.debug("NSE homepage cookie handshake failed: %s", _e)
 
         url = f"https://www.nseindia.com/api/quote-equity?symbol={ticker_clean}"
         req = urllib.request.Request(url, headers=_NSE_HEADERS)
@@ -347,8 +350,8 @@ def refresh_mcp_bridge() -> bool:
             if os.path.exists(MCP_BRIDGE_PATH):
                 with open(MCP_BRIDGE_PATH, "r", encoding="utf-8") as _ef:
                     existing_data = json.load(_ef)
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError) as _e:
+            _logger.debug("existing MCP bridge read skipped: %s", _e)
 
         _now_dt = get_ist_now()
         _today_str = _now_dt.strftime("%Y-%m-%d")
@@ -394,8 +397,8 @@ def refresh_mcp_bridge() -> bool:
                 if _pi and _pi not in kite_instruments:
                     kite_instruments.append(_pi)
                     _paper_insts.append(_pi)
-        except Exception:
-            pass
+        except (AttributeError, TypeError, ValueError) as _e:
+            _logger.debug("paper horizon instrument collect skipped: %s", _e)
 
         # 2. Try Primary Batch Query via Kite Remote MCP
         remote_quotes = {}
@@ -418,8 +421,8 @@ def refresh_mcp_bridge() -> bool:
                     nifty_ohlc = _k_ohlc["nifty_ohlc"]
                 if _k_ohlc.get("banknifty_ohlc"):
                     bnifty_ohlc = _k_ohlc["banknifty_ohlc"]
-            except Exception:
-                pass
+            except (TypeError, KeyError, ValueError, OSError) as _e:
+                _logger.debug("Kite OHLC fetch skipped: %s", _e)
         gift_nifty = existing_data.get("gift_nifty") if _section_is_same_day("gift_nifty") else None
 
         stocks_ltp = {}
@@ -588,8 +591,8 @@ def log_telemetry(category: str, message: str, level: str = "INFO"):
     try:
         with open(daily_log_path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except Exception:
-        pass
+    except OSError as _e:
+        _logger.debug("daily telemetry file write skipped: %s", _e)
 
 def prune_older_logs(base_dir: str = LOGS_BASE_DIR, retention_days: int = 7) -> int:
     """
@@ -612,8 +615,8 @@ def prune_older_logs(base_dir: str = LOGS_BASE_DIR, retention_days: int = 7) -> 
                         shutil.rmtree(target_path)
                         pruned_count += 1
                         log_telemetry("LOG_PRUNED", f"Removed expired log archive: {target_path} (Date: {folder_date})", level="WARN")
-                except Exception:
-                    pass
+                except (OSError, ValueError) as _e:
+                    _logger.debug("log prune folder skipped: %s", _e)
     return pruned_count
 
 # -----------------------------------------------------------------------------
@@ -805,15 +808,15 @@ def build_email_subject(
                 hour = int(timestamp_str.split(":")[0])
                 if hour >= 3 and hour != 12:
                     is_after_hours = True
-            except Exception:
-                pass
+            except (ValueError, IndexError) as _e:
+                _logger.debug("PM hour parse skipped: %s", _e)
         elif "AM" in timestamp_str:
             try:
                 hour = int(timestamp_str.split(":")[0])
                 if hour < 9:
                     is_after_hours = True
-            except Exception:
-                pass
+            except (ValueError, IndexError) as _e:
+                _logger.debug("AM hour parse skipped: %s", _e)
 
     n_evals = int((rolling_metrics or {}).get("total_evals") or (rolling_metrics or {}).get("n") or 0)
 
@@ -1992,8 +1995,8 @@ def _run_phase_forecasts_and_paper_horizons(
             ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
             if ols_cal:
                 latest_forecast["ols_calibration"] = ols_cal
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError) as _e:
+            _logger.debug("OLS calibration skipped: %s", _e)
 
         if is_overnight_prod:
             try:
@@ -2537,8 +2540,8 @@ def _run_phase_derivatives_and_feedback(
             bhav_hist = query_nse_index_history(index_name="Nifty 50", months=6, timeout=8)
             if bhav_hist and len(bhav_hist) > len(hist_closes):
                 hist_closes = bhav_hist
-        except Exception:
-            pass
+        except (ImportError, ValueError, TypeError, OSError) as _e:
+            _logger.debug("bhavcopy history seed skipped: %s", _e)
     if not hist_closes or hist_closes[-1] != nifty_spot:
         hist_closes.append(float(nifty_spot))
 
@@ -2579,8 +2582,8 @@ def _run_phase_derivatives_and_feedback(
                 f"VIX {live_vix_val:.2f} -> {macro_vix_regime.get('vix_regime')} | Strangle width mult: {_vix_w_mult:.2f}x (effective scale: {effective_width_scale:.3f}x)",
                 level="INFO",
             )
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError) as _e:
+            _logger.debug("macro VIX regime eval skipped: %s", _e)
     feedback["self_healing"] = self_healing
     if self_healing.get("reasons"):
         log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(self_healing["reasons"]))
@@ -2850,8 +2853,8 @@ def convert_all_markdown_reports():
                 if not os.path.exists(html_path):
                     try:
                         convert_file(md_path, html_path)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, RuntimeError) as _e:
+                        _logger.debug("markdown->HTML convert_file skipped: %s", _e)
 
 MASTER_TIMETABLE = [
     ("09:02", 0, "09:02 AM"),
@@ -3072,8 +3075,8 @@ def run_scheduler_loop():
                     if bridge_data is None:
                         log_telemetry("MCP_BRIDGE", "mcp_live_feed.json stale (>90 min) — proactive background refresh...", level="INFO")
                         refresh_mcp_bridge()
-                except Exception:
-                    pass
+                except (OSError, json.JSONDecodeError, ValueError) as _e:
+                    _logger.debug("stale bridge check skipped: %s", _e)
             time.sleep(30)
 
         elif seconds_until_next >= 60:
