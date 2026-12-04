@@ -420,6 +420,8 @@ def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
             elif name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and "bank_nifty" not in out:
                 out["bank_nifty"] = f_val
                 out["banknifty_ohlc"] = ohlc
+            elif name in ("INDIA VIX", "INDIAVIX") and "india_vix" not in out and f_val > 0:
+                out["india_vix"] = f_val
     return out
 
 
