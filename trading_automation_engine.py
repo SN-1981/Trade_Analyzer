@@ -641,8 +641,8 @@ class CanonicalReportAssembler:
                     cl_dt = datetime.strptime(cl_s[:19], "%Y-%m-%d %H:%M:%S")
                     if (now_dt - cl_dt).total_seconds() < recent_cutoff_sec:
                         recent_trades.append(t)
-                except Exception:
-                    pass
+                except (ValueError, TypeError) as _dt_err:
+                    _logger.debug("Skipped unparseable closed_at %r: %s", cl_s, _dt_err)
             display_trades = recent_trades if recent_trades else all_session_trades
 
         realized_section_md = "#### TABLE 2.2 — REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER\n"

@@ -16,11 +16,14 @@ import os
 import sys
 import json
 import time
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Callable
 import urllib.request
 import urllib.error
 import http.cookiejar
+
+_logger = logging.getLogger("sutrana.mcp")
 
 try:
     from kiteconnect import KiteConnect
@@ -138,8 +141,8 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             if not line1:
                 try:
                     proc.terminate()
-                except Exception:
-                    pass
+                except (OSError, AttributeError) as _e:
+                    _logger.debug("proc.terminate skipped: %s", _e)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -164,8 +167,8 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             line2 = proc.stdout.readline()
             try:
                 proc.terminate()
-            except Exception:
-                pass
+            except (OSError, AttributeError) as _e:
+                _logger.debug("proc.terminate skipped: %s", _e)
 
             if not line2:
                 return
@@ -186,8 +189,8 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
 
             res = {"expiry": exp, "expiries": expiries, "strike_map": strike_map, "future": d.get("future")}
             chain_box[0] = res
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as _e:
+            _logger.debug("option chain parse skipped: %s", _e)
 
     import threading
     t = threading.Thread(target=_chain_worker, daemon=True)
@@ -329,14 +332,14 @@ def _call_remote_mcp_tool(
                 text_val = content[0].get("text", "")
                 if text_val:
                     result_box[0] = json.loads(text_val)
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as _e:
+            _logger.debug("bhavcopy JSON parse skipped: %s", _e)
         finally:
             if proc is not None:
                 try:
                     proc.terminate()
-                except Exception:
-                    pass
+                except (OSError, AttributeError) as _e:
+                    _logger.debug("proc.terminate skipped: %s", _e)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -449,8 +452,8 @@ def query_nse_gift_nifty_mcp(timeout: int = 6) -> Optional[float]:
                             last = item.get("last")
                             if last is not None:
                                 return float(last)
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as _e:
+        _logger.debug("quote fallback read skipped: %s", _e)
 
     bridge = read_mcp_bridge_data(max_age_sec=None)
     if isinstance(bridge, dict) and bridge.get("gift_nifty") is not None:
@@ -592,8 +595,8 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             if not line1:
                 try:
                     proc.terminate()
-                except Exception:
-                    pass
+                except (OSError, AttributeError) as _e:
+                    _logger.debug("proc.terminate skipped: %s", _e)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -617,8 +620,8 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             line2 = proc.stdout.readline()
             try:
                 proc.terminate()
-            except Exception:
-                pass
+            except (OSError, AttributeError) as _e:
+                _logger.debug("proc.terminate skipped: %s", _e)
 
             if not line2:
                 return
@@ -632,8 +635,8 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             data_obj = json.loads(raw_text).get("data", {})
             if isinstance(data_obj, dict):
                 result_box.update(data_obj)
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError) as _e:
+            _logger.debug("kite quote dict update skipped: %s", _e)
 
     import threading
     t = threading.Thread(target=_worker, daemon=True)
@@ -953,8 +956,8 @@ def fetch_stock_futures_derivatives(
                     entry["put_wall"] = max(pe_strikes, key=lambda x: x[1])[0]
                 if ce_strikes:
                     entry["call_wall"] = max(ce_strikes, key=lambda x: x[1])[0]
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError) as _e:
+            _logger.debug("call_wall compute skipped: %s", _e)
         out[t] = entry
     return out
 
@@ -1009,7 +1012,7 @@ class MultiMCPConnector:
                 # H7: Always wrap with ReadOnlyKiteConnectProxy — unconditional, non-negotiable.
                 self.kite = ReadOnlyKiteConnectProxy(raw_kite)
             except Exception as e:
-                print(f"[KITE MCP NOTICE] Connection initialization failed: {e}", file=sys.stderr)
+                _logger.warning("[KITE MCP NOTICE] Connection initialization failed: %s", e)
 
     def is_kite_connected(self) -> bool:
         return self.kite is not None
@@ -1024,8 +1027,8 @@ class MultiMCPConnector:
         try:
             from dotenv import load_dotenv
             load_dotenv(override=True)
-        except Exception:
-            pass
+        except (ImportError, OSError) as _e:
+            _logger.debug("dotenv reload skipped: %s", _e)
 
         self.kite_api_key = os.getenv("KITE_API_KEY", "").strip()
         self.kite_access_token = os.getenv("KITE_ACCESS_TOKEN", "").strip()
@@ -1074,8 +1077,8 @@ class MultiMCPConnector:
             from mobile_desktop_runner import evaluate_market_calendar
             ist = timezone(timedelta(hours=5, minutes=30))
             is_trading_day, _ = evaluate_market_calendar(datetime.now(ist))
-        except Exception:
-            pass
+        except (ImportError, ValueError, TypeError) as _e:
+            _logger.debug("market calendar check skipped: %s", _e)
 
         # Read bridge feed once for both Kite Remote MCP and NSE MCP #1 status
         bridge_data = read_mcp_bridge_data(max_age_sec=None)
@@ -1404,8 +1407,8 @@ def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: flo
                 "call_ltp": call_ltp,
                 "put_ltp": put_ltp
             }
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError) as _e:
+        _logger.debug("strangle bridge cache read skipped: %s", _e)
 
     # Try NSE MCP #1 (read from bridge)
     if connector.nse_mcp_1_enabled:
@@ -1467,8 +1470,8 @@ def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: flo
                     call_ltp = float(leg.get("curr_prem") or leg.get("entry_prem") or 0.0)
                 if str(int(put_strike)) in lname and "PE" in lname.upper() and put_ltp is None:
                     put_ltp = float(leg.get("curr_prem") or leg.get("entry_prem") or 0.0)
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError, AttributeError) as _e:
+            _logger.debug("strangle portfolio fallback skipped: %s", _e)
 
     # Dynamic fallback: quantitative Black-Scholes European pricing
     if call_ltp is None or put_ltp is None:

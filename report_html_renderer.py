@@ -14,8 +14,11 @@ import re
 import os
 import sys
 import html
+import logging
 from typing import Optional, Dict, Any
 from datetime import datetime
+
+_logger = logging.getLogger("sutrana.html_renderer")
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -311,12 +314,14 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
             try:
                 hour = int(timestamp_str.split(":")[0])
                 if hour >= 3 and hour != 12: is_after_hours = True
-            except Exception: pass
+            except (ValueError, IndexError) as _e:
+                _logger.debug("PM timestamp parse skipped: %s", _e)
         elif "AM" in timestamp_str:
             try:
                 hour = int(timestamp_str.split(":")[0])
                 if hour < 9: is_after_hours = True
-            except Exception: pass
+            except (ValueError, IndexError) as _e:
+                _logger.debug("AM timestamp parse skipped: %s", _e)
 
     if "09:10" in timestamp_str or pre_market_audit:
         col1_header = "PRE-OPEN EQUILIBRIUM (LOCKED)"
