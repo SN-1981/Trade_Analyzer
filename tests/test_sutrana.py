@@ -3457,6 +3457,29 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(rows[0][1], "ARCHIVED")
             self.assertEqual(rows[1][1], "ACTIVE")
 
+    def test_88_v44_put_roll_preserves_45_and_140_live_quotes(self):
+        """V-44: Put-roll path uses None as 'no quote' sentinel so live 45.0 / 140.0 quotes are never replaced by BSM."""
+        import tempfile
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        import kite_mcp_server as kms
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v44.db"))
+            with pm._get_connection() as conn:
+                conn.execute(
+                    """INSERT INTO options_legs
+                    (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                     underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at, horizon_tag, execution_mode)
+                    VALUES ('Nifty 25,000 PE', 65, 100.0, 40.0, 20.0, 150000.0, 'ACTIVE', 'ACTIVE', '2026-12-04 10:00:00',
+                            'NIFTY', '2026-12-08', 25000.0, 'PE', 1, 65, 'NFO:OLDPE', '2026-12-04 10:00:00', 'W0', 'ACTIVE')"""
+                )
+                conn.commit()
+            with patch.object(kms, "resolve_dynamic_option_contract", return_value={"instrument_id": "NFO:NIFTY_NEW_PE", "strike": 25600.0, "expiry": "2026-12-08"}), \
+                 patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY_NEW_PE": 45.0}):
+                res = pm.roll_profitable_put_wing(25800.0, underlying="NIFTY")
+            self.assertEqual(res["new_entry_prem"], 45.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

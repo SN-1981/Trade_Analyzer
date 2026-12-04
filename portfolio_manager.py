@@ -1719,22 +1719,22 @@ class PortfolioManager:
                 dyn_exp = get_dynamic_expiry_date(underlying=underlying)
                 c_pe = {"instrument_id": f"NFO:{underlying.upper()}{int(new_strike)}PE", "strike": new_strike, "expiry": dyn_exp}
 
-            new_prem = 45.0 if "NIFTY" in underlying.upper() else 140.0
+            new_prem: Optional[float] = None
             if query_kite_remote_mcp is not None and c_pe.get("instrument_id"):
                 try:
                     q = query_kite_remote_mcp([c_pe["instrument_id"]], timeout=4)
-                    if q.get(c_pe["instrument_id"]):
+                    if q.get(c_pe["instrument_id"]) is not None and float(q[c_pe["instrument_id"]]) > 0:
                         new_prem = float(q[c_pe["instrument_id"]])
                 except Exception:
                     pass
-            if new_prem == 45.0 or new_prem == 140.0:
+            if new_prem is None:
                 try:
                     from options_greeks import OptionGreeksEngine
                     exp_s = str(c_pe.get("expiry") or get_dynamic_expiry_date(underlying=underlying))[:10]
                     days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
                     new_prem = max(1.0, round(OptionGreeksEngine.black_scholes_price(spot_price, new_strike, days/365.0, 0.07, 0.14, "PE"), 2))
                 except Exception:
-                    pass
+                    new_prem = 45.0 if "NIFTY" in underlying.upper() else 140.0
 
             lot_size = int(put_leg.get("lot_size") or current_lot_size(underlying))
             min_margin = float(put_leg.get("min_margin_inr", 150000.0 if "NIFTY" in underlying.upper() else 90000.0))
