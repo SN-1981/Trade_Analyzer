@@ -1610,6 +1610,155 @@ def _run_phase_options_defense_and_rolls(
     return options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit
 
 
+def _run_phase_oi_and_snapshot(
+    chain_data: List[Dict[str, Any]],
+    strike_oi_analysis: Dict[str, Any],
+    mcp_data: Dict[str, Any],
+    banknifty_spot: float,
+    nifty_spot: float,
+    live_vix_val: Optional[float],
+    derivatives_engine: Any,
+    current_date_str: str,
+    interval_num: int,
+    timestamp_str: str,
+    nifty_fut_val: float,
+    n_basis: float,
+    n_coc: float,
+    bn_fut_val: float,
+    bn_basis: float,
+    bn_coc: float,
+) -> Tuple[float, float, float, Optional[float], Optional[float], Optional[float], Dict[str, Any]]:
+    """V-28: Compute Nifty & Bank Nifty live OI summaries, Net GEX, and persist derivatives_snapshot."""
+    live_pcr_oi = 1.15
+    live_pcr_vol = 1.08
+    live_max_pain = round(nifty_spot / 50.0) * 50.0
+    if chain_data:
+        try:
+            _ce_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _pe_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
+            _ce_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _pe_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
+            if _ce_oi > 0:
+                live_pcr_oi = round(_pe_oi / _ce_oi, 2)
+            if _ce_vol > 0:
+                live_pcr_vol = round(_pe_vol / _ce_vol, 2)
+            _strikes = sorted({float(r["strike"]) for r in chain_data if r.get("strike")})
+            if _strikes:
+                _ce_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "CE") for k in _strikes}
+                _pe_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "PE") for k in _strikes}
+                live_max_pain = min(
+                    _strikes,
+                    key=lambda s: sum(_ce_by_k[k] * max(0.0, s - k) + _pe_by_k[k] * max(0.0, k - s) for k in _strikes)
+                )
+            log_telemetry(
+                "OI_CHAIN_LIVE",
+                f"Live Chain ({len(chain_data)} legs) | PCR_OI: {live_pcr_oi:.2f} | PCR_Vol: {live_pcr_vol:.2f} | "
+                f"MaxPain: ₹{live_max_pain:,.0f} | CallWall: ₹{strike_oi_analysis.get('call_wall_strike', 0):,.0f} | "
+                f"PutWall: ₹{strike_oi_analysis.get('put_wall_strike', 0):,.0f} | "
+                f"Regime: {strike_oi_analysis.get('regime', 'N/A')}"
+            )
+            if strike_oi_analysis.get("call_unwinding"):
+                log_telemetry("OI_SQUEEZE_ALERT", "Call Unwinding detected in ATM±5 strikes — short-squeeze upside pressure active on CE wings.", level="WARN")
+        except (ValueError, KeyError, TypeError, ZeroDivisionError) as _oic_err:
+            log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
+
+    bn_chain_data = [
+        r for r in (mcp_data.get("banknifty_option_chain") or [])
+        if isinstance(r, dict) and float(r.get("oi") or 0.0) > 0 and abs(float(r.get("strike") or 0.0) - banknifty_spot) <= 1800.0
+    ]
+    bn_pcr_oi = None
+    bn_max_pain = None
+    bn_net_gex_cr = None
+    _bn_sm: Dict[float, Dict[str, Any]] = {}
+    if bn_chain_data:
+        try:
+            _bn_ce = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _bn_pe = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "PE")
+            if _bn_ce > 0:
+                bn_pcr_oi = round(_bn_pe / _bn_ce, 2)
+            for _br in bn_chain_data:
+                _bk = float(_br["strike"])
+                _bot = str(_br.get("option_type", "")).upper()
+                if _bot in ("CE", "PE"):
+                    _bn_sm.setdefault(_bk, {})[_bot] = {
+                        "oi": float(_br.get("oi") or 0.0),
+                        "volume": float(_br.get("volume") or 0.0),
+                        "ltp": float(_br.get("ltp") or 0.0),
+                    }
+            _bn_ks = sorted(_bn_sm.keys())
+            if _bn_ks and (_bn_ce + _bn_pe) > 0:
+                bn_max_pain = min(
+                    _bn_ks,
+                    key=lambda s: sum(
+                        float((_bn_sm[k].get("CE") or {}).get("oi") or 0.0) * max(0.0, s - k)
+                        + float((_bn_sm[k].get("PE") or {}).get("oi") or 0.0) * max(0.0, k - s)
+                        for k in _bn_ks
+                    ),
+                )
+            _bn_oi_analysis = derivatives_engine.analyze_strike_oi_matrix(bn_chain_data, banknifty_spot, step=100.0, num_strikes=5)
+            try:
+                from options_greeks import OptionGreeksEngine
+                from exchange_specs import current_lot_size
+                _bn_lot = current_lot_size("BANKNIFTY")
+                _gex_tot = 0.0
+                for _br in bn_chain_data:
+                    _bltp = float(_br.get("ltp") or 0.0)
+                    _boi = float(_br.get("oi") or 0.0)
+                    _bot = str(_br.get("option_type", "")).upper()
+                    if _bltp > 0 and _boi > 0 and _bot in ("CE", "PE"):
+                        _bg = OptionGreeksEngine.calculate_leg_greeks(
+                            banknifty_spot, float(_br["strike"]), 14, _bot, _bltp, lot_qty=_bn_lot, default_vix=live_vix_val
+                        )
+                        _gam = float(_bg.get("gamma") or 0.0)
+                        _sign = 1.0 if _bot == "CE" else -1.0
+                        _gex_tot += _sign * _gam * _boi * (banknifty_spot ** 2) * 0.01
+                bn_net_gex_cr = round(_gex_tot / 1e7, 2)
+            except (ImportError, ValueError, KeyError, TypeError, ZeroDivisionError):
+                pass
+            log_telemetry(
+                "BN_OI_CHAIN_LIVE",
+                f"Bank Nifty Chain ({len(bn_chain_data)} legs) | PCR_OI: {bn_pcr_oi if bn_pcr_oi is not None else 'N/A'} | "
+                f"MaxPain: {f'₹{bn_max_pain:,.0f}' if bn_max_pain else 'N/A'} | "
+                f"CallWall: ₹{_bn_oi_analysis.get('call_wall_strike', 0):,.0f} | PutWall: ₹{_bn_oi_analysis.get('put_wall_strike', 0):,.0f}",
+            )
+        except (ValueError, KeyError, TypeError, ZeroDivisionError) as _bnoie:
+            log_telemetry("BN_OI_CHAIN_LIVE", f"Bank Nifty chain calc notice: {_bnoie}", level="WARN")
+
+    snapshot_dict = {
+        "trading_date": current_date_str,
+        "interval_id": interval_num,
+        "timestamp_str": timestamp_str,
+        "nifty_spot": nifty_spot,
+        "nifty_fut": nifty_fut_val,
+        "nifty_basis": n_basis,
+        "nifty_coc": n_coc,
+        "banknifty_spot": banknifty_spot,
+        "banknifty_fut": bn_fut_val,
+        "banknifty_basis": bn_basis,
+        "banknifty_coc": bn_coc,
+        "bn_pcr_oi": bn_pcr_oi,
+        "bn_max_pain": bn_max_pain,
+        "bn_net_gex_cr": bn_net_gex_cr,
+        "most_active_fno": derivatives_engine.build_most_active_tracked_fno(
+            nifty_chain=chain_data,
+            bn_strike_map=_bn_sm or None,
+            stock_derivatives=mcp_data.get("stock_derivatives", {}),
+        ),
+        "pcr_oi": live_pcr_oi,
+        "pcr_vol": live_pcr_vol,
+        "max_pain_strike": live_max_pain,
+        "iv_skew_25d": 1.20,
+        "net_gex": 18.50,
+        "roll_pace_pct": 68.40
+    }
+    try:
+        portfolio.record_derivatives_snapshot(snapshot_dict)
+    except Exception as _dse:
+        log_telemetry("DERIV_SNAPSHOT_NOTE", f"record_derivatives_snapshot notice: {_dse}", level="WARN")
+
+    return live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict
+
+
 def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
     """
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
@@ -1810,135 +1959,25 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         feedback_loop=feedback_loop,
     )
 
-    # Compute live PCR (OI & Volume) and OI Max Pain from chain_data when populated
-    live_pcr_oi = 1.15
-    live_pcr_vol = 1.08
-    live_max_pain = round(nifty_spot / 50.0) * 50.0
-    if chain_data:
-        try:
-            _ce_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
-            _pe_oi = sum(float(r.get("oi", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
-            _ce_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "CE")
-            _pe_vol = sum(float(r.get("volume", 0) or 0) for r in chain_data if str(r.get("option_type", "")).upper() == "PE")
-            if _ce_oi > 0:
-                live_pcr_oi = round(_pe_oi / _ce_oi, 2)
-            if _ce_vol > 0:
-                live_pcr_vol = round(_pe_vol / _ce_vol, 2)
-            _strikes = sorted({float(r["strike"]) for r in chain_data if r.get("strike")})
-            if _strikes:
-                _ce_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "CE") for k in _strikes}
-                _pe_by_k = {k: sum(float(r.get("oi", 0) or 0) for r in chain_data if float(r.get("strike", 0)) == k and str(r.get("option_type", "")).upper() == "PE") for k in _strikes}
-                live_max_pain = min(
-                    _strikes,
-                    key=lambda s: sum(_ce_by_k[k] * max(0.0, s - k) + _pe_by_k[k] * max(0.0, k - s) for k in _strikes)
-                )
-            log_telemetry(
-                "OI_CHAIN_LIVE",
-                f"Live Chain ({len(chain_data)} legs) | PCR_OI: {live_pcr_oi:.2f} | PCR_Vol: {live_pcr_vol:.2f} | "
-                f"MaxPain: ₹{live_max_pain:,.0f} | CallWall: ₹{strike_oi_analysis.get('call_wall_strike', 0):,.0f} | "
-                f"PutWall: ₹{strike_oi_analysis.get('put_wall_strike', 0):,.0f} | "
-                f"Regime: {strike_oi_analysis.get('regime', 'N/A')}"
-            )
-            if strike_oi_analysis.get("call_unwinding"):
-                log_telemetry("OI_SQUEEZE_ALERT", "Call Unwinding detected in ATM±5 strikes — short-squeeze upside pressure active on CE wings.", level="WARN")
-        except Exception as _oic_err:
-            log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
-
-    # ENH-13: Bank Nifty live OI summary from bridge chain (never 45,000 far-OTM fallback)
-    bn_chain_data = [
-        r for r in (mcp_data.get("banknifty_option_chain") or [])
-        if isinstance(r, dict) and float(r.get("oi") or 0.0) > 0 and abs(float(r.get("strike") or 0.0) - banknifty_spot) <= 1800.0
-    ]
-    bn_pcr_oi = None
-    bn_max_pain = None
-    bn_net_gex_cr = None
-    _bn_sm: Dict[float, Dict[str, Any]] = {}
-    if bn_chain_data:
-        try:
-            _bn_ce = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "CE")
-            _bn_pe = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "PE")
-            if _bn_ce > 0:
-                bn_pcr_oi = round(_bn_pe / _bn_ce, 2)
-            for _br in bn_chain_data:
-                _bk = float(_br["strike"])
-                _bot = str(_br.get("option_type", "")).upper()
-                if _bot in ("CE", "PE"):
-                    _bn_sm.setdefault(_bk, {})[_bot] = {
-                        "oi": float(_br.get("oi") or 0.0),
-                        "volume": float(_br.get("volume") or 0.0),
-                        "ltp": float(_br.get("ltp") or 0.0),
-                    }
-            _bn_ks = sorted(_bn_sm.keys())
-            if _bn_ks and (_bn_ce + _bn_pe) > 0:
-                bn_max_pain = min(
-                    _bn_ks,
-                    key=lambda s: sum(
-                        float((_bn_sm[k].get("CE") or {}).get("oi") or 0.0) * max(0.0, s - k)
-                        + float((_bn_sm[k].get("PE") or {}).get("oi") or 0.0) * max(0.0, k - s)
-                        for k in _bn_ks
-                    ),
-                )
-            _bn_oi_analysis = derivatives_engine.analyze_strike_oi_matrix(bn_chain_data, banknifty_spot, step=100.0, num_strikes=5)
-            # Net GEX in Rs Cr using live gamma if OptionGreeksEngine available
-            try:
-                from options_greeks import OptionGreeksEngine
-                from exchange_specs import current_lot_size
-                _bn_lot = current_lot_size("BANKNIFTY")
-                _gex_tot = 0.0
-                for _br in bn_chain_data:
-                    _bltp = float(_br.get("ltp") or 0.0)
-                    _boi = float(_br.get("oi") or 0.0)
-                    _bot = str(_br.get("option_type", "")).upper()
-                    if _bltp > 0 and _boi > 0 and _bot in ("CE", "PE"):
-                        _bg = OptionGreeksEngine.calculate_leg_greeks(
-                            banknifty_spot, float(_br["strike"]), 14, _bot, _bltp, lot_qty=_bn_lot, default_vix=live_vix_val
-                        )
-                        _gam = float(_bg.get("gamma") or 0.0)
-                        _sign = 1.0 if _bot == "CE" else -1.0
-                        _gex_tot += _sign * _gam * _boi * (banknifty_spot ** 2) * 0.01
-                bn_net_gex_cr = round(_gex_tot / 1e7, 2)
-            except Exception:
-                pass
-            log_telemetry(
-                "BN_OI_CHAIN_LIVE",
-                f"Bank Nifty Chain ({len(bn_chain_data)} legs) | PCR_OI: {bn_pcr_oi if bn_pcr_oi is not None else 'N/A'} | "
-                f"MaxPain: {f'₹{bn_max_pain:,.0f}' if bn_max_pain else 'N/A'} | "
-                f"CallWall: ₹{_bn_oi_analysis.get('call_wall_strike', 0):,.0f} | PutWall: ₹{_bn_oi_analysis.get('put_wall_strike', 0):,.0f}",
-            )
-        except Exception as _bnoie:
-            log_telemetry("BN_OI_CHAIN_LIVE", f"Bank Nifty chain calc notice: {_bnoie}", level="WARN")
-
-    snapshot_dict = {
-        "trading_date": current_date_str,
-        "interval_id": interval_num,
-        "timestamp_str": timestamp_str,
-        "nifty_spot": nifty_spot,
-        "nifty_fut": nifty_fut_val,
-        "nifty_basis": n_basis,
-        "nifty_coc": n_coc,
-        "banknifty_spot": banknifty_spot,
-        "banknifty_fut": bn_fut_val,
-        "banknifty_basis": bn_basis,
-        "banknifty_coc": bn_coc,
-        "bn_pcr_oi": bn_pcr_oi,
-        "bn_max_pain": bn_max_pain,
-        "bn_net_gex_cr": bn_net_gex_cr,
-        "most_active_fno": derivatives_engine.build_most_active_tracked_fno(
-            nifty_chain=chain_data,
-            bn_strike_map=_bn_sm or None,
-            stock_derivatives=mcp_data.get("stock_derivatives", {}),
-        ),
-        "pcr_oi": live_pcr_oi,
-        "pcr_vol": live_pcr_vol,
-        "max_pain_strike": live_max_pain,
-        "iv_skew_25d": 1.20,
-        "net_gex": 18.50,
-        "roll_pace_pct": 68.40
-    }
-    try:
-        portfolio.record_derivatives_snapshot(snapshot_dict)
-    except Exception as _dse:
-        log_telemetry("DERIV_SNAPSHOT_NOTE", f"record_derivatives_snapshot notice: {_dse}", level="WARN")
+    # Compute live PCR (OI & Volume), Bank Nifty OI summary, and persist derivatives snapshot
+    live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _run_phase_oi_and_snapshot(
+        chain_data=chain_data,
+        strike_oi_analysis=strike_oi_analysis,
+        mcp_data=mcp_data,
+        banknifty_spot=banknifty_spot,
+        nifty_spot=nifty_spot,
+        live_vix_val=live_vix_val,
+        derivatives_engine=derivatives_engine,
+        current_date_str=current_date_str,
+        interval_num=interval_num,
+        timestamp_str=timestamp_str,
+        nifty_fut_val=nifty_fut_val,
+        n_basis=n_basis,
+        n_coc=n_coc,
+        bn_fut_val=bn_fut_val,
+        bn_basis=bn_basis,
+        bn_coc=bn_coc,
+    )
 
     # 2. Calibrate Adaptive Session Thresholds from live VIX (V-16: fail loudly if VIX missing, store vix_source)
     active_thresholds = portfolio.get_active_thresholds(current_date_str)
