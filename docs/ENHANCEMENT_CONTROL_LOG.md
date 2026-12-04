@@ -33,6 +33,7 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 | ENH-10 | Live India VIX ingestion (Kite Remote MCP / CM-Market / NSE allIndices) & `LIVE_MCP` / `MISSING_NO_DATA` auditability | Live run `2026-12-04`: `[VIX_MISSING_WARN]` fired because bridge never queried `"NSE:INDIA VIX"` or `"INDIA VIX"` | kite_mcp_server.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_76) | YES | YES | AUDITED |
 | ENH-11 | VIX-blended forecast bands, multi-horizon strike sigma, and macro strangle width scaling | VIX usage audit `2026-12-04`: `vix_iv` unused in `expected_move` and `evaluate_macro_regime` unwired | forecast_engine.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_77) | YES | YES | AUDITED |
 | ENH-12 | Primary Kite Remote MCP `quote` index OHLC extraction (`nifty_ohlc`, `banknifty_ohlc`) | Live run `2026-12-04`: `From Open: n/a` and `n/a vs Prev Close` when NSE CM-Market/HTTP failed because Kite only queried `ltp` | kite_mcp_server.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_78) | YES | YES | AUDITED |
+| ENH-13 | Bank Nifty live option chain OI (`PCR`, `Net GEX`, `Max Pain`, `Call/Put Walls`) & live Futures basis | Live run `2026-12-04`: Bank Nifty row showed `PCR —`, `Net GEX —`, `Max Pain 45,000` fallback, and `+110` futures fallback | kite_mcp_server.py, mobile_desktop_runner.py, derivatives_engine.py, trading_automation_engine.py, tests/test_sutrana.py | PLANNED | — | — | — | — | — | PENDING |
 
 ### ENH-05: Fix Forecast Ledger Pollution & prev_close Reconstruction
 **Acceptance Criteria:**
@@ -100,3 +101,7 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 ### ENH-12: Kite Remote MCP Index OHLC Extraction (2026-12-04)
 - **Root Cause:** `query_kite_remote_mcp()` only used `mode="ltp"`, leaving `nifty_ohlc` and `banknifty_ohlc` as `None` whenever secondary NSE CM-Market MCP / `allIndices` HTTP failed, which caused `From Open: n/a` and `n/a vs Prev Close`.
 - **Fix:** Added `query_kite_index_ohlc_mcp()` in `kite_mcp_server.py` (`mode="quote"`) to extract `open`, `high`, `low`, and `previousClose` (`ohlc.close`), and wired it into `refresh_mcp_bridge()` in `mobile_desktop_runner.py` ahead of NSE HTTP fallbacks. Verified via `test_78_kite_index_ohlc_extraction_and_gap_strings`.
+
+### ENH-13: Bank Nifty Live Option Chain OI & Futures Basis (Planned)
+- Detailed implementation plan written to [ENH-13-BANKNIFTY-OI-FUTURES-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ENH-13-BANKNIFTY-OI-FUTURES-PLAN.md).
+- Eliminates the `Max Pain: 45,000` / `PCR: —` / `+110` futures fallback on Bank Nifty by fetching `ATM ± 8` Bank Nifty option-chain OI via Kite Remote MCP `mode="quote"` in `refresh_mcp_bridge()`, persisting `banknifty_option_chain` and `banknifty_fut` in `mcp_live_feed.json`, and scoping Bank Nifty `Strike OI Matrix` & `Net GEX` to Bank Nifty's own chain.
