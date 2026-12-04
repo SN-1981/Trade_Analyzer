@@ -794,7 +794,8 @@ class InterIntervalFeedbackLoop:
             key = (str(leg.get("horizon_tag", "W1")).upper(), str(leg.get("underlying", "NIFTY")).upper())
             grouped.setdefault(key, []).append(leg)
 
-        vol_opp = (vix_val is not None and float(vix_val) >= 16.5) or (abs(float(composite_score or 0.0)) <= 30.0)
+        # V-49: Conjunctive & regime-aware volatility opportunity gate (never OR)
+        vol_opp = (vix_val is not None and float(vix_val) >= 16.5 and abs(float(composite_score or 0.0)) <= 30.0)
         horizon_summaries: List[Dict[str, Any]] = []
         promotion_signals: List[Dict[str, Any]] = []
 
