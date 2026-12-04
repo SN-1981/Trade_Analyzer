@@ -415,6 +415,17 @@ class PortfolioManager:
             PRIMARY KEY(trading_date, underlying)
         )
         """)
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS decision_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trading_date TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            model_versions TEXT NOT NULL,
+            inputs_json TEXT NOT NULL,
+            actions_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """)
         conn.commit()
 
     def _seed_initial_data(self, conn: sqlite3.Connection):
@@ -3198,6 +3209,55 @@ class PortfolioManager:
                 "rv_latest_date": dict(latest_rv).get("trading_date") if latest_rv else None,
                 "meets_750_row_slo": total_valid >= 750,
             }
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_decision_log(
+        self,
+        trading_date: str,
+        timestamp: str,
+        model_versions: str,
+        inputs_dict: Dict[str, Any],
+        actions_list: List[Dict[str, Any]],
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> int:
+        """ENH-16 WP-H: Persists replayable decision inputs, model versions, and suggested actions."""
+        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        in_j = json.dumps(inputs_dict or {}, default=str)
+        act_j = json.dumps(actions_list or [], default=str)
+
+        def _run(c: sqlite3.Connection) -> int:
+            cur = c.execute("""
+                INSERT INTO decision_log (trading_date, timestamp, model_versions, inputs_json, actions_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (trading_date[:10], timestamp, model_versions, in_j, act_j, now_str))
+            c.commit()
+            return int(cur.lastrowid)
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_decision_logs(
+        self, trading_date: Optional[str] = None, limit: int = 50, conn: Optional[sqlite3.Connection] = None
+    ) -> List[Dict[str, Any]]:
+        """ENH-16 WP-H: Retrieves stored decision logs for deterministic replay."""
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            if trading_date:
+                rows = c.execute(
+                    "SELECT * FROM decision_log WHERE trading_date = ? ORDER BY id DESC LIMIT ?",
+                    (trading_date[:10], int(limit)),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT * FROM decision_log ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]
 
         if conn is not None:
             return _run(conn)

@@ -1318,6 +1318,246 @@ class ForecastEngine:
 
         return "\n".join(lines)
 
+    # -------------------------------------------------------------------------
+    # ENH-16 WP-C: DISTRIBUTION FORECASTING, SHADOW MODELS & CHAMPION-CHALLENGER
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _quantile_set(center_pts: float, sigma_pts: float) -> Dict[str, float]:
+        """Returns (5, 25, 50, 75, 95) Normal quantiles for a move in points."""
+        s = max(1.0, float(sigma_pts))
+        c = float(center_pts)
+        return {
+            "q05": round(c - 1.64485 * s, 2),
+            "q25": round(c - 0.67449 * s, 2),
+            "q50": round(c, 2),
+            "q75": round(c + 0.67449 * s, 2),
+            "q95": round(c + 1.64485 * s, 2),
+        }
+
+    @classmethod
+    def forecast_move_quantiles(
+        cls,
+        spot_price: float,
+        india_vix: Optional[float],
+        close_series: List[float],
+        horizon_days: int = 1,
+        gap_challenger_pts: float = 0.0,
+    ) -> Dict[str, Dict[str, float]]:
+        """
+        ENH-16 WP-C: Computes (q05, q25, q50, q75, q95) move quantiles in points for all 6 shadow models:
+        vix_implied (baseline), ewma, har_rv, garch_11, blend_iv_rv, and gap_challenger.
+        """
+        spot = max(1.0, float(spot_price or 1.0))
+        h_sqrt = math.sqrt(max(1, int(horizon_days)))
+        rets = []
+        for i in range(1, len(close_series or [])):
+            c0, c1 = float(close_series[i - 1] or 0.0), float(close_series[i] or 0.0)
+            if c0 > 0 and c1 > 0:
+                rets.append(math.log(c1 / c0))
+
+        # 1. VIX-implied daily sigma (baseline)
+        vix_pct = float(india_vix) if (india_vix is not None and float(india_vix) > 0) else 15.0
+        sig_vix = (vix_pct / 100.0) / math.sqrt(252.0)
+
+        # 2. EWMA (lambda=0.94)
+        ewma_var = (rets[0] ** 2) if rets else (sig_vix ** 2)
+        for r in rets[-60:]:
+            ewma_var = 0.94 * ewma_var + 0.06 * (r * r)
+        sig_ewma = math.sqrt(max(1e-8, ewma_var))
+
+        # 3. HAR-RV (1d, 5d, 22d realized vol blend)
+        if len(rets) >= 22:
+            rv1 = abs(rets[-1])
+            rv5 = math.sqrt(sum(r * r for r in rets[-5:]) / 5.0)
+            rv22 = math.sqrt(sum(r * r for r in rets[-22:]) / 22.0)
+            sig_har = max(1e-4, 0.35 * rv1 + 0.35 * rv5 + 0.30 * rv22)
+        else:
+            sig_har = sig_ewma
+
+        # 4. GARCH(1,1) (reuse existing helper)
+        sig_garch = cls.garch11_sigma(rets[-90:]) if len(rets) >= 15 else sig_ewma
+
+        # 5. Blend IV & RV
+        sig_blend = 0.5 * sig_vix + 0.5 * sig_har
+
+        return {
+            "vix_implied": cls._quantile_set(0.0, spot * sig_vix * h_sqrt),
+            "ewma": cls._quantile_set(0.0, spot * sig_ewma * h_sqrt),
+            "har_rv": cls._quantile_set(0.0, spot * sig_har * h_sqrt),
+            "garch_11": cls._quantile_set(0.0, spot * sig_garch * h_sqrt),
+            "blend_iv_rv": cls._quantile_set(0.0, spot * sig_blend * h_sqrt),
+            "gap_challenger": cls._quantile_set(float(gap_challenger_pts or 0.0), spot * sig_garch * h_sqrt),
+        }
+
+    @classmethod
+    def run_distribution_walkforward_backtest(
+        cls,
+        daily_bars: Optional[List[Dict[str, Any]]] = None,
+        lookback: int = 30,
+        synthetic: bool = False,
+        data_source: str = "",
+        seed: int = 42,
+        n_years: int = 3,
+    ) -> Dict[str, Any]:
+        """
+        ENH-16 WP-C: Strictly causal walk-forward distribution backtest across 6 shadow models.
+        Requires real daily_bars unless synthetic=True (labelled SYNTHETIC SMOKE TEST).
+        Champion-challenger rule: n_oos >= 250, paired pinball CI < 0 vs baseline, and 90% coverage within +/-3 pts.
+        """
+        import random
+        if not daily_bars:
+            if not synthetic:
+                raise ValueError(
+                    "Real daily_bars required for distribution walk-forward backtest; pass synthetic=True only for a SYNTHETIC SMOKE TEST."
+                )
+            rng = random.Random(seed)
+            n_days = max(lookback + 260, int(n_years) * 252)
+            daily_bars = []
+            px = 21500.0
+            sig = 0.0085
+            for idx in range(n_days):
+                sh = rng.gauss(0.0, 1.0)
+                sig = math.sqrt(0.000004 + 0.08 * ((sig * sh) ** 2) + 0.88 * (sig ** 2))
+                nxt = max(1000.0, px * math.exp(sig * rng.gauss(0.0, 1.0)))
+                vix = round(max(9.0, min(40.0, sig * math.sqrt(252.0) * 100.0 + rng.gauss(0.0, 0.5))), 2)
+                daily_bars.append({
+                    "trading_date": f"SYNTH-{idx+1:04d}",
+                    "nifty_close": round(nxt, 2),
+                    "india_vix": vix,
+                })
+                px = nxt
+            run_type = "SYNTHETIC_SMOKE_TEST"
+            run_label = "SYNTHETIC SMOKE TEST (NOT REAL NIFTY MARKET DATA)"
+            resolved_src = f"Synthetic GARCH-like series (seed={seed})"
+            date_range = f"N/A (synthetic {len(daily_bars)} bars)"
+        else:
+            run_type = "REAL_HISTORICAL_BACKTEST"
+            run_label = "REAL HISTORICAL DISTRIBUTION WALK-FORWARD BACKTEST"
+            resolved_src = data_source or "WP-A daily_market_snapshot"
+            d0 = daily_bars[0].get("trading_date") or daily_bars[0].get("date") or "start"
+            d1 = daily_bars[-1].get("trading_date") or daily_bars[-1].get("date") or "end"
+            date_range = f"{d0} to {d1}"
+
+        # Filter valid closes
+        clean_bars = [
+            b for b in daily_bars
+            if (b.get("nifty_close") or b.get("close")) not in (None, "", 0, 0.0)
+        ]
+        if len(clean_bars) <= lookback + 5:
+            raise ValueError(f"Insufficient valid daily_bars ({len(clean_bars)}) for lookback={lookback}.")
+
+        models = ("vix_implied", "ewma", "har_rv", "garch_11", "blend_iv_rv", "gap_challenger")
+        taus = ((0.05, "q05"), (0.25, "q25"), (0.50, "q50"), (0.75, "q75"), (0.95, "q95"))
+        losses_by_model: Dict[str, List[float]] = {m: [] for m in models}
+        cov90_by_model: Dict[str, List[int]] = {m: [] for m in models}
+        closes_hist = [float(b.get("nifty_close") or b.get("close")) for b in clean_bars]
+
+        for i in range(lookback, len(clean_bars)):
+            prev_close = closes_hist[i - 1]
+            realized_move = closes_hist[i] - prev_close
+            vix_val = clean_bars[i - 1].get("india_vix")
+            preds = cls.forecast_move_quantiles(
+                spot_price=prev_close,
+                india_vix=float(vix_val) if vix_val is not None else None,
+                close_series=closes_hist[max(0, i - 90):i],
+                horizon_days=1,
+            )
+            for m in models:
+                qm = preds[m]
+                pb = sum(
+                    (tau - (1.0 if realized_move < qm[qk] else 0.0)) * (realized_move - qm[qk])
+                    for tau, qk in taus
+                ) / len(taus)
+                losses_by_model[m].append(pb)
+                cov90_by_model[m].append(1 if qm["q05"] <= realized_move <= qm["q95"] else 0)
+
+        n_oos = len(losses_by_model["vix_implied"])
+        base_losses = losses_by_model["vix_implied"]
+        model_stats: Dict[str, Dict[str, Any]] = {}
+        best_challenger = None
+        best_diff_mean = 0.0
+
+        for m in models:
+            ml = losses_by_model[m]
+            mean_pb = sum(ml) / n_oos
+            cov_all = (sum(cov90_by_model[m]) / n_oos) * 100.0
+            win120 = cov90_by_model[m][-120:]
+            cov_120 = (sum(win120) / len(win120)) * 100.0
+
+            diffs = [ml[j] - base_losses[j] for j in range(n_oos)]
+            d_mean = sum(diffs) / n_oos
+            d_se = math.sqrt(sum((d - d_mean) ** 2 for d in diffs) / max(1, n_oos - 1) / n_oos) if n_oos > 1 else 0.0
+            ci_lo, ci_hi = round(d_mean - 1.96 * d_se, 4), round(d_mean + 1.96 * d_se, 4)
+
+            beats_ci = (m != "vix_implied") and (n_oos >= 250) and (ci_hi < 0.0)
+            cov_ok = abs(cov_all - 90.0) <= 3.0
+            qualifies = beats_ci and cov_ok
+            model_stats[m] = {
+                "mean_pinball_loss": round(mean_pb, 4),
+                "coverage_90_pct": round(cov_all, 1),
+                "coverage_90_last120_pct": round(cov_120, 1),
+                "diff_vs_baseline": round(d_mean, 4),
+                "diff_ci_95": [ci_lo, ci_hi],
+                "qualifies_champion": qualifies,
+            }
+            if qualifies and (best_challenger is None or d_mean < best_diff_mean):
+                best_challenger = m
+                best_diff_mean = d_mean
+
+        base_cov120 = model_stats["vix_implied"]["coverage_90_last120_pct"]
+        win_n = min(120, n_oos)
+        reliability_str = f"stated 90% band covered {base_cov120:.1f}% of the last {win_n} days"
+
+        return {
+            "run_type": run_type,
+            "run_label": run_label,
+            "data_source": resolved_src,
+            "date_range": date_range,
+            "n_oos": n_oos,
+            "baseline_model": "vix_implied",
+            "champion": best_challenger,
+            "outcome": f"CHAMPION:{best_challenger}" if best_challenger else "NO_MODEL_BEATS_BASELINE",
+            "headline_allowed": best_challenger is not None,
+            "reliability_statement": reliability_str,
+            "models": model_stats,
+        }
+
+    @staticmethod
+    def build_governance_scorecard(
+        dist_backtest: Optional[Dict[str, Any]] = None,
+        horizon_stats: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        ENH-16 WP-H: Computes evidence-gated governance scorecard.
+        learning_enabled stays False unless WP-C (n>=250, CI<0, coverage +/-3%) or WP-G (promotion_ready) thresholds are met.
+        """
+        db = dist_backtest or {}
+        n_oos = int(db.get("n_oos") or 0)
+        dist_enabled = bool(db.get("headline_allowed")) and n_oos >= 250
+
+        h_rows = horizon_stats or []
+        prom_horizons = [
+            f"{r.get('underlying', 'NIFTY')}:{r.get('horizon_tag', '')}"
+            for r in h_rows if bool(r.get("promotion_ready"))
+        ]
+        horizon_enabled = len(prom_horizons) > 0
+
+        return {
+            "distribution_forecast": {
+                "n_oos": n_oos,
+                "outcome": db.get("outcome", "NO_MODEL_BEATS_BASELINE"),
+                "champion": db.get("champion"),
+                "reliability": db.get("reliability_statement", "n/a"),
+                "learning_enabled": dist_enabled,
+            },
+            "horizon_book": {
+                "evaluated_horizons": len(h_rows),
+                "promotion_ready_horizons": prom_horizons,
+                "learning_enabled": horizon_enabled,
+            },
+            "overall_learning_enabled": dist_enabled or horizon_enabled,
+        }
+
 
 # Singleton instance
 forecast_engine = ForecastEngine()
