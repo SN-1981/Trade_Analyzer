@@ -2236,17 +2236,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 composite_score=_comp_sc,
                 spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
             )
-            if "--test" not in sys.argv:
-                for _hs in horizon_fb_eval.get("horizon_summaries", []):
-                    portfolio.record_horizon_feedback(
-                        horizon_tag=_hs["horizon_tag"],
-                        underlying=_hs["underlying"],
-                        contained=_hs["contained"],
-                        decay_pct=_hs["decay_pct"],
-                        promotion_ready=_hs["promotion_ready"],
-                        reason=_hs["reason"],
-                    )
-                horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            # V-47: Closed paper trades are recorded inside mark_and_manage_paper_horizon_legs();
+            # never call record_horizon_feedback() on 15-minute open snapshots.
+            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
             for _psig in horizon_fb_eval.get("promotion_signals", []):
                 log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
                 if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:

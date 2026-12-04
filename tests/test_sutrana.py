@@ -3142,12 +3142,16 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             open_paper = pm.get_paper_horizon_legs(status="PAPER_OPEN")
             self.assertEqual(len(open_paper), 1)
 
-            # Record 5 contained winning intervals to verify SIGNAL_PROMOTION_READY
-            for _ in range(5):
-                st = pm.record_horizon_feedback("W1", "NIFTY", contained=True, decay_pct=18.5, promotion_ready=True, reason="Contained")
-            self.assertEqual(st["sample_count"], 5)
+            # Record 32 contained winning closed trades to pass n>=30 + Wilson>80% + expectancy>0
+            for _ in range(32):
+                st = pm.record_horizon_feedback(
+                    "W1", "NIFTY", contained=True, decay_pct=18.5,
+                    realized_pnl_inr=1200.0, entry_credit_inr=6500.0, reason="Closed trade"
+                )
+            self.assertEqual(st["sample_count"], 33)  # 1 from HARVEST_50_DECAY + 32 closed trades
             self.assertEqual(st["containment_win_rate"], 100.0)
-            self.assertLessEqual(st["safety_multiplier"], 1.0)
+            self.assertGreater(st["wilson_low_pct"], 80.0)
+            self.assertTrue(st["promotion_ready"])
 
             fb_eval = InterIntervalFeedbackLoop.evaluate_horizon_feedback(
                 paper_legs=open_paper,
@@ -3273,6 +3277,54 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 saved = json.load(f)
             self.assertEqual(saved["paper_quotes"]["NFO:NIFTY_W1_26200CE"], 95.0)
             self.assertEqual(saved["paper_quotes"]["NFO:NIFTY_W1_25400PE"], 102.0)
+
+    def test_84_v47_closed_trade_horizon_feedback_and_wilson_tail_gate(self):
+        """V-47: 5 open snapshots yield sample_count==0; promotion requires n>=30 closed trades, Wilson>baseline, expectancy>0 & tail check."""
+        import tempfile
+        from datetime import date, timedelta
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v47.db"))
+            w1_exp = (date.today() + timedelta(days=10)).strftime("%Y-%m-%d")
+            pm.open_paper_horizon_strangle(
+                "NIFTY", "W1", w1_exp, 26200.0, 100.0, 25400.0, 100.0,
+                ce_inst="NFO:NIFTY_W1_26200CE", pe_inst="NFO:NIFTY_W1_25400PE",
+            )
+            # 5 intraday mark snapshots of an open strangle must yield sample_count == 0
+            for px in (95.0, 92.0, 98.0, 89.0, 91.0):
+                closed = pm.mark_and_manage_paper_horizon_legs(
+                    quotes_by_inst={"NFO:NIFTY_W1_26200CE": px, "NFO:NIFTY_W1_25400PE": px},
+                    spot_map={"NIFTY": 25800.0},
+                )
+                self.assertEqual(closed, [])
+            self.assertEqual(pm.get_horizon_feedback_stats(), [])
+
+            # 29 closed winning trades -> sample_count == 29, promotion_ready == False
+            for _ in range(29):
+                st = pm.record_horizon_feedback(
+                    "W1", "NIFTY", contained=True, decay_pct=50.0,
+                    realized_pnl_inr=3250.0, entry_credit_inr=6500.0, reason="50% harvest"
+                )
+            self.assertEqual(st["sample_count"], 29)
+            self.assertFalse(st["promotion_ready"])
+
+            # 30th..33rd closed winning trades -> Wilson 95% LB > 80%, expectancy > 0 -> promotion_ready == True
+            for _ in range(4):
+                st = pm.record_horizon_feedback(
+                    "W1", "NIFTY", contained=True, decay_pct=50.0,
+                    realized_pnl_inr=3250.0, entry_credit_inr=6500.0, reason="50% harvest"
+                )
+            self.assertEqual(st["sample_count"], 33)
+            self.assertGreater(st["wilson_low_pct"], 80.0)
+            self.assertTrue(st["promotion_ready"])
+
+            # Severe tail loss (> 2.5x credit) fails tail check even with high win rate
+            st_tail = pm.record_horizon_feedback(
+                "W1", "NIFTY", contained=False, decay_pct=-300.0,
+                realized_pnl_inr=-25000.0, entry_credit_inr=6500.0, reason="Gap tail loss"
+            )
+            self.assertFalse(st_tail["promotion_ready"])
 
 
 if __name__ == "__main__":
