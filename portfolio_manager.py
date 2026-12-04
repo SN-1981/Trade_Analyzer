@@ -217,6 +217,14 @@ class PortfolioManager:
                 containment_wins INTEGER DEFAULT 0,
                 containment_win_rate REAL DEFAULT 0.0,
                 avg_decay_pct REAL DEFAULT 0.0,
+                total_realized_inr REAL DEFAULT 0.0,
+                avg_credit_inr REAL DEFAULT 0.0,
+                expectancy_inr REAL DEFAULT 0.0,
+                worst_losses_json TEXT DEFAULT '[]',
+                max_loss_inr REAL DEFAULT 0.0,
+                wilson_low_pct REAL DEFAULT 0.0,
+                last_mult_update_date TEXT DEFAULT '',
+                daily_mult_delta REAL DEFAULT 0.0,
                 safety_multiplier REAL DEFAULT 1.0,
                 promotion_ready INTEGER DEFAULT 0,
                 last_reason TEXT DEFAULT '',
@@ -224,6 +232,19 @@ class PortfolioManager:
                 PRIMARY KEY (horizon_tag, underlying)
             )
             """)
+            _hfs_cols = {r[1] for r in cursor.execute("PRAGMA table_info(horizon_feedback_stats)").fetchall()}
+            for _hc, _hdef in (
+                ("total_realized_inr", "REAL DEFAULT 0.0"),
+                ("avg_credit_inr", "REAL DEFAULT 0.0"),
+                ("expectancy_inr", "REAL DEFAULT 0.0"),
+                ("worst_losses_json", "TEXT DEFAULT '[]'"),
+                ("max_loss_inr", "REAL DEFAULT 0.0"),
+                ("wilson_low_pct", "REAL DEFAULT 0.0"),
+                ("last_mult_update_date", "TEXT DEFAULT ''"),
+                ("daily_mult_delta", "REAL DEFAULT 0.0"),
+            ):
+                if _hc not in _hfs_cols:
+                    cursor.execute(f"ALTER TABLE horizon_feedback_stats ADD COLUMN {_hc} {_hdef}")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
                 fcst_id TEXT PRIMARY KEY,
@@ -2387,9 +2408,16 @@ class PortfolioManager:
                         "UPDATE paper_horizon_legs SET prev_prem = ?, curr_prem = ?, status = 'PAPER_CLOSED', exit_reason = ?, updated_at = ?, closed_at = ? WHERE name = ?",
                         (cp, new_p, exit_reason, ts, ts, leg["name"]),
                     )
+                    qty = int(leg.get("lot_qty") or leg.get("lot_size") or 0)
+                    realized_inr = round((ep - new_p) * qty, 2)
+                    credit_inr = round(ep * qty, 2)
+                    decay_pct = round(((ep - new_p) / ep) * 100.0, 2) if ep > 0 else 0.0
                     leg["curr_prem"] = new_p
                     leg["status"] = "PAPER_CLOSED"
                     leg["exit_reason"] = exit_reason
+                    leg["realized_pnl_inr"] = realized_inr
+                    leg["entry_credit_inr"] = credit_inr
+                    leg["decay_pct"] = decay_pct
                     closed_events.append(leg)
                 else:
                     conn.execute(
@@ -2397,7 +2425,33 @@ class PortfolioManager:
                         (cp, new_p, ts, leg["name"]),
                     )
             conn.commit()
+        # V-47: Record exactly one feedback observation per closed paper trade (never on open snapshots)
+        for c_leg in closed_events:
+            contained = (c_leg.get("exit_reason") != "STOP_2X_CREDIT") and (float(c_leg.get("realized_pnl_inr", 0.0)) > 0)
+            self.record_horizon_feedback(
+                horizon_tag=str(c_leg.get("horizon_tag") or "W1"),
+                underlying=str(c_leg.get("underlying") or "NIFTY"),
+                contained=contained,
+                decay_pct=float(c_leg.get("decay_pct") or 0.0),
+                realized_pnl_inr=float(c_leg.get("realized_pnl_inr") or 0.0),
+                entry_credit_inr=float(c_leg.get("entry_credit_inr") or 0.0),
+                reason=f"Closed {c_leg.get('name')} ({c_leg.get('exit_reason')})",
+                now_str=ts,
+            )
         return closed_events
+
+    @staticmethod
+    def _wilson_lower_bound_pct(wins: int, n: int, z: float = 1.96) -> float:
+        """95% Wilson score interval lower bound in percent."""
+        if n <= 0:
+            return 0.0
+        import math as _m
+        p = wins / n
+        z2 = z * z
+        denom = 1.0 + z2 / n
+        center = p + z2 / (2.0 * n)
+        margin = z * _m.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
+        return round(max(0.0, (center - margin) / denom) * 100.0, 2)
 
     def record_horizon_feedback(
         self,
@@ -2405,11 +2459,17 @@ class PortfolioManager:
         underlying: str,
         contained: bool,
         decay_pct: float,
-        promotion_ready: bool = False,
+        promotion_ready: Optional[bool] = None,
         reason: str = "",
         now_str: Optional[str] = None,
+        realized_pnl_inr: float = 0.0,
+        entry_credit_inr: float = 0.0,
+        baseline_containment_pct: float = 80.0,
     ) -> Dict[str, Any]:
-        """Updates per-horizon containment & decay learning stats and calibrates safety_multiplier."""
+        """
+        V-47: Updates per-horizon stats once per CLOSED paper trade with realized INR/lot,
+        premium multiple, Wilson lower bound vs baseline containment, expectancy, and tail check.
+        """
         h_tag = str(horizon_tag).upper().strip()
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
@@ -2423,11 +2483,19 @@ class PortfolioManager:
                 n_prev = int(d["sample_count"])
                 wins_prev = int(d["containment_wins"])
                 avg_prev = float(d["avg_decay_pct"])
+                tot_inr_prev = float(d.get("total_realized_inr") or 0.0)
+                avg_cred_prev = float(d.get("avg_credit_inr") or 0.0)
+                try:
+                    worst_list = json.loads(d.get("worst_losses_json") or "[]")
+                except Exception:
+                    worst_list = []
                 mult = float(d["safety_multiplier"])
                 n_new = n_prev + 1
                 wins_new = wins_prev + (1 if contained else 0)
                 win_rate = round((wins_new / n_new) * 100.0, 2)
                 avg_decay = round(((avg_prev * n_prev) + float(decay_pct)) / n_new, 2)
+                tot_inr = round(tot_inr_prev + float(realized_pnl_inr), 2)
+                avg_cred = round(((avg_cred_prev * n_prev) + float(entry_credit_inr)) / n_new, 2)
                 if not contained and win_rate < 60.0:
                     mult = min(1.30, round(mult + 0.03, 3))
                 elif contained and win_rate >= 80.0 and avg_decay > 0:
@@ -2437,15 +2505,43 @@ class PortfolioManager:
                 wins_new = 1 if contained else 0
                 win_rate = 100.0 if contained else 0.0
                 avg_decay = round(float(decay_pct), 2)
+                tot_inr = round(float(realized_pnl_inr), 2)
+                avg_cred = round(float(entry_credit_inr), 2)
+                worst_list = []
                 mult = 1.0 if contained else 1.03
+
+            worst_list.append(round(float(realized_pnl_inr), 2))
+            worst_5 = sorted(worst_list)[:5]
+            worst_5_avg = round(sum(worst_5) / len(worst_5), 2) if worst_5 else 0.0
+            max_loss_inr = round(min(worst_5), 2) if worst_5 else 0.0
+            expectancy_inr = round(tot_inr / n_new, 2)
+            wilson_low = self._wilson_lower_bound_pct(wins_new, n_new)
+            tail_ok = True
+            if avg_cred > 0:
+                tail_ok = (worst_5_avg >= -1.5 * avg_cred) and (max_loss_inr >= -2.5 * avg_cred)
+            else:
+                tail_ok = (max_loss_inr >= 0.0) or (expectancy_inr > 0 and worst_5_avg >= -3.0 * expectancy_inr)
+
+            computed_ready = (
+                n_new >= 30
+                and wilson_low > float(baseline_containment_pct)
+                and expectancy_inr > 0.0
+                and tail_ok
+            )
+            is_ready = computed_ready if promotion_ready is None else bool(promotion_ready and computed_ready)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO horizon_feedback_stats
                 (horizon_tag, underlying, sample_count, containment_wins, containment_win_rate,
-                 avg_decay_pct, safety_multiplier, promotion_ready, last_reason, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 avg_decay_pct, total_realized_inr, avg_credit_inr, expectancy_inr, worst_losses_json,
+                 max_loss_inr, wilson_low_pct, safety_multiplier, promotion_ready, last_reason, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (h_tag, u_norm, n_new, wins_new, win_rate, avg_decay, mult, 1 if promotion_ready else 0, reason, ts),
+                (
+                    h_tag, u_norm, n_new, wins_new, win_rate, avg_decay, tot_inr, avg_cred,
+                    expectancy_inr, json.dumps(worst_5), max_loss_inr, wilson_low,
+                    mult, 1 if is_ready else 0, reason, ts,
+                ),
             )
             conn.commit()
         return {
@@ -2453,9 +2549,13 @@ class PortfolioManager:
             "underlying": u_norm,
             "sample_count": n_new,
             "containment_win_rate": win_rate,
+            "wilson_low_pct": wilson_low,
             "avg_decay_pct": avg_decay,
+            "expectancy_inr": expectancy_inr,
+            "max_loss_inr": max_loss_inr,
+            "worst_5_avg_inr": worst_5_avg,
             "safety_multiplier": mult,
-            "promotion_ready": promotion_ready,
+            "promotion_ready": is_ready,
         }
 
     def get_horizon_feedback_stats(self) -> List[Dict[str, Any]]:

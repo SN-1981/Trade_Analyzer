@@ -818,14 +818,16 @@ class InterIntervalFeedbackLoop:
 
             st = stats_map.get((h_tag, u_norm), {})
             n_samples = int(st.get("sample_count", 0))
-            win_rate = float(st.get("containment_win_rate", 100.0 if contained else 0.0))
-            hist_decay = float(st.get("avg_decay_pct", avg_decay))
-            promo_ready = (n_samples >= 5 and win_rate >= 70.0 and hist_decay > 0 and vol_opp and contained)
+            win_rate = float(st.get("containment_win_rate", 0.0))
+            wilson_low = float(st.get("wilson_low_pct", 0.0))
+            expectancy_inr = float(st.get("expectancy_inr", 0.0))
+            stats_ready = bool(st.get("promotion_ready", 0))
+            promo_ready = (n_samples >= 30 and stats_ready and expectancy_inr > 0 and vol_opp and contained)
 
             reason = (
-                f"SIGNAL_PROMOTION_READY ({h_tag} {u_norm}: WinRate {win_rate:.0f}% over {n_samples} samples, Decay {avg_decay:+.1f}%)"
+                f"SIGNAL_PROMOTION_READY ({h_tag} {u_norm}: WilsonLow {wilson_low:.1f}% over {n_samples} closed trades, Expectancy ₹{expectancy_inr:+,.0f})"
                 if promo_ready
-                else f"Tracking {h_tag} {u_norm} (Contained={contained}, Decay={avg_decay:+.1f}%)"
+                else f"Tracking {h_tag} {u_norm} (Closed={n_samples}/30, Contained={contained}, MTM Decay={avg_decay:+.1f}%)"
             )
             horizon_summaries.append({
                 "horizon_tag": h_tag,
