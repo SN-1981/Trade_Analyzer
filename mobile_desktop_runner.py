@@ -1115,9 +1115,10 @@ def _run_phase_ingest(
             banknifty_spot = float(bridge_snap.get("bank_nifty") or 0.0)
 
     mcp_status = mcp_data.get("status", "")
+    data_is_stale = (mcp_status == "GROUNDED_SETTLEMENT_BASELINE")
     mcp_source_label = mcp_data.get("source", "NSE LIVE SETTLEMENT & REAL-TIME BENCHMARK TELEMETRY")
     mcp_timestamp = mcp_data.get("timestamp", timestamp_str)
-    if mcp_status == "GROUNDED_SETTLEMENT_BASELINE":
+    if data_is_stale:
         data_source_label = f"{mcp_source_label} [STALE - prior close]"
         log_telemetry("DATA_STALENESS", f"MCP status={mcp_status!r} — data is prior-close settlement baseline.", level="WARN")
     else:
@@ -1160,6 +1161,7 @@ def _run_phase_ingest(
         "nifty_spot": nifty_spot,
         "banknifty_spot": banknifty_spot,
         "mcp_data": mcp_data,
+        "data_is_stale": data_is_stale,
         "data_source_label": data_source_label,
         "mcp_timestamp": mcp_timestamp,
         "is_trading_day": is_trading_day,
@@ -1389,6 +1391,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     nifty_spot = _ing["nifty_spot"]
     banknifty_spot = _ing["banknifty_spot"]
     mcp_data = _ing["mcp_data"]
+    data_is_stale = _ing["data_is_stale"]
     data_source_label = _ing["data_source_label"]
     mcp_timestamp = _ing["mcp_timestamp"]
     is_trading_day = _ing["is_trading_day"]
@@ -1797,6 +1800,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     # Target-Achieved Swing Settlement (>= 09:15 AM on trading days, never --test):
     # Exits TARGET_ACHIEVED swings marked FULL_SETTLE (no strong hold signal) into
     # swing_realized_trades and marks them CLOSED so they drop out of future runs.
+    _ist_swing_dt = get_ist_now()
+    _now_hhmm = _ist_swing_dt.hour * 60 + _ist_swing_dt.minute
     if "--test" not in sys.argv and is_trading_day and _now_hhmm >= (9 * 60 + 15):
         try:
             _dec_map = {

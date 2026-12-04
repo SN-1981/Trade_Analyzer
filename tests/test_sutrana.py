@@ -2766,6 +2766,44 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIsInstance(spot_res, dict)
         self.assertIn("source", spot_res)
 
+    def test_75_run_interval_smoke_no_name_errors(self):
+        """End-to-end smoke test of run_interval() in temp artifacts dir to catch any NameError."""
+        import tempfile
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            old_cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                pm_tmp = PortfolioManager(db_path=os.path.join(td, "smoke.db"))
+                fake_mcp = {
+                    "status": "LIVE_KITE_FEED",
+                    "source": "MCP_BRIDGE",
+                    "timestamp": "10:15 AM",
+                    "nifty_50": 25650.0,
+                    "bank_nifty": 63275.0,
+                    "stocks_ltp": {},
+                    "options_data": {},
+                    "option_chain": [],
+                    "stock_derivatives": {},
+                }
+                with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}), \
+                     patch.object(mdr, "portfolio", pm_tmp), \
+                     patch.object(mdr, "get_spot_indices_impl", return_value=fake_mcp), \
+                     patch.object(mdr, "refresh_mcp_bridge", return_value=True), \
+                     patch.object(mdr, "fetch_stock_ltp", return_value=None), \
+                     patch.object(mdr, "dispatch_native_alert", return_value=True), \
+                     patch.object(mdr, "send_milestone_report", return_value=True), \
+                     patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py", "--test", "--no-email"]):
+                    mdr.run_interval(5, "10:15 AM", nifty_spot=25650.0, banknifty_spot=63275.0)
+                self.assertTrue(os.path.exists(os.path.join(td, "current_interval.md")))
+                self.assertTrue(os.path.exists(os.path.join(td, "current_interval.json")))
+                self.assertTrue(os.path.exists(os.path.join(td, "current_interval.html")))
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
