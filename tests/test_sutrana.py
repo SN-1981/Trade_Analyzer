@@ -2631,9 +2631,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertGreater(m36["pinball_loss"], 0.0)
         self.assertEqual(m36["interval_coverage_pct"], 100.0)
 
-        # V-23: Multi-year historical walk-forward backtest is deterministic
-        bt1 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42)
-        bt2 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42)
+        # V-23 / V-50: Synthetic walk-forward smoke test is deterministic when synthetic=True
+        bt1 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42, synthetic=True)
+        bt2 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42, synthetic=True)
+        self.assertEqual(bt1["run_type"], "SYNTHETIC_SMOKE_TEST")
+        self.assertIn("SYNTHETIC SMOKE TEST", bt1["label"])
         self.assertEqual(bt1["summary"], bt2["summary"])
         self.assertGreater(bt1["summary"]["total_forecasts"], 200)
         self.assertIsNotNone(bt1["summary"]["pinball_loss"])
@@ -3479,6 +3481,26 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                  patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY_NEW_PE": 45.0}):
                 res = pm.roll_profitable_put_wing(25800.0, underlying="NIFTY")
             self.assertEqual(res["new_entry_prem"], 45.0)
+
+    def test_89_v50_backtest_requires_real_daily_bars_or_synthetic_flag(self):
+        """V-50: Walk-forward backtest refuses without daily_bars unless synthetic=True; real bars report REAL_HISTORICAL_BACKTEST."""
+        from forecast_engine import ForecastEngine
+
+        with self.assertRaises(ValueError):
+            ForecastEngine.run_historical_walkforward_backtest(n_years=1)
+
+        real_bars = []
+        p = 24000.0
+        for i in range(60):
+            gap = 45.0 if i % 2 == 0 else -40.0
+            o = p + gap
+            c = o + (10.0 if i % 3 == 0 else -15.0)
+            real_bars.append({"date": f"2025-01-{(i % 28) + 1:02d}", "prev_close": p, "open": o, "close": c, "gap_pts": gap})
+            p = c
+        bt_real = ForecastEngine.run_historical_walkforward_backtest(daily_bars=real_bars, lookback=15, data_source="NSE Bhavcopy Test")
+        self.assertEqual(bt_real["run_type"], "REAL_HISTORICAL_BACKTEST")
+        self.assertEqual(bt_real["data_source"], "NSE Bhavcopy Test")
+        self.assertIn("to", bt_real["date_range"])
 
 
 if __name__ == "__main__":

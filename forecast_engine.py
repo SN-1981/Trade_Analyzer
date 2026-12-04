@@ -667,13 +667,20 @@ class ForecastEngine:
         n_years: int = 3,
         seed: int = 42,
         lookback: int = 30,
+        synthetic: bool = False,
+        data_source: str = "",
     ) -> Dict[str, Any]:
         """
-        V-23: Multi-year strictly causal walk-forward backtest on Nifty daily OHLC/gap series.
-        Generates deterministic multi-year Nifty daily series when daily_bars is omitted.
+        V-23 / V-50: Multi-year strictly causal walk-forward backtest on real daily_bars.
+        Refuses when daily_bars is omitted unless synthetic=True (--synthetic), in which case
+        the output is explicitly labelled SYNTHETIC SMOKE TEST.
         """
         import random
-        if daily_bars is None:
+        if not daily_bars:
+            if not synthetic:
+                raise ValueError(
+                    "Real daily_bars required for walk-forward backtest; pass synthetic=True (--synthetic) only for a SYNTHETIC SMOKE TEST."
+                )
             rng = random.Random(seed)
             n_days = max(lookback + 30, int(n_years) * 252)
             daily_bars = []
@@ -688,6 +695,17 @@ class ForecastEngine:
                 close_p = round(max(1000.0, open_p + intra), 2)
                 daily_bars.append({"day": d_idx + 1, "prev_close": prev_c, "open": open_p, "close": close_p, "gap_pts": gap_pts})
                 prev_c = close_p
+            run_type = "SYNTHETIC_SMOKE_TEST"
+            run_label = "SYNTHETIC SMOKE TEST (NOT REAL NIFTY MARKET DATA)"
+            resolved_src = f"Synthetic GARCH-like random series (seed={seed}, +0.02% drift)"
+            date_range = f"N/A (synthetic {len(daily_bars)} bars)"
+        else:
+            run_type = "REAL_HISTORICAL_BACKTEST"
+            run_label = "REAL HISTORICAL WALK-FORWARD BACKTEST"
+            resolved_src = data_source or "Real daily_bars (NSE Bhavcopy / provided OHLC)"
+            first_d = daily_bars[0].get("date") or daily_bars[0].get("day") or 1
+            last_d = daily_bars[-1].get("date") or daily_bars[-1].get("day") or len(daily_bars)
+            date_range = f"{first_d} to {last_d}"
 
         eval_rows: List[Dict[str, Any]] = []
         prior_errors: List[float] = []
@@ -727,7 +745,19 @@ class ForecastEngine:
             })
 
         summary = cls.calculate_rolling_metrics(eval_rows, current_bias_offset=prior_bias)
-        return {"summary": summary, "rows": eval_rows, "seed": seed, "n_years": n_years}
+        summary["run_type"] = run_type
+        summary["data_source"] = resolved_src
+        summary["date_range"] = date_range
+        return {
+            "run_type": run_type,
+            "label": run_label,
+            "data_source": resolved_src,
+            "date_range": date_range,
+            "summary": summary,
+            "rows": eval_rows,
+            "seed": seed if run_type == "SYNTHETIC_SMOKE_TEST" else None,
+            "n_years": n_years,
+        }
 
     @classmethod
     def evaluate_pre_market_lock_convergence(
