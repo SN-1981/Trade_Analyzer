@@ -2529,6 +2529,52 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("CSS 88%", s_36)
         self.assertIn("Hit: n=36, 56% [40-70]", s_36)
 
+    def test_70_v05_v04_aggregate_tax_regime_and_equity_costs(self):
+        """V-05 & V-04: Mixed-book ₹1,809.60, TaxProfile.regime slabs, active F&O aggregate, and equity STT exclusion."""
+        from cost_and_tax_model import TaxProfile, default_cost_model
+        from trading_automation_engine import CanonicalReportAssembler, TaxAndCapitalCalculator
+
+        tp_new = TaxProfile(regime="new", marginal_rate=0.30, surcharge_rate=0.0, cess_rate=0.04)
+        tp_old = TaxProfile(regime="old", marginal_rate=0.30, surcharge_rate=0.0, cess_rate=0.04)
+
+        # 1. Mixed F&O book (+10,000 / -4,000, costs 200) -> ₹1,809.60
+        agg = tp_new.compute_fno_aggregate_tax([10000.0, -4000.0], total_costs=200.0)
+        self.assertEqual(agg["tax_inr"], 1809.60)
+
+        # 2. TaxProfile.regime slab calculation differs between new and old regimes
+        slab_new = tp_new.compute_slab_tax(1200000.0)
+        slab_old = tp_old.compute_slab_tax(1200000.0)
+        self.assertEqual(slab_new["total_tax"], round((400000 * 0.05 + 400000 * 0.10) * 1.04, 2))
+        self.assertEqual(slab_old["total_tax"], round((250000 * 0.05 + 500000 * 0.20 + 200000 * 0.30) * 1.04, 2))
+        self.assertNotEqual(slab_new["total_tax"], slab_old["total_tax"])
+
+        # 3. Active options table uses aggregate F&O tax (₹6,000 * 0.312 = ₹1,872.00, not ₹3,120.00)
+        mixed_legs = [
+            {
+                "name": "Nifty 26,000 CE", "underlying": "NIFTY", "expiry_date": "2026-12-08",
+                "strike_price": 26000.0, "option_type": "CE", "lot_qty": 100, "lot_size": 65,
+                "entry_prem": 200.0, "prev_prem": 150.0, "curr_prem": 100.0, "min_margin_inr": 150000.0,
+                "status": "ACTIVE", "action": "HOLD_DECAY",
+            },
+            {
+                "name": "Nifty 25,000 PE", "underlying": "NIFTY", "expiry_date": "2026-12-08",
+                "strike_price": 25000.0, "option_type": "PE", "lot_qty": 100, "lot_size": 65,
+                "entry_prem": 100.0, "prev_prem": 120.0, "curr_prem": 140.0, "min_margin_inr": 150000.0,
+                "status": "ACTIVE", "action": "HOLD_DECAY",
+            },
+        ]
+        _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(mixed_legs, realized_trades=[])
+        self.assertEqual(opt_sum["total_gross"], 6000.0)
+        self.assertEqual(opt_sum["total_tax"], 1872.0)
+
+        # 4. Equity swing path wires compute_equity_costs & compute_equity_tax (STT not deducted from gains)
+        sw_res = TaxAndCapitalCalculator.calculate_stock_swing_pnl(100000.0, 1000.0, 1100.0)
+        eq_c = default_cost_model.compute_equity_costs(100000.0, 110000.0)
+        expected_tax = tp_new.compute_equity_tax([10000.0], non_stt_costs=round(eq_c["total_charges"] - eq_c["stt"], 2))["total_tax"]
+        self.assertGreater(sw_res["stt_inr"], 0.0)
+        self.assertEqual(sw_res["equity_costs_inr"], eq_c["total_charges"])
+        self.assertEqual(sw_res["stcg_tax_inr"], expected_tax)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

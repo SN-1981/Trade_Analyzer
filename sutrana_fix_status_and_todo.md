@@ -645,10 +645,10 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [x] **V-33** ✅ Extracted `build_email_subject` + `_wilson_ci_pct` in `mobile_desktop_runner.py`, removed the `100.0` CSS default, shows `Recon: n/a` when un-evaluated, `Hit: n=36, 56% [40-70]` (Wilson 95% CI), and omits CSS when `n < 30`. Verified: `test_69` (`69/69` OK).
 
 #### Phase 4: finish tax and cost wiring (V-05 remainder, V-04 equity)
-- [ ] Replace the flat rates at `trading_automation_engine.py:490` (per-leg unrealized), `:634` (realized leg allocation) and `:955` (swing STCG) with `TaxProfile` results (per-leg figures may remain as an allocation of the aggregate, labelled indicative).
-- [ ] Wire `compute_equity_costs` and `compute_equity_tax` into the swing path (delivery STT 0.1% each side). **STT is not deductible against capital gains.**
-- [ ] Either implement `TaxProfile.regime` (slab calculation) or remove the unused field.
-- **Done when:** `grep -nE "\* ?0\.312|\* ?0\.208"` finds nothing outside `cost_and_tax_model.py` and tests; a mixed-book test (+10,000 / −4,000, costs 200) gives ₹1,809.60.
+- [x] Replace the flat rates at `trading_automation_engine.py:490` (per-leg unrealized), `:634` (realized leg allocation) and `:955` (swing STCG) with `TaxProfile` results ✅ Replaced all 3 flat-rate sites (`build_options_matrix_table` active & realized proportional allocation from `compute_fno_aggregate_tax`, and `build_heavyweights_table` via `compute_equity_costs` + `compute_equity_tax`).
+- [x] Wire `compute_equity_costs` and `compute_equity_tax` into the swing path (delivery STT 0.1% each side). **STT is not deductible against capital gains.** ✅ Wired into `TaxAndCapitalCalculator.calculate_stock_swing_pnl` and `build_heavyweights_table` (`non_stt_costs = total_charges - stt`).
+- [x] Either implement `TaxProfile.regime` (slab calculation) or remove the unused field. ✅ Implemented `TaxProfile.compute_slab_tax()` (`"new"` FY25-26 & `"old"` slabs + surcharge + cess) and optional `other_income_inr` slab integration in `compute_fno_aggregate_tax`.
+- **Done when:** ✅ `Select-String -Path *.py -Pattern "\*\s*0\.312|\*\s*0\.208"` returned 0 matches; `python -m unittest tests/test_sutrana.py` (`test_70`: mixed-book `+10,000 / -4,000, costs 200` -> `₹1,809.60`, `70/70` OK in `3.943s`).
 
 #### Phase 5: make the learning loop trustworthy (V-21, V-20, V-22, V-23)
 - [ ] **V-21** `forecast_engine.py` (~464-470): apply a learned bias offset only when n ≥ 30 and |mean error| > 2 × standard error; otherwise offset = 0. Keep the ±25 clamp. *Done when:* a 36-sample coin-flip history keeps offset at 0.

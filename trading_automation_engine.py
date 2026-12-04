@@ -359,11 +359,16 @@ class TaxAndCapitalCalculator:
         
         target_progress_pct = min(100.0, round((gain_pct / target_gain_pct) * 100.0, 1))
 
-        # Effective tax rate via TaxProfile (Sec 111A/196 STCG or F&O slab)
-        from cost_and_tax_model import default_tax_profile
-        tax_rate = default_tax_profile.stcg_effective_rate if tax_regime == TaxRegime.EQUITY_STCG_111A else default_tax_profile.fno_effective_rate
-        stcg_tax_inr = round(max(0.0, gross_pnl_inr * tax_rate), 2)
-        net_profit_inr = round(gross_pnl_inr - stcg_tax_inr, 2)
+        # Effective equity costs & tax via CostModel + TaxProfile (STT not deductible against capital gains)
+        from cost_and_tax_model import default_cost_model, default_tax_profile
+        eq_costs = default_cost_model.compute_equity_costs(actual_capital_deployed, current_value)
+        if tax_regime == TaxRegime.EQUITY_STCG_111A:
+            _non_stt = round(eq_costs["total_charges"] - eq_costs["stt"], 2)
+            eq_tax_res = default_tax_profile.compute_equity_tax([gross_pnl_inr], non_stt_costs=_non_stt)
+            stcg_tax_inr = eq_tax_res["total_tax"]
+        else:
+            stcg_tax_inr = default_tax_profile.compute_fno_aggregate_tax([gross_pnl_inr], total_costs=eq_costs["total_charges"])["tax_inr"]
+        net_profit_inr = round(gross_pnl_inr - eq_costs["total_charges"] - stcg_tax_inr, 2)
         net_roi_pct = round((net_profit_inr / actual_capital_deployed) * 100.0, 2) if actual_capital_deployed > 0 else 0.0
 
         return {
@@ -373,6 +378,8 @@ class TaxAndCapitalCalculator:
             "gross_pnl_inr": gross_pnl_inr,
             "gain_pct": gain_pct,
             "target_progress_pct": target_progress_pct,
+            "equity_costs_inr": eq_costs["total_charges"],
+            "stt_inr": eq_costs["stt"],
             "stcg_tax_inr": stcg_tax_inr,
             "net_profit_inr": net_profit_inr,
             "net_roi_pct": net_roi_pct,
@@ -473,6 +480,18 @@ class CanonicalReportAssembler:
         today_iso = now_dt.strftime("%Y-%m-%d")
         is_expiry_window = (now_dt.hour > 15 or (now_dt.hour == 15 and now_dt.minute >= 0))
 
+        from cost_and_tax_model import default_tax_profile as _active_tax_profile
+        _active_gross_list = [
+            round(
+                (float(l.get("entry_prem", l.get("entry_premium", 0.0))) - float(l.get("curr_prem", l.get("current_premium", l.get("entry_prem", l.get("entry_premium", 0.0))))))
+                * int(l.get("lot_qty", int(l.get("lot_size") or current_lot_size(l.get("underlying", "NIFTY"))) * int(l.get("lots", 1)))),
+                2,
+            )
+            for l in options_legs
+        ]
+        _agg_active_tax = _active_tax_profile.compute_fno_aggregate_tax(_active_gross_list)["tax_inr"]
+        _pos_active_gross = sum(max(0.0, _g) for _g in _active_gross_list)
+
         for leg in options_legs:
             name = leg.get("name", "Unknown")
             margin = float(leg.get("min_margin_inr", leg.get("margin_required_inr", leg.get("margin", 0.0))))
@@ -487,7 +506,7 @@ class CanonicalReportAssembler:
             tot_decay = round(((entry_p - curr_p) / entry_p) * 100.0, 2) if entry_p > 0 else 0.0
 
             gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
-            tax = round(max(0.0, gross_pnl * 0.312), 2)
+            tax = round(_agg_active_tax * (gross_pnl / _pos_active_gross), 2) if (gross_pnl > 0 and _pos_active_gross > 0 and _agg_active_tax > 0) else 0.0
             net_pnl = round(gross_pnl - tax, 2)
 
             exp_raw = str(leg.get("expiry_date") or "2026-11-26")[:10]
@@ -629,9 +648,10 @@ class CanonicalReportAssembler:
         realized_section_md = "#### TABLE 2.2 — REALIZED CLOSED ROLLS & NET POST-TAX P&L LEDGER\n"
         if display_trades:
             r_rows = []
+            _pos_realized_gross = sum(max(0.0, float(x.get("gross_pnl", 0.0))) for x in all_session_trades)
             for t in display_trades:
                 g = float(t.get("gross_pnl", 0.0))
-                tx_leg = round(max(0.0, g * 0.312), 2) if tot_realized_gross > 0 else 0.0
+                tx_leg = round(tot_realized_tax * (g / _pos_realized_gross), 2) if (g > 0 and _pos_realized_gross > 0 and tot_realized_tax > 0) else 0.0
                 nt_leg = round(g - tx_leg, 2)
                 q = int(t.get("lot_qty") or current_lot_size(t.get("underlying", "NIFTY")))
                 g_str = f"+₹{g:,.2f}" if g >= 0 else f"-₹{abs(g):,.2f}"
@@ -951,9 +971,13 @@ class CanonicalReportAssembler:
 
             ret = round(((spot_p - callout_p) / callout_p) * 100.0, 2) if callout_p > 0 else 0.0
             gross_pnl = round(capital * (ret / 100.0), 2)
-            # Section 111A STCG @ 20.80% (20% base + 4% cess)
-            tax = round(max(0.0, gross_pnl * 0.208), 2)
-            net_pnl = round(gross_pnl - tax, 2)
+            # Section 111A / Sec 196 STCG via CostModel + TaxProfile (STT not deductible against capital gains)
+            from cost_and_tax_model import default_cost_model as _hw_cm, default_tax_profile as _hw_tp
+            _hw_sell_val = round(capital + gross_pnl, 2)
+            _hw_costs = _hw_cm.compute_equity_costs(capital, _hw_sell_val)
+            _hw_non_stt = round(_hw_costs["total_charges"] - _hw_costs["stt"], 2)
+            tax = _hw_tp.compute_equity_tax([gross_pnl], non_stt_costs=_hw_non_stt)["total_tax"]
+            net_pnl = round(gross_pnl - _hw_costs["total_charges"] - tax, 2)
 
             total_capital += capital
             total_gross += gross_pnl

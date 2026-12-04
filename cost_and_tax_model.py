@@ -155,16 +155,72 @@ class TaxProfile:
     def ltcg_effective_rate(self) -> float:
         return round(self.ltcg_rate * (1.0 + self.surcharge_rate) * (1.0 + self.cess_rate), 6)
 
-    def compute_fno_aggregate_tax(self, leg_gross_pnls: List[float], total_costs: float = 0.0) -> Dict[str, Any]:
+    def compute_slab_tax(self, taxable_income: float) -> Dict[str, Any]:
+        """V-05: Computes annual income tax under 'new' (FY25-26) or 'old' slab regime + surcharge + cess."""
+        inc = max(0.0, float(taxable_income or 0.0))
+        reg = str(self.regime or "new").strip().lower()
+        if reg == "old":
+            slabs = [
+                (250000.0, 0.00),
+                (500000.0, 0.05),
+                (1000000.0, 0.20),
+                (float("inf"), 0.30),
+            ]
+        else:
+            reg = "new"
+            slabs = [
+                (400000.0, 0.00),
+                (800000.0, 0.05),
+                (1200000.0, 0.10),
+                (1600000.0, 0.15),
+                (2000000.0, 0.20),
+                (2400000.0, 0.25),
+                (float("inf"), 0.30),
+            ]
+
+        base_tax = 0.0
+        prev_limit = 0.0
+        for limit, rate in slabs:
+            if inc <= prev_limit:
+                break
+            chunk = min(inc, limit) - prev_limit
+            base_tax += chunk * rate
+            prev_limit = limit
+
+        total_tax = round(base_tax * (1.0 + self.surcharge_rate) * (1.0 + self.cess_rate), 2)
+        return {
+            "regime": reg,
+            "taxable_income": round(inc, 2),
+            "base_tax": round(base_tax, 2),
+            "total_tax": total_tax,
+        }
+
+    def compute_fno_aggregate_tax(
+        self,
+        leg_gross_pnls: List[float],
+        total_costs: float = 0.0,
+        other_income_inr: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """F&O business income: aggregate profits minus losses minus transaction costs."""
         gross_sum = round(sum(float(x or 0.0) for x in leg_gross_pnls), 2)
         taxable_income = round(max(0.0, gross_sum - float(total_costs or 0.0)), 2)
-        tax_inr = round(taxable_income * self.fno_effective_rate, 2)
+        if other_income_inr is not None:
+            base_other = max(0.0, float(other_income_inr))
+            tax_inr = round(
+                self.compute_slab_tax(base_other + taxable_income)["total_tax"]
+                - self.compute_slab_tax(base_other)["total_tax"],
+                2,
+            )
+            eff_rate = round(tax_inr / taxable_income, 6) if taxable_income > 0 else 0.0
+        else:
+            eff_rate = self.fno_effective_rate
+            tax_inr = round(taxable_income * eff_rate, 2)
         return {
             "gross_pnl": gross_sum,
             "total_costs": round(float(total_costs or 0.0), 2),
             "taxable_income": taxable_income,
-            "effective_rate": self.fno_effective_rate,
+            "effective_rate": eff_rate,
+            "regime": self.regime,
             "tax_inr": tax_inr,
             "net_after_tax": round(gross_sum - float(total_costs or 0.0) - tax_inr, 2),
         }
