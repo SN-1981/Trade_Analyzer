@@ -35,6 +35,7 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 | ENH-12 | Primary Kite Remote MCP `quote` index OHLC extraction (`nifty_ohlc`, `banknifty_ohlc`) | Live run `2026-12-04`: `From Open: n/a` and `n/a vs Prev Close` when NSE CM-Market/HTTP failed because Kite only queried `ltp` | kite_mcp_server.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_78) | YES | YES | AUDITED |
 | ENH-13 | Bank Nifty live option chain OI (`PCR`, `Net GEX`, `Max Pain`, `Call/Put Walls`) & live Futures basis | Live run `2026-12-04`: Bank Nifty row showed `PCR —`, `Net GEX —`, `Max Pain 45,000` fallback, and `+110` futures fallback | kite_mcp_server.py, mobile_desktop_runner.py, derivatives_engine.py, trading_automation_engine.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_79) | YES | YES | AUDITED |
 | ENH-14 | Multi-horizon `W0/W1/M1/M2/M3` explicit mode separation (`ACTIVE` / `PAPER` / `MONITOR_ONLY`), live Table 4 OI & embedded feedback loop | User request `2026-12-04`: clear entry/paper/monitor roles across all horizons with closed-loop learning | portfolio_manager.py, rollover_transition_analyzer.py, interval_feedback_loop.py, forecast_engine.py, kite_mcp_server.py, mobile_desktop_runner.py, report_html_renderer.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_80–83) | YES | YES | AUDITED |
+| ENH-15 | Bank Nifty full parity: Table 4B (`M1/M2/M3`), Section 6B forward strikes/walls, Bank Nifty overnight gap forecast & scoped directional confluence | User audit `2026-12-04`: Table 4, Section 6B, overnight gap forecast & composite directional score remain NIFTY-only | kite_mcp_server.py, rollover_transition_analyzer.py, forecast_engine.py, derivatives_engine.py, interval_feedback_loop.py, portfolio_manager.py, trading_automation_engine.py, mobile_desktop_runner.py, tests/test_sutrana.py | PLANNED | — | — | — | — | — | PENDING |
 
 ### ENH-05: Fix Forecast Ledger Pollution & prev_close Reconstruction
 **Acceptance Criteria:**
@@ -103,10 +104,14 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 - **Root Cause:** `query_kite_remote_mcp()` only used `mode="ltp"`, leaving `nifty_ohlc` and `banknifty_ohlc` as `None` whenever secondary NSE CM-Market MCP / `allIndices` HTTP failed, which caused `From Open: n/a` and `n/a vs Prev Close`.
 - **Fix:** Added `query_kite_index_ohlc_mcp()` in `kite_mcp_server.py` (`mode="quote"`) to extract `open`, `high`, `low`, and `previousClose` (`ohlc.close`), and wired it into `refresh_mcp_bridge()` in `mobile_desktop_runner.py` ahead of NSE HTTP fallbacks. Verified via `test_78_kite_index_ohlc_extraction_and_gap_strings`.
 
-### ENH-13: Bank Nifty Live Option Chain OI & Futures Basis (Planned)
+### ENH-13: Bank Nifty Live Option Chain OI & Futures Basis (Complete)
 - Detailed implementation plan written to [ENH-13-BANKNIFTY-OI-FUTURES-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ENH-13-BANKNIFTY-OI-FUTURES-PLAN.md).
 - Eliminates the `Max Pain: 45,000` / `PCR: —` / `+110` futures fallback on Bank Nifty by fetching `ATM ± 8` Bank Nifty option-chain OI via Kite Remote MCP `mode="quote"` in `refresh_mcp_bridge()`, persisting `banknifty_option_chain` and `banknifty_fut` in `mcp_live_feed.json`, and scoping Bank Nifty `Strike OI Matrix` & `Net GEX` to Bank Nifty's own chain.
 
-### ENH-14: Multi-Horizon Book (`W0/W1/M1/M2/M3`), Paper Tracking & Embedded Feedback Loop (Planned)
+### ENH-14: Multi-Horizon Book (`W0/W1/M1/M2/M3`), Paper Tracking & Embedded Feedback Loop (Complete)
 - Detailed 3-phase blueprint written to [ENH-14-MULTI-HORIZON-BOOK-AND-FEEDBACK-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ENH-14-MULTI-HORIZON-BOOK-AND-FEEDBACK-PLAN.md).
-- Separates `ACTIVE` (`W0`, Bank Nifty `M1`), `PAPER` (`W1`, Nifty `M1`, `M2`), and `MONITOR_ONLY` (`M3`) roles with zero mixing into real F&O P&L/tax, wires live forward-chain OI into Table 4, embeds per-horizon decay/containment learning into `interval_feedback_loop.py`, and adds **Time-Based + Signal-Based `PAPER → ACTIVE` Promotion** (`M3` macro signals promote liquid `M2`/`M1` contracts).
+- Separates `ACTIVE` (`W0`, Bank Nifty `M1`), `PAPER` (`W1`, Nifty `M1`, `M2`), and `MONITOR_ONLY` (`M3`) roles with zero mixing into real F&O P&L/tax, wires live forward-chain OI into Table 4, embeds per-horizon decay/containment learning into `interval_feedback_loop.py`, and adds Time-Based + Signal-Based `PAPER → ACTIVE` Promotion.
+
+### ENH-15: Bank Nifty Full Analytical & Forecasting Parity (Planned)
+- Detailed blueprint written to [ENH-15-BANKNIFTY-FULL-PARITY-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ENH-15-BANKNIFTY-FULL-PARITY-PLAN.md).
+- Extends Table 4 (`M1/M2/M3` monthly-only term structure), Section 6B forward strike forecasts & `M2/M3` OI walls, overnight gap forecasting (`20:45`/`08:45`), and Bank Nifty-scoped `Composite Directional Score` (`bn_fut_buildup` + `bn_strike_oi_analysis` + banking pillars) to full parity with NIFTY.
