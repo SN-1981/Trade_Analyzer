@@ -810,29 +810,38 @@ def fetch_index_futures_quotes(timeout: int = 8) -> Dict[str, Any]:
 def fetch_forward_horizon_chains(
     spot_price: float,
     ref_date: Optional[Any] = None,
-    timeout: int = 8
+    timeout: int = 8,
+    underlying: str = "NIFTY",
 ) -> Dict[str, Any]:
     """
-    Discovers real NIFTY expiries from Kite Remote MCP and fetches live OI + LTP
-    for forward horizons without any fabricated/assumed contracts:
-      - WK1_NEXT  (3-9 DTE)   & WK2_MID (10-18 DTE)  -> High-theta forward strangle targets
-      - M1_MONTHLY (19-40 DTE) -> Monthly strangle / roll target
-      - M2_FAR (45-75 DTE) & M3_FAR (76-110 DTE) -> Institutional 2-3M OI Walls & PCR
+    ENH-14 Phase 1: Discovers real expiries from Kite Remote MCP for `underlying`
+    ('NIFTY' or 'BANKNIFTY') and fetches live OI + LTP for forward horizons:
+      - NIFTY: WK1_NEXT (3-9 DTE), WK2_MID (10-18 DTE), M1_MONTHLY (19-40 DTE),
+        M2_FAR (45-75 DTE), M3_FAR (76-110 DTE)
+      - BANKNIFTY (monthly-only on NSE): M1_MONTHLY (5-40 DTE), M2_FAR (41-75 DTE), M3_FAR (76-110 DTE)
     """
     if not spot_price or spot_price <= 0:
         return {}
-    meta = fetch_option_chain_mcp("NIFTY", limit=10, timeout=max(timeout, 12))
+    u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+    meta = fetch_option_chain_mcp(u_norm, limit=10, timeout=max(timeout, 12))
     if not meta or not meta.get("expiries"):
         return {}
 
     today_d = ref_date or datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
-    targets: List[Tuple[str, int, int]] = [
-        ("WK1_NEXT", 3, 9),
-        ("WK2_MID", 10, 18),
-        ("M1_MONTHLY", 19, 40),
-        ("M2_FAR", 45, 75),
-        ("M3_FAR", 76, 110),
-    ]
+    if u_norm == "BANKNIFTY":
+        targets: List[Tuple[str, int, int]] = [
+            ("M1_MONTHLY", 5, 40),
+            ("M2_FAR", 41, 75),
+            ("M3_FAR", 76, 110),
+        ]
+    else:
+        targets = [
+            ("WK1_NEXT", 3, 9),
+            ("WK2_MID", 10, 18),
+            ("M1_MONTHLY", 19, 40),
+            ("M2_FAR", 45, 75),
+            ("M3_FAR", 76, 110),
+        ]
     picked: Dict[str, Tuple[str, int]] = {}
     for exp_s in meta["expiries"]:
         try:
@@ -846,11 +855,10 @@ def fetch_forward_horizon_chains(
 
     horizons: Dict[str, Any] = {}
     for label, (exp_s, dte) in picked.items():
-        # Wider strike window for multi-week / 2-3M horizons
         n_strikes = 10 if dte <= 18 else 12
-        rows = fetch_nifty_option_chain_with_oi(spot_price, expiry=exp_s, num_strikes=n_strikes, timeout=timeout)
+        rows = fetch_index_option_chain_with_oi(u_norm, spot_price, expiry=exp_s, num_strikes=n_strikes, timeout=timeout)
         if rows:
-            horizons[label] = {"expiry": exp_s, "dte": dte, "chain": rows}
+            horizons[label] = {"expiry": exp_s, "dte": dte, "underlying": u_norm, "chain": rows}
     return horizons
 
 

@@ -1281,7 +1281,10 @@ class CanonicalReportAssembler:
                 import logging as _logging
                 _logging.getLogger("sutrana").warning("Term-structure realized lookup skipped: %s", _te)
                 _term_realized = []
-            term_res = rollover_analyzer.analyze_term_structure(spot_price=nifty_spot)
+            term_res = rollover_analyzer.analyze_term_structure(
+                spot_price=nifty_spot,
+                forward_chains=(forward_strikes_data or {}).get("horizons_raw"),
+            )
             term_md = rollover_analyzer.render_markdown_table(
                 term_res, options_legs=options_legs, realized_trades=_term_realized, feedback=feedback,
             )

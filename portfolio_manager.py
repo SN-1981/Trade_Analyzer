@@ -137,6 +137,10 @@ class PortfolioManager:
             _ol_cols = {r[1] for r in cursor.execute("PRAGMA table_info(options_legs)").fetchall()}
             if "entered_at" not in _ol_cols:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN entered_at TEXT DEFAULT ''")
+            if "horizon_tag" not in _ol_cols:
+                cursor.execute("ALTER TABLE options_legs ADD COLUMN horizon_tag TEXT DEFAULT 'W0'")
+            if "execution_mode" not in _ol_cols:
+                cursor.execute("ALTER TABLE options_legs ADD COLUMN execution_mode TEXT DEFAULT 'ACTIVE'")
 
             # 3. Trade audit history log
             cursor.execute("""
@@ -177,6 +181,49 @@ class PortfolioManager:
                 cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN charges REAL DEFAULT 0.0")
             if "expiry_date" not in _ort_cols:
                 cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN expiry_date TEXT DEFAULT ''")
+            if "horizon_tag" not in _ort_cols:
+                cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN horizon_tag TEXT DEFAULT 'W0'")
+            if "execution_mode" not in _ort_cols:
+                cursor.execute("ALTER TABLE options_realized_trades ADD COLUMN execution_mode TEXT DEFAULT 'ACTIVE'")
+
+            # ENH-14 Phase 1: Isolated Paper/Shadow Horizon Book & Per-Horizon Feedback Stats
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS paper_horizon_legs (
+                name TEXT PRIMARY KEY,
+                underlying TEXT NOT NULL,
+                horizon_tag TEXT NOT NULL,         -- 'W1', 'M1', 'M2'
+                execution_mode TEXT DEFAULT 'PAPER',
+                expiry_date TEXT NOT NULL,
+                strike_price REAL NOT NULL,
+                option_type TEXT NOT NULL,
+                lot_size INTEGER NOT NULL,
+                lot_qty INTEGER NOT NULL,
+                entry_prem REAL NOT NULL,
+                prev_prem REAL NOT NULL,
+                curr_prem REAL NOT NULL,
+                status TEXT DEFAULT 'PAPER_OPEN',  -- 'PAPER_OPEN', 'PAPER_CLOSED', 'PROMOTED_ACTIVE'
+                exit_reason TEXT DEFAULT '',
+                entered_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                closed_at TEXT DEFAULT '',
+                instrument_id TEXT DEFAULT ''
+            )
+            """)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS horizon_feedback_stats (
+                horizon_tag TEXT NOT NULL,
+                underlying TEXT NOT NULL,
+                sample_count INTEGER DEFAULT 0,
+                containment_wins INTEGER DEFAULT 0,
+                containment_win_rate REAL DEFAULT 0.0,
+                avg_decay_pct REAL DEFAULT 0.0,
+                safety_multiplier REAL DEFAULT 1.0,
+                promotion_ready INTEGER DEFAULT 0,
+                last_reason TEXT DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (horizon_tag, underlying)
+            )
+            """)
             conn.execute("""
             CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
                 fcst_id TEXT PRIMARY KEY,
