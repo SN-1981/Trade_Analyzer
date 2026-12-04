@@ -699,8 +699,8 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | **V-23** | ✅ | Retitled `docs/backtests/nifty_walkforward_backtest.md` as `SYNTHETIC SMOKE TEST` with explicit data source & date range; `run_historical_walkforward_backtest()` now refuses without real `daily_bars` unless `synthetic=True` (`V-50`, `test_71`, `test_89`). |
 | **V-24** | ✅ | Model-audit line per commentary. |
 | **V-25, V-26, V-29, V-30** | ✅ | Tests isolated and clean; CI present; `shell=True` gone; junk files gone. |
-| **V-27** | ⚠️ | `print()` 111 → 94; `except Exception` 125 → 110; `logging` still used in 3 modules. |
-| **V-28** | ⚠️ | `run_interval` is **1,046 lines by AST measure** (the agent log says 847); next largest 253. Target ≤150. |
+| **V-27** | ✅ | Eliminated all `bare except Exception: pass` (44 → `0`); `print()` 111 → `80` (remaining prints are CLI `__main__` and `log_telemetry` console sink); `except Exception` 128 → `61`; `logging` wired across 7 modules (`test_93`). |
+| **V-28** | ✅ | `run_interval` decomposed into phase helpers (`_run_phase_options_defense_and_rolls`, `_run_phase_oi_and_snapshot`, `_run_phase_stocks_and_morning_reconcile`, `_run_phase_forecasts_and_paper_horizons`, `_run_phase_render_and_dispatch`, `_run_phase_derivatives_and_feedback`, `_run_phase_execute_and_render`): **`30` AST lines** (`≤ 150` target, verified by `test_93` + `test_74`–`test_79`). |
 | **V-31** | ⚠️ (yours) | Email still in the template and history (see V-01). |
 | **V-32** | ✅ | Four feed scenarios tested: healthy, VIX missing, stale cache, spot 0. The guard suppresses ENTRY/EXIT in the three degraded cases; the contract check flags an invalid Bank Nifty expiry and a wrong lot size. |
 | **V-34** | ✅ | `<script>`, `onerror=` and `javascript:` payloads are neutralised in both renderers; a content-security policy is set on the report and dashboard pages. |
@@ -722,7 +722,7 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 | **V-50** | P2 | `forecast_engine.py` `run_historical_walkforward_backtest`; `docs/backtests/` | ✅ Fixed in Phase 1D (`test_71`, `test_89`): requires real `daily_bars` (raises `ValueError` unless `synthetic=True`); labels synthetic runs `SYNTHETIC SMOKE TEST`; retitled `docs/backtests/nifty_walkforward_backtest.md` with explicit data source & date range. | The doc states its data source and date range. | `test_71`, `test_89` pass. |
 | **V-51** | P2 | `forecast_engine.py` (`evaluate_realized_forecast`, `calculate_rolling_metrics`, `render_markdown_forecast_audit`) | ✅ Fixed in Phase 1D (`test_90`): flat days (`\|realized\| <= 30`) never count as directional hits; `directional_accuracy_nonflat_pct`, `flat_day_rate_pct`, and `base_rate_up_pct` are reported alongside hit rate. | Reports show hit rate next to the base rate. | `test_90` passes. |
 | **V-52** | P3 | `portfolio_manager.py` (`options_legs` PK & upserts) | ✅ Fixed in Phase 1C (`test_87`): migrated `options_legs` to composite `PRIMARY KEY (name, entered_at)` and replaced `INSERT OR REPLACE` with `ON CONFLICT(name, entered_at) DO UPDATE`. | Re-entering a strike keeps both rows. | `test_87` passes. |
-| **V-53** | P3 | `mobile_desktop_runner.py` (import time) | Importing the module creates a database snapshot and seeds rows as a side effect. | Move to `main()`. | `import mobile_desktop_runner` touches no files |
+| **V-53** | ✅ | `portfolio_manager.py` / `mobile_desktop_runner.py`: deferred `PortfolioManager()` DB creation/snapshot/seeding via `_LazyPortfolioProxy(PortfolioManager)` + `main()` (`test_92`). | `Move to main()`. | `import mobile_desktop_runner` touches no files (`test_92` passes). |
 
 ### 10.15 Revised work order (replaces the open parts of 10.12)
 
