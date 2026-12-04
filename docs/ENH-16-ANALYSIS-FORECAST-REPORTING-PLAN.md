@@ -1,6 +1,6 @@
 # ENH-16: Decision-Grade Analysis, Forecasting and Reporting
 
-**Status:** `IN_PROGRESS` (`WP-A`, `WP-B`, `WP-D`, `WP-E`, `WP-C`, `WP-H` implemented 04-Dec-2026; `WP-F`, `WP-G` queued)
+**Status:** `IMPLEMENTED` (`WP-A`, `WP-B`, `WP-D`, `WP-E`, `WP-C`, `WP-H`, `WP-F`, `WP-G` all implemented and verified 04-Dec-2026; `101/101` tests passing)
 **Owner:** SuTrAna Core Pipeline
 **Files in scope:** `forecast_engine.py`, `derivatives_engine.py`, `options_greeks.py`, `interval_feedback_loop.py`, `portfolio_manager.py`, `trading_automation_engine.py`, `report_html_renderer.py`, `mobile_desktop_runner.py`, `kite_mcp_server.py`, `tests/`
 **Prerequisite fixes:** V-47, V-48, V-49, V-50, V-51 in `sutrana_fix_status_and_todo.md` section 10.14. Do not build on the learning loop until these are done.

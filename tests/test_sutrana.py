@@ -3910,6 +3910,80 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(len(logs), 1)
             self.assertIn("25500.0", logs[0]["inputs_json"])
 
+    def test_100_wp_f_trade_ledger_expectancy_drawdown_and_weekly_digest(self):
+        """ENH-16 WP-F: Seeded closed trades produce exact expectancy & max drawdown, Greek P&L attribution, and weekly digest."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+        from options_greeks import OptionGreeksEngine
+        from trading_automation_engine import CanonicalReportAssembler
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "wp_f.db"))
+            # Seed 3 realized LIVE trades with known net PnLs: +1000, -600, +800 (chronological) -> peak 1000, trough 400 -> DD=600
+            with pm._get_connection() as conn:
+                conn.execute("DELETE FROM options_realized_trades")
+                rows = [
+                    ("T1", "NIFTY", "CE", 25500.0, 65, 100.0, 80.0, 1300.0, 100.0, 200.0, 1000.0, "PROFIT", "2026-12-01 15:00:00", "2026-12-01"),
+                    ("T2", "NIFTY", "PE", 25000.0, 65, 100.0, 112.0, -780.0, 100.0, 0.0, -600.0, "STOP", "2026-12-02 15:00:00", "2026-12-02"),
+                    ("T3", "NIFTY", "CE", 25800.0, 65, 100.0, 85.0, 975.0, 75.0, 100.0, 800.0, "PROFIT", "2026-12-03 15:00:00", "2026-12-03"),
+                ]
+                conn.executemany(
+                    "INSERT INTO options_realized_trades (leg_name, underlying, option_type, strike_price, lot_qty, entry_prem, exit_prem, gross_pnl, charges, fno_tax, net_pnl, close_reason, closed_at, session_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    rows,
+                )
+                conn.commit()
+            ledger = pm.get_closed_trade_ledger(book="LIVE")
+            self.assertEqual(len(ledger), 3)
+            rm = pm.compute_trade_review_metrics(ledger)
+            self.assertEqual(rm["n_trades"], 3)
+            self.assertAlmostEqual(rm["total_net_pnl_inr"], 1200.0, places=1)
+            self.assertAlmostEqual(rm["expectancy_per_lot_inr"], 400.0, places=1)
+            self.assertAlmostEqual(rm["max_drawdown_inr"], 600.0, places=1)
+            self.assertAlmostEqual(rm["payoff_ratio"], 1.5, places=2)
+
+            # Daily P&L attribution from stored Greeks
+            attr = OptionGreeksEngine.compute_pnl_attribution(
+                {"net_delta": -5.0, "total_gamma": -0.02, "total_theta_daily_inr": 1200.0, "total_vega_inr": -400.0},
+                spot_change_pts=-50.0, iv_change_pts=0.5, days_elapsed=1.0, costs_inr=100.0, realized_total_pnl=1150.0,
+            )
+            self.assertAlmostEqual(attr["theta_pnl_inr"], 1200.0, places=1)
+            self.assertAlmostEqual(attr["delta_pnl_inr"], 250.0, places=1)
+            self.assertAlmostEqual(attr["gamma_pnl_inr"], -25.0, places=1)
+            self.assertAlmostEqual(attr["vega_pnl_inr"], -200.0, places=1)
+            self.assertAlmostEqual(attr["explained_pnl_inr"], 1125.0, places=1)
+            self.assertAlmostEqual(attr["residual_pnl_inr"], 25.0, places=1)
+
+            digest = CanonicalReportAssembler.build_weekly_digest(
+                ledger, rm, rule_adherence_notes=["Roll rule fired on T2 stop"], llm_tags=[{"trade": "T2", "tag": "GAMMA_SPIKE"}],
+            )
+            self.assertIn("WEEKLY TRADE REVIEW", digest)
+            self.assertIn("₹+400.00", digest)
+            self.assertIn("GAMMA_SPIKE", digest)
+
+    def test_101_wp_g_horizon_baseline_and_risk_budget_sizing(self):
+        """ENH-16 WP-G: Fixed-delta baseline comparison and risk-budget lot sizing (never fixed lot)."""
+        from portfolio_manager import PortfolioManager
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+
+        # 1. Fixed-delta baseline comparison
+        cmp_rows = InterIntervalFeedbackLoop.compare_horizon_vs_baseline(
+            [
+                {"horizon_tag": "W1", "underlying": "NIFTY", "sample_count": 32, "expectancy_inr": 1800.0},
+                {"horizon_tag": "M1", "underlying": "NIFTY", "sample_count": 20, "expectancy_inr": 2500.0},
+            ],
+            baseline_expectancy_inr=900.0,
+        )
+        self.assertTrue(cmp_rows[0]["beats_baseline"])
+        self.assertAlmostEqual(cmp_rows[0]["excess_expectancy_inr"], 900.0, places=1)
+        self.assertFalse(cmp_rows[1]["beats_baseline"])  # sample_count < 30
+
+        # 2. Risk-budget lot sizing: 1,000,000 * 2% = 20,000 budget; entry=100, stop=1.50x (50/sh), lot=65 -> 3250/lot -> 6 lots
+        sz = PortfolioManager.compute_risk_budget_lots(
+            capital_inr=1000000.0, entry_prem=100.0, lot_size=65, stop_mult=1.50, max_risk_pct=2.0,
+        )
+        self.assertEqual(sz["risk_per_lot_inr"], 3250.0)
+        self.assertEqual(sz["max_lots"], 6)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
