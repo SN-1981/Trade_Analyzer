@@ -155,9 +155,16 @@ class TaxProfile:
     def ltcg_effective_rate(self) -> float:
         return round(self.ltcg_rate * (1.0 + self.surcharge_rate) * (1.0 + self.cess_rate), 6)
 
-    def compute_slab_tax(self, taxable_income: float) -> Dict[str, Any]:
-        """V-05: Computes annual income tax under 'new' (FY25-26) or 'old' slab regime + surcharge + cess."""
-        inc = max(0.0, float(taxable_income or 0.0))
+    def compute_slab_tax(
+        self,
+        taxable_income: float,
+        standard_deduction: float = 0.0,
+        apply_rebate: bool = False,
+        income_banded_surcharge: bool = False,
+    ) -> Dict[str, Any]:
+        """V-05: Computes annual income tax under 'new' (FY25-26/26-27) or 'old' slab regime with optional std deduction, Sec 87A rebate, and income-banded surcharge."""
+        ded = max(0.0, float(standard_deduction or 0.0))
+        inc = max(0.0, float(taxable_income or 0.0) - ded)
         reg = str(self.regime or "new").strip().lower()
         if reg == "old":
             slabs = [
@@ -187,11 +194,40 @@ class TaxProfile:
             base_tax += chunk * rate
             prev_limit = limit
 
-        total_tax = round(base_tax * (1.0 + self.surcharge_rate) * (1.0 + self.cess_rate), 2)
+        rebate_inr = 0.0
+        if apply_rebate:
+            if reg == "new" and inc <= 1200000.0:
+                rebate_inr = min(base_tax, 60000.0)
+            elif reg == "old" and inc <= 500000.0:
+                rebate_inr = min(base_tax, 12500.0)
+        tax_after_rebate = max(0.0, base_tax - rebate_inr)
+
+        if income_banded_surcharge:
+            if inc > 50000000.0:
+                sur_rate = 0.25 if reg == "new" else 0.37
+            elif inc > 20000000.0:
+                sur_rate = 0.25
+            elif inc > 10000000.0:
+                sur_rate = 0.15
+            elif inc > 5000000.0:
+                sur_rate = 0.10
+            else:
+                sur_rate = 0.0
+        else:
+            sur_rate = self.surcharge_rate
+
+        surcharge_inr = round(tax_after_rebate * sur_rate, 2)
+        cess_inr = round((tax_after_rebate + surcharge_inr) * self.cess_rate, 2)
+        total_tax = round(tax_after_rebate + surcharge_inr + cess_inr, 2)
         return {
             "regime": reg,
             "taxable_income": round(inc, 2),
+            "standard_deduction": round(ded, 2),
             "base_tax": round(base_tax, 2),
+            "rebate_inr": round(rebate_inr, 2),
+            "surcharge_rate_applied": sur_rate,
+            "surcharge_inr": surcharge_inr,
+            "cess_inr": cess_inr,
             "total_tax": total_tax,
         }
 

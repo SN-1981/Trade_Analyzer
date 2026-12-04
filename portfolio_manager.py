@@ -1303,12 +1303,20 @@ class PortfolioManager:
         session_date: str,
         expiry_date: str = "",
     ) -> Tuple[float, float, float, float]:
-        """Shared helper to compute NSE charges + insert into options_realized_trades."""
+        """Shared helper to compute NSE charges + incremental cross-trade set-off tax & insert into options_realized_trades."""
         from cost_and_tax_model import default_tax_profile
         gross_pnl = round((entry_prem - exit_prem) * lot_qty, 2)
         chg = self.calculate_fno_charges(entry_prem, exit_prem, lot_qty, is_short=True)["total_charges"]
         net_pretax = round(gross_pnl - chg, 2)
-        fno_tax = round(max(0.0, net_pretax * default_tax_profile.fno_effective_rate), 2)
+        prior_net_pretax = float(
+            cur.execute(
+                "SELECT COALESCE(SUM(gross_pnl - COALESCE(charges, 0.0)), 0.0) FROM options_realized_trades WHERE session_date = ?",
+                (session_date,),
+            ).fetchone()[0] or 0.0
+        )
+        tax_before = round(max(0.0, prior_net_pretax) * default_tax_profile.fno_effective_rate, 2)
+        tax_after = round(max(0.0, prior_net_pretax + net_pretax) * default_tax_profile.fno_effective_rate, 2)
+        fno_tax = round(tax_after - tax_before, 2)
         net_pnl = round(net_pretax - fno_tax, 2)
         cur.execute(
             """
@@ -1678,23 +1686,12 @@ class PortfolioManager:
             if decay_pct < 70.0 or new_strike <= old_strike:
                 return None
 
-            from cost_and_tax_model import default_tax_profile
-            gross_pnl = round((entry_p - curr_p) * lot_qty, 2)
-            fno_tax = round(max(0.0, gross_pnl * default_tax_profile.fno_effective_rate), 2)
-            net_pnl = round(gross_pnl - fno_tax, 2)
-
-            # 1. Record realized trade
-            cur.execute("""
-            INSERT INTO options_realized_trades (
-                leg_name, underlying, option_type, strike_price, lot_qty,
-                entry_prem, exit_prem, gross_pnl, fno_tax, net_pnl,
-                close_reason, closed_at, session_date, expiry_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                put_leg["name"], underlying.upper(), "PE", old_strike, lot_qty,
-                entry_p, curr_p, gross_pnl, fno_tax, net_pnl,
-                "HARVEST_PROFIT_ROLL_UP", now_str, session_d, str(put_leg.get("expiry_date") or "")[:10]
-            ))
+            # 1. Record realized trade with incremental cross-trade set-off
+            gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(
+                cur, put_leg["name"], underlying.upper(), "PE", old_strike, lot_qty,
+                entry_p, curr_p, "HARVEST_PROFIT_ROLL_UP", now_str, session_d,
+                expiry_date=str(put_leg.get("expiry_date") or "")[:10],
+            )
 
             # 2. Archive old Put leg
             cur.execute("""
