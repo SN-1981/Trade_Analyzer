@@ -99,6 +99,16 @@ class OptionGreeksEngine:
         return df * (strike * cls.norm_cdf(-d2) - forward * cls.norm_cdf(-d1))
 
     @classmethod
+    def black_scholes_delta(cls, spot: float, strike: float, t_years: float, r: float, sigma: float, opt_type: str) -> float:
+        """Computes Black-Scholes option delta in [-1, 1]."""
+        if t_years <= 0.0001 or sigma <= 0.001 or spot <= 0.0 or strike <= 0.0:
+            if opt_type.upper() == "CE":
+                return 1.0 if spot > strike else 0.0
+            return -1.0 if strike > spot else 0.0
+        d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+        return cls.norm_cdf(d1) if opt_type.upper() == "CE" else cls.norm_cdf(d1) - 1.0
+
+    @classmethod
     def calculate_implied_volatility_with_source(
         cls,
         spot: float,
