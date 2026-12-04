@@ -1125,7 +1125,7 @@ def _run_phase_ingest(
         data_source_label = mcp_source_label
 
     log_telemetry("EXECUTION_START", f"Interval #{interval_num}/25 ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
-    is_trading_day, _ = evaluate_market_calendar(get_ist_now())
+    is_trading_day, session_desc = evaluate_market_calendar(get_ist_now())
 
     options_legs = portfolio.get_options_legs()
     heavyweights = portfolio.get_heavyweights()
@@ -1165,6 +1165,7 @@ def _run_phase_ingest(
         "data_source_label": data_source_label,
         "mcp_timestamp": mcp_timestamp,
         "is_trading_day": is_trading_day,
+        "session_desc": session_desc,
         "options_legs": options_legs,
         "heavyweights": heavyweights,
         "swing_assets": swing_assets,
@@ -1395,6 +1396,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     data_source_label = _ing["data_source_label"]
     mcp_timestamp = _ing["mcp_timestamp"]
     is_trading_day = _ing["is_trading_day"]
+    session_desc = _ing["session_desc"]
     options_legs = _ing["options_legs"]
     heavyweights = _ing["heavyweights"]
     swing_assets = _ing["swing_assets"]

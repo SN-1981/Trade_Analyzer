@@ -63,7 +63,7 @@
 | test_19 | Forecast engine & closed-loop learning |
 | test_20 | SQLite zero-loss migration |
 | test_25 | Proactive roll triggers & realized ledger |
-| test_26–test_74 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29`, `V-32..V-46` (`74/74` pass in temp DB) |
+| test_26–test_75 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29`, `V-32..V-46` (`75/75` pass in temp DB) |
 
 ## Known Failure
 - `test_11_startup_seeding_and_afterhours_tape`: `bridge is None` — Kite/MCP unavailable outside market hours. Not a code bug; expected behavior.
