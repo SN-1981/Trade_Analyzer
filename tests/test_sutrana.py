@@ -2804,6 +2804,73 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_76_live_india_vix_ingestion_and_bridge_persistence(self):
+        """Live India VIX is requested from Kite/NSE, persisted to mcp_live_feed.json, and sets LIVE_MCP."""
+        import tempfile
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            bridge_path = os.path.join(td, "mcp_live_feed.json")
+            pm_tmp = PortfolioManager(db_path=os.path.join(td, "vix_test.db"))
+            captured_instruments = []
+
+            def fake_kite_query(instruments, timeout=15):
+                captured_instruments.extend(instruments)
+                return {
+                    "NSE:NIFTY 50": 25650.0,
+                    "NSE:NIFTY BANK": 63275.0,
+                    "NSE:INDIA VIX": 13.84,
+                }
+
+            with patch.object(mdr, "portfolio", pm_tmp), \
+                 patch.object(mdr, "MCP_BRIDGE_PATH", bridge_path), \
+                 patch.object(mdr, "query_kite_remote_mcp", side_effect=fake_kite_query), \
+                 patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
+                 patch.object(mdr, "_bridge_fetch_derivatives_and_chain", return_value=([], False, {}, False)):
+                ok = mdr.refresh_mcp_bridge()
+
+            self.assertTrue(ok)
+            self.assertIn("NSE:INDIA VIX", captured_instruments)
+            with open(bridge_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved.get("india_vix"), 13.84)
+            self.assertIsNotNone(saved.get("section_timestamps", {}).get("india_vix"))
+
+            # Verify adaptive_thresholds & report mark LIVE_MCP when india_vix is present in run_interval
+            old_cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                fake_mcp = {
+                    "status": "LIVE_KITE_FEED",
+                    "source": "MCP_BRIDGE",
+                    "timestamp": "10:15 AM",
+                    "nifty_50": 25650.0,
+                    "bank_nifty": 63275.0,
+                    "india_vix": 13.84,
+                    "stocks_ltp": {},
+                    "options_data": {},
+                    "option_chain": [],
+                    "stock_derivatives": {},
+                }
+                with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}), \
+                     patch.object(mdr, "portfolio", pm_tmp), \
+                     patch.object(mdr, "get_spot_indices_impl", return_value=fake_mcp), \
+                     patch.object(mdr, "refresh_mcp_bridge", return_value=True), \
+                     patch.object(mdr, "fetch_stock_ltp", return_value=None), \
+                     patch.object(mdr, "dispatch_native_alert", return_value=True), \
+                     patch.object(mdr, "send_milestone_report", return_value=True), \
+                     patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py", "--test", "--no-email"]):
+                    mdr.run_interval(5, "10:15 AM", nifty_spot=25650.0, banknifty_spot=63275.0)
+                with open(os.path.join(td, "current_interval.json"), "r", encoding="utf-8") as f:
+                    ci = json.load(f)
+                self.assertAlmostEqual(ci["adaptive_thresholds"]["vix_level"], 13.84, places=2)
+                self.assertEqual(ci["adaptive_thresholds"]["vix_source"], "LIVE_MCP")
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

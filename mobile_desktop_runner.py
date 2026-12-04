@@ -146,12 +146,13 @@ def _bridge_fetch_secondary_indices_and_stocks(
     remote_quotes: Dict[str, Any],
     opt_sym_map: Dict[str, Any],
     options_data: Dict[str, Any],
+    india_vix: Optional[float] = None,
 ) -> tuple:
     """V-28: Secondary NSE CM-Market, Bhavcopy, NSE allIndices HTTP, and BSM option fallbacks."""
-    if nifty is None or bnifty is None or gift_nifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+    if nifty is None or bnifty is None or gift_nifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
         try:
             from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
-            if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+            if nifty is None or bnifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
                 cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
                 if cmmkt_res.get("nifty_50") is not None:
                     if nifty is None:
@@ -165,6 +166,10 @@ def _bridge_fetch_secondary_indices_and_stocks(
                         bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
                 if cmmkt_res.get("gift_nifty") is not None:
                     gift_nifty = float(cmmkt_res["gift_nifty"])
+                if india_vix is None and cmmkt_res.get("india_vix") is not None:
+                    _v_cm = float(cmmkt_res["india_vix"])
+                    if _v_cm > 0:
+                        india_vix = _v_cm
             if gift_nifty is None:
                 gift_nifty = query_nse_gift_nifty_mcp(timeout=5)
         except (ImportError, OSError, ValueError, TypeError, KeyError):
@@ -182,7 +187,7 @@ def _bridge_fetch_secondary_indices_and_stocks(
         except (ImportError, OSError, ValueError, TypeError):
             pass
 
-    if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+    if nifty is None or bnifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
         cookie_jar = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
         try:
@@ -211,6 +216,9 @@ def _bridge_fetch_secondary_indices_and_stocks(
                                 bnifty = f_val
                             if bnifty_ohlc is None:
                                 bnifty_ohlc = parse_index_ohlc(item, f_val)
+                        elif idx_name in ("INDIA VIX", "INDIAVIX"):
+                            if india_vix is None and f_val > 0:
+                                india_vix = f_val
                     except ValueError:
                         pass
         except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
@@ -242,7 +250,7 @@ def _bridge_fetch_secondary_indices_and_stocks(
         except (ImportError, ValueError, TypeError, ZeroDivisionError) as _bse:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
 
-    return nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh
+    return nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix
 
 
 def _bridge_fetch_derivatives_and_chain(
@@ -342,7 +350,7 @@ def refresh_mcp_bridge() -> bool:
             if t:
                 stock_tickers.add(str(t).upper().strip())
 
-        kite_instruments = ["NSE:NIFTY 50", "NSE:NIFTY BANK"]
+        kite_instruments = ["NSE:NIFTY 50", "NSE:NIFTY BANK", "NSE:INDIA VIX"]
         for t in sorted(stock_tickers):
             kite_instruments.append(f"NSE:{t}")
         for sym in opt_sym_map.keys():
@@ -357,6 +365,8 @@ def refresh_mcp_bridge() -> bool:
 
         nifty = remote_quotes.get("NSE:NIFTY 50")
         bnifty = remote_quotes.get("NSE:NIFTY BANK")
+        _raw_kite_vix = remote_quotes.get("NSE:INDIA VIX")
+        india_vix = float(_raw_kite_vix) if _raw_kite_vix is not None and float(_raw_kite_vix) > 0 else None
         nifty_ohlc = None
         bnifty_ohlc = None
         gift_nifty = existing_data.get("gift_nifty") if _section_is_same_day("gift_nifty") else None
@@ -384,10 +394,10 @@ def refresh_mcp_bridge() -> bool:
                 }
 
         # 3-4. Secondary NSE & BSM fallbacks
-        nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh = _bridge_fetch_secondary_indices_and_stocks(
+        nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix = _bridge_fetch_secondary_indices_and_stocks(
             nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty,
             stock_tickers, stocks_ltp, stocks_ltp_fresh, remote_quotes,
-            opt_sym_map, options_data,
+            opt_sym_map, options_data, india_vix=india_vix,
         )
 
         used_stale_fallback = False
@@ -409,10 +419,14 @@ def refresh_mcp_bridge() -> bool:
 
         latency = round(time.time() - t0, 3)
         options_data_fresh = bool(options_data)
+        fresh_vix = india_vix is not None
+        if not fresh_vix and _section_is_same_day("india_vix") and existing_data.get("india_vix") is not None:
+            india_vix = existing_data.get("india_vix")
         cached_options_data = existing_data.get("options_data", {}) if _section_is_same_day("options_data") else {}
         cached_stocks_ltp = existing_data.get("stocks_ltp", {}) if _section_is_same_day("stocks_ltp") else {}
         section_timestamps = {
             "indices": _prev_sec_ts.get("indices", existing_data.get("timestamp")) if used_stale_fallback else _now_iso,
+            "india_vix": _now_iso if fresh_vix else (_prev_sec_ts.get("india_vix") if _section_is_same_day("india_vix") and india_vix is not None else None),
             "nifty_ohlc": _now_iso if nifty_ohlc else (_prev_sec_ts.get("nifty_ohlc") if _section_is_same_day("nifty_ohlc") else None),
             "banknifty_ohlc": _now_iso if bnifty_ohlc else (_prev_sec_ts.get("banknifty_ohlc") if _section_is_same_day("banknifty_ohlc") else None),
             "stocks_ltp": _now_iso if stocks_ltp_fresh else (_prev_sec_ts.get("stocks_ltp") if _section_is_same_day("stocks_ltp") and cached_stocks_ltp else None),
@@ -448,6 +462,8 @@ def refresh_mcp_bridge() -> bool:
             payload["market_breadth"] = existing_data["market_breadth"]
         if gift_nifty is not None:
             payload["gift_nifty"] = gift_nifty
+        if india_vix is not None:
+            payload["india_vix"] = round(float(india_vix), 2)
         for _mk in ("us_10y_change_bp", "brent_pct", "dxy_pct"):
             if _section_is_same_day("macro") and _mk in existing_data:
                 payload[_mk] = existing_data[_mk]
@@ -1410,7 +1426,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "brent_crude": "$89.15 / bbl", 
         "us_10y": "4.21%", 
         "dxy": "103.95",
-        "india_vix": f"{live_vix}"
+        "india_vix": f"{live_vix}",
+        "vix_source": "LIVE_MCP" if live_vix != "NO_DATA" else "MISSING_NO_DATA",
     }
 
     # FIX C1 — Inject honest data-source label into push_summary_note / report header
