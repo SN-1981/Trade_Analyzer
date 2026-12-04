@@ -1404,7 +1404,9 @@ class CanonicalReportAssembler:
         sw_net_val = swing_sum['total_net']
         sw_sign = f"+₹{sw_net_val:,.0f}" if sw_net_val >= 0 else f"-₹{abs(sw_net_val):,.0f}"
 
-        push_msg = f"[{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign} | {push_summary_note} | Tap for ledger."
+        _tap_url = os.getenv("SUTRANA_DASHBOARD_URL", "").strip()
+        _tap_suffix = f" | {_tap_url}" if _tap_url else ""
+        push_msg = f"[{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign} | {push_summary_note}{_tap_suffix}"
         byte_len = len(push_msg.encode("utf-8"))
         if byte_len > 200:
             # Trim push_msg to fit within 200 bytes
@@ -1713,7 +1715,9 @@ class FullSpectrumTradingEngine:
 
     def format_decoupled_push_alert(self, timestamp: str, spot: float, decay_pct: float, status_msg: str) -> str:
         """Guarantees mobile payload stays strictly under 200 bytes (trim-and-warn, never crash)."""
-        payload = f"[{timestamp}] Nifty ₹{spot:.2f} | Decay -{decay_pct:.1f}% | {status_msg} | Tap for ledger."
+        _tap_url = os.getenv("SUTRANA_DASHBOARD_URL", "").strip()
+        _tap_suffix = f" | {_tap_url}" if _tap_url else ""
+        payload = f"[{timestamp}] Nifty ₹{spot:.2f} | Decay -{decay_pct:.1f}% | {status_msg}{_tap_suffix}"
         byte_len = len(payload.encode("utf-8"))
         if byte_len > 200:
             # Trim to 197 bytes and append ellipsis so the payload is always valid
@@ -1856,32 +1860,90 @@ if __name__ == "__main__":
     print("\nALL VERIFICATIONS PASSED SUCCESSFULLY.")
 
 
+def _send_external_push(title: str, payload: str) -> Optional[bool]:
+    """V-41: Optional external push channel (ntfy/telegram/pushover via .env; parked/disabled by default)."""
+    provider = os.getenv("PUSH_PROVIDER", "none").strip().lower()
+    if provider in ("", "none", "disabled"):
+        return None
+    import urllib.request
+    import urllib.parse
+    try:
+        if provider == "ntfy":
+            topic = os.getenv("NTFY_TOPIC", "").strip()
+            base_url = os.getenv("NTFY_URL", "https://ntfy.sh").rstrip("/")
+            if not topic:
+                return False
+            req = urllib.request.Request(
+                f"{base_url}/{urllib.parse.quote(topic)}",
+                data=payload.encode("utf-8"),
+                headers={"Title": title},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return 200 <= resp.status < 300
+        elif provider == "telegram":
+            bot_tok = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+            chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+            if not bot_tok or not chat_id:
+                return False
+            body = json.dumps({"chat_id": chat_id, "text": f"{title}: {payload}"}).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{bot_tok}/sendMessage",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return 200 <= resp.status < 300
+        elif provider == "pushover":
+            app_tok = os.getenv("PUSHOVER_TOKEN", "").strip()
+            user_key = os.getenv("PUSHOVER_USER", "").strip()
+            if not app_tok or not user_key:
+                return False
+            form = urllib.parse.urlencode({"token": app_tok, "user": user_key, "title": title, "message": payload}).encode("utf-8")
+            req = urllib.request.Request("https://api.pushover.net/1/messages.json", data=form, method="POST")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return 200 <= resp.status < 300
+    except Exception as exc:
+        import logging as _logging
+        _logging.getLogger("sutrana").warning("External push (%s) failed: %s", provider, exc)
+        return False
+    return None
+
+
 def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> bool:
     """
-    Dispatches a native notification across Mobile (Android/Termux) and Desktop (macOS/Linux/Windows).
-    Strictly trims to <200 bytes before dispatching to prevent mobile UI daemon crashes.
+    V-41: Dispatches a notification across external push (if configured), Mobile (Termux), and Desktop.
+    Uses safe argv passing on macOS (no AppleScript string interpolation) and structured logging on Windows.
+    Strictly trims to <200 bytes.
     """
+    import logging as _logging
     payload = alert_text.encode("utf-8")[:195].decode("utf-8", "ignore")
+    ext_res = _send_external_push(title, payload)
     try:
         if "ANDROID_ROOT" in os.environ:
-            # Running inside Termux on Android
             import subprocess
             subprocess.run(["termux-notification", "--title", title, "--content", payload], check=False)
             return True
         elif sys.platform == "darwin":
-            # macOS Desktop (M3: safe argument passing via subprocess.run, no shell injection)
             import subprocess
-            apple_script = f'display notification "{payload}" with title "{title}"'
-            subprocess.run(["osascript", "-e", apple_script], check=False)
+            subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run",
+                    payload,
+                    title,
+                ],
+                check=False,
+            )
             return True
         elif sys.platform == "win32":
-            # Windows Desktop
-            print(f"[WINDOWS NOTIFICATION] {title}: {payload}")
-            return True
+            _logging.getLogger("sutrana").info("[PUSH_ALERT] %s: %s", title, payload)
+            return ext_res if ext_res is not None else True
         else:
-            # Generic Linux / Headless
-            print(f"[NATIVE ALERT] {title}: {payload}")
-            return True
-    except Exception as e:
-        print(f"[ALERT FALLBACK] {payload} (dispatch error: {e})")
+            _logging.getLogger("sutrana").info("[NATIVE ALERT] %s: %s", title, payload)
+            return ext_res if ext_res is not None else True
+    except (OSError, ValueError) as e:
+        _logging.getLogger("sutrana").warning("[ALERT FALLBACK] %s (dispatch error: %s)", payload, e)
         return False

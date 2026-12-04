@@ -17,6 +17,7 @@ mcp_live_feed.json
 current_interval.*
 portfolio_state.json
 llm_usage.json
+alert_state.json
 
 # Log directories
 logs/
