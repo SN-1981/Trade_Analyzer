@@ -3562,6 +3562,25 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             stored_tax_sum = round(sum(t["fno_tax"] for t in trades), 2)
             self.assertAlmostEqual(stored_tax_sum, expected_agg_tax, places=1)
 
+    def test_92_v53_import_mobile_desktop_runner_no_file_side_effects(self):
+        """V-53: Importing mobile_desktop_runner in a clean temp directory touches/creates zero files."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            env = os.environ.copy()
+            env["PORTFOLIO_DB_PATH"] = os.path.join(td, "v53_port.db")
+            repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            r = subprocess.run(
+                [sys.executable, "-c", f"import sys; sys.path.insert(0, {repo_dir!r}); import mobile_desktop_runner"],
+                cwd=td,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            self.assertEqual(os.listdir(td), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -2762,7 +2762,10 @@ def run_scheduler_loop():
             log_telemetry("HEARTBEAT", heartbeat_msg)
             time.sleep(5)
 
-if __name__ == "__main__":
+def main():
+    """V-53: Runtime entrypoint (initializes portfolio DB only when executed, never on import)."""
+    if hasattr(portfolio, "_get"):
+        portfolio._get()
     force_dry_run = "--test" in sys.argv or "--dry-run" in sys.argv or "--force-now" in sys.argv
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
@@ -2849,3 +2852,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         log_telemetry("PROCESS_SHUTDOWN", "Runner terminated cleanly via keyboard interrupt.")
         sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
