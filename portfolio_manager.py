@@ -2767,7 +2767,7 @@ class PortfolioManager:
             conn.commit()
         return promoted
 
-class _LazyPortfolioProxy:
+class _LazyPortfolioProxy(PortfolioManager):
     """V-53: Defer PortfolioManager DB creation/snapshot/seeding until first runtime access."""
 
     def __init__(self):
@@ -2783,11 +2783,30 @@ class _LazyPortfolioProxy:
     def reset(self):
         object.__setattr__(self, "_instance", None)
 
-    def __getattr__(self, name):
-        return getattr(self._get(), name)
+    def __getattribute__(self, name):
+        if name in ("_instance", "_get", "reset", "__class__", "__dict__"):
+            return object.__getattribute__(self, name)
+        d = object.__getattribute__(self, "__dict__")
+        if name in d:
+            return d[name]
+        return getattr(object.__getattribute__(self, "_get")(), name)
 
     def __setattr__(self, name, value):
-        setattr(self._get(), name, value)
+        if name == "_instance":
+            object.__setattr__(self, name, value)
+        else:
+            object.__setattr__(self, name, value)
+            inst = object.__getattribute__(self, "_instance")
+            if inst is not None:
+                setattr(inst, name, value)
+
+    def __delattr__(self, name):
+        d = object.__getattribute__(self, "__dict__")
+        if name in d:
+            del d[name]
+        inst = object.__getattribute__(self, "_instance")
+        if inst is not None and hasattr(inst, name):
+            delattr(inst, name)
 
     def __repr__(self):
         return repr(self._get())
