@@ -113,7 +113,7 @@ class DerivativesEngine:
         return round(float(pe_iv_25d) - float(ce_iv_25d), 2)
 
     @staticmethod
-    def compute_net_gex(options_chain: List[Dict[str, Any]], spot_price: float, default_lot_size: int = 65) -> float:
+    def compute_net_gex(options_chain: List[Dict[str, Any]], spot_price: float, default_lot_size: Optional[int] = None) -> float:
         """
         V-11: Computes indicative Net Gamma Exposure (in Rs. Crores per 1% move, dealer long-CE/short-PE convention):
         GEX_net = sum( (Gamma_CE * OI_CE * lot_size - Gamma_PE * OI_PE * lot_size) * S^2 * 0.01 ) / 1e7.
@@ -121,6 +121,9 @@ class DerivativesEngine:
         """
         if spot_price <= 0 or not options_chain:
             return 0.0
+        if default_lot_size is None:
+            from exchange_specs import current_lot_size
+            default_lot_size = current_lot_size("NIFTY")
 
         spot_sq_factor = (float(spot_price) ** 2) * 0.01 / 1e7
         net_gamma_val = 0.0

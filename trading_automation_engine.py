@@ -1074,6 +1074,48 @@ class CanonicalReportAssembler:
         return "\n".join(lines)
 
     @staticmethod
+    def format_index_gap_strings(spot: float, ohlc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """V-45: Computes Open/PrevClose gap strings; returns 'n/a' when OHLC fields are missing/None."""
+        o_dict = ohlc if isinstance(ohlc, dict) else {}
+        open_raw = o_dict.get("open")
+        prev_raw = o_dict.get("previousClose") if o_dict.get("previousClose") is not None else o_dict.get("prev_close")
+
+        open_val = float(open_raw) if open_raw is not None and float(open_raw) > 0 else None
+        prev_val = float(prev_raw) if prev_raw is not None and float(prev_raw) > 0 else None
+
+        if open_val is not None:
+            open_diff = round(float(spot) - open_val, 2)
+            open_diff_pct = round((open_diff / open_val) * 100.0, 2)
+            open_str = f"From Open: {open_diff:+.2f} pts ({open_diff_pct:+.2f}%)"
+        else:
+            open_diff = None
+            open_diff_pct = None
+            open_str = "From Open: n/a"
+
+        if prev_val is not None:
+            prev_diff = round(float(spot) - prev_val, 2)
+            prev_diff_pct = round((prev_diff / prev_val) * 100.0, 2)
+            prev_str = f"vs Prev Close: {prev_diff:+.2f} pts ({prev_diff_pct:+.2f}%)"
+            change_str = f"{prev_diff:+.2f} pts ({prev_diff_pct:+.2f}%) vs Prev Close"
+        else:
+            prev_diff = None
+            prev_diff_pct = None
+            prev_str = "vs Prev Close: n/a"
+            change_str = "n/a vs Prev Close"
+
+        return {
+            "open_val": open_val,
+            "prev_val": prev_val,
+            "open_diff": open_diff,
+            "open_diff_pct": open_diff_pct,
+            "prev_diff": prev_diff,
+            "prev_diff_pct": prev_diff_pct,
+            "open_str": open_str,
+            "prev_str": prev_str,
+            "change_str": change_str,
+        }
+
+    @staticmethod
     def _build_stock_decisions_section(stock_decisions: Optional[List[Dict[str, Any]]]) -> str:
         """V-28: Extracted helper building the Multi-Factor Stock Decisions markdown section."""
         if not stock_decisions:
@@ -1283,24 +1325,12 @@ class CanonicalReportAssembler:
         port_gross_str = f"+₹{total_port_gross:,.2f}" if total_port_gross >= 0 else f"-₹{abs(total_port_gross):,.2f}"
         port_net_str = f"+₹{total_port_net:,.2f}" if total_port_net >= 0 else f"-₹{abs(total_port_net):,.2f}"
 
-        # Movement from Open & Previous Close for Nifty & Bank Nifty Spot
-        n_open = nifty_ohlc.get("open", nifty_spot) if nifty_ohlc else nifty_spot
-        n_prev = nifty_ohlc.get("previousClose", n_open) if nifty_ohlc else n_open
-        n_open_diff = round(nifty_spot - n_open, 2)
-        n_open_diff_pct = round((n_open_diff / n_open) * 100.0, 2) if n_open > 0 else 0.0
-        n_prev_diff = round(nifty_spot - n_prev, 2)
-        n_prev_diff_pct = round((n_prev_diff / n_prev) * 100.0, 2) if n_prev > 0 else 0.0
-        n_open_str = f"From Open: {n_open_diff:+.2f} pts ({n_open_diff_pct:+.2f}%)"
-        n_prev_str = f"vs Prev Close: {n_prev_diff:+.2f} pts ({n_prev_diff_pct:+.2f}%)"
+        # Movement from Open & Previous Close for Nifty & Bank Nifty Spot (V-45: n/a when missing)
+        n_g = cls.format_index_gap_strings(nifty_spot, nifty_ohlc)
+        n_open_str, n_prev_str = n_g["open_str"], n_g["prev_str"]
 
-        bn_open = banknifty_ohlc.get("open", banknifty_spot) if banknifty_ohlc else banknifty_spot
-        bn_prev = banknifty_ohlc.get("previousClose", bn_open) if banknifty_ohlc else bn_open
-        bn_open_diff = round(banknifty_spot - bn_open, 2)
-        bn_open_diff_pct = round((bn_open_diff / bn_open) * 100.0, 2) if bn_open > 0 else 0.0
-        bn_prev_diff = round(banknifty_spot - bn_prev, 2)
-        bn_prev_diff_pct = round((bn_prev_diff / bn_prev) * 100.0, 2) if bn_prev > 0 else 0.0
-        bn_open_str = f"From Open: {bn_open_diff:+.2f} pts ({bn_open_diff_pct:+.2f}%)"
-        bn_prev_str = f"vs Prev Close: {bn_prev_diff:+.2f} pts ({bn_prev_diff_pct:+.2f}%)"
+        bn_g = cls.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
+        bn_open_str, bn_prev_str = bn_g["open_str"], bn_g["prev_str"]
 
         # Assemble full report
         report = f"""# {timestamp_str}: Interval #{interval_num} / 25 Operational Audit & Telemetry

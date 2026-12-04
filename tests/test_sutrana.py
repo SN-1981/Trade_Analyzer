@@ -111,8 +111,12 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         options = portfolio.get_options_legs()
         if not options:
             from unittest.mock import patch
+            class _AnyQuote(dict):
+                def __contains__(self, k): return True
+                def get(self, k, d=None): return 500.0
+                def __getitem__(self, k): return 500.0
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
-                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value=_AnyQuote()):
                 options = portfolio.rebalance_or_roll_strangle(25600.0, 63400.0, require_live_quote=False)
 
         self.assertGreaterEqual(len(heavyweights), 10, "Top 10 Heavyweights must be present")
@@ -1418,8 +1422,13 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             db_copy = os.path.join(tmp_dir, "test_opt.db")
             shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
+            class _AnyQuote(dict):
+                def __contains__(self, k): return True
+                def get(self, k, d=None): return 150.0
+                def __getitem__(self, k): return 150.0
+            _q40 = _AnyQuote()
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
-                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value=_q40):
                 legs = pm.rebalance_or_roll_strangle(26150.0, 64787.0, require_live_quote=False)
                 bn_ce = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "CE"][0]
                 bn_pe = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "PE"][0]
@@ -2109,8 +2118,12 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             db_copy = os.path.join(tmp_dir, "test_v03.db")
             shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
+            class _AnyQuote(dict):
+                def __contains__(self, k): return True
+                def get(self, k, d=None): return 150.0
+                def __getitem__(self, k): return 150.0
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
-                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value=_AnyQuote()):
                 legs = pm.rebalance_or_roll_strangle(25600.0, 63400.0, underlying="BANKNIFTY", option_types=["CE"], require_live_quote=False)
             bn_ce = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "CE"][0]
             bn_exp = str(bn_ce["expiry_date"])[:10]
@@ -2245,6 +2258,108 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
 
         # Narrowed exception handling on missing/corrupt prior state returns None cleanly
         self.assertIsNone(InterIntervalFeedbackLoop.get_prior_interval_state("nonexistent_dir_xyz"))
+
+    def test_64_v02_roll_and_v44_no_quote_skip(self):
+        """V-02 residual & V-44: Roll creates 65-lot NIFTY leg and no-quote skips entry without 42/140 fallback."""
+        import tempfile
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            db_p = os.path.join(td, "test_v02_v44.db")
+            pm = PortfolioManager(db_path=db_p)
+            # Clear seeded legs first so we test fresh roll/entry cleanly
+            with pm._get_connection() as c:
+                c.execute("DELETE FROM options_legs")
+                c.commit()
+
+            # V-44: Even with require_live_quote=False, empty live_quotes must create 0 legs
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value={}):
+                legs_no_q = pm.rebalance_or_roll_strangle(
+                    nifty_spot=25650.0,
+                    banknifty_spot=63250.0,
+                    require_live_quote=False,
+                )
+            self.assertEqual(len(legs_no_q), 0)
+
+            # V-02 residual: Roll with live quotes creates NIFTY leg with lot_qty=65, lot_size=65
+            class _RollQuote(dict):
+                def __contains__(self, k): return True
+                def get(self, k, d=None): return 500.0
+                def __getitem__(self, k): return 500.0
+            with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_kite_remote_mcp", return_value=_RollQuote()):
+                legs_rolled = pm.rebalance_or_roll_strangle(
+                    nifty_spot=25650.0,
+                    banknifty_spot=63250.0,
+                    underlying="NIFTY",
+                    option_types=["CE"],
+                    require_live_quote=True,
+                )
+            self.assertEqual(len(legs_rolled), 1)
+            self.assertEqual(legs_rolled[0]["lot_qty"], 65)
+            self.assertEqual(legs_rolled[0]["lot_size"], 65)
+            self.assertEqual(legs_rolled[0]["entry_prem"], 500.0)
+
+    def test_65_v45_partial_ohlc_and_v46_section_freshness(self):
+        """V-45 & V-46: Partial OHLC returns n/a gaps; yesterday cache yields empty sections + section_timestamps."""
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from kite_mcp_server import parse_index_ohlc
+        from trading_automation_engine import CanonicalReportAssembler
+        import mobile_desktop_runner as mdr
+
+        # V-45: Partial row keeps missing fields None and renders n/a instead of 0
+        partial = parse_index_ohlc({"last": 25648.5}, 25648.5)
+        self.assertIsNone(partial["open"])
+        self.assertIsNone(partial["previousClose"])
+        self.assertEqual(partial["ohlc_quality"], "PARTIAL")
+        gaps = CanonicalReportAssembler.format_index_gap_strings(25648.5, partial)
+        self.assertEqual(gaps["open_str"], "From Open: n/a")
+        self.assertEqual(gaps["prev_str"], "vs Prev Close: n/a")
+        self.assertIsNone(gaps["open_diff"])
+        self.assertIsNone(gaps["prev_diff"])
+
+        # V-46: Cache from yesterday must not populate stocks_ltp/options_data/option_chain/stock_derivatives
+        with tempfile.TemporaryDirectory() as td:
+            bridge_p = os.path.join(td, "mcp_live_feed.json")
+            with open(bridge_p, "w", encoding="utf-8") as f:
+                json.dump({
+                    "timestamp": "2020-01-01T15:30:00+05:30",
+                    "nifty_50": 24000.0,
+                    "bank_nifty": 50000.0,
+                    "nifty_ohlc": {"open": 24100.0, "previousClose": 24200.0},
+                    "stocks_ltp": {"RELIANCE": 1200.0},
+                    "options_data": {"Nifty 25,000 CE": {"curr_prem": 50.0}},
+                    "option_chain": [{"strike": 25000, "option_type": "CE", "oi": 1000}],
+                    "stock_derivatives": {"RELIANCE": {"fut_oi": 5000}},
+                }, f)
+
+            with patch.object(mdr, "MCP_BRIDGE_PATH", bridge_p), \
+                 patch.object(mdr.portfolio, "get_options_legs", return_value=[]), \
+                 patch.object(mdr, "query_kite_remote_mcp", return_value={"NSE:NIFTY 50": 25648.5, "NSE:NIFTY BANK": 63275.7}), \
+                 patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
+                 patch("kite_mcp_server.query_nse_bhavcopy_mcp", return_value={}), \
+                 patch("kite_mcp_server.fetch_nifty_option_chain_with_oi", return_value=[]), \
+                 patch("kite_mcp_server.fetch_stock_futures_derivatives", return_value={}), \
+                 patch("urllib.request.OpenerDirector.open", side_effect=OSError("offline test")):
+                ok = mdr.refresh_mcp_bridge()
+
+            self.assertTrue(ok)
+            with open(bridge_p, "r", encoding="utf-8") as f:
+                out = json.load(f)
+            self.assertEqual(out["stocks_ltp"], {})
+            self.assertEqual(out["options_data"], {})
+            self.assertEqual(out["option_chain"], [])
+            self.assertEqual(out["stock_derivatives"], {})
+            self.assertIsNone(out["nifty_ohlc"])
+            self.assertIn("section_timestamps", out)
+            self.assertIsNotNone(out["section_timestamps"]["indices"])
+            self.assertIsNone(out["section_timestamps"]["stocks_ltp"])
+            self.assertIsNone(out["section_timestamps"]["options_data"])
 
 
 if __name__ == "__main__":

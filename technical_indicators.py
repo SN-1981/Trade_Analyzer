@@ -254,11 +254,12 @@ class TechnicalIndicatorEngine:
         Generates actionable directional guidance and short strangle skew recommendations.
         """
         ohlc = ohlc or {}
-        open_p = float(ohlc.get("open", current_spot))
-        high_p = float(ohlc.get("high", max(open_p, current_spot)))
-        low_p = float(ohlc.get("low", min(open_p, current_spot)))
+        open_p = float(ohlc["open"]) if ohlc.get("open") is not None else float(current_spot)
+        high_p = float(ohlc["high"]) if ohlc.get("high") is not None else max(open_p, float(current_spot))
+        low_p = float(ohlc["low"]) if ohlc.get("low") is not None else min(open_p, float(current_spot))
         close_p = current_spot
-        prev_close = float(ohlc.get("previousClose", ohlc.get("prev_close", open_p)))
+        prev_raw = ohlc.get("previousClose") if ohlc.get("previousClose") is not None else ohlc.get("prev_close")
+        prev_close = float(prev_raw) if prev_raw is not None else open_p
 
         # Build synthetic or provided price series for indicators
         if price_history and len(price_history) >= 5:

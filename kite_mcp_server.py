@@ -344,6 +344,35 @@ def _call_remote_mcp_tool(
     return result_box[0]
 
 
+def parse_index_ohlc(item: Dict[str, Any], close_val: float) -> Dict[str, Any]:
+    """V-45: Parses index OHLC without fabricating missing fields as LTP; marks quality COMPLETE or PARTIAL."""
+    def _opt_num(key: str, alt_key: Optional[str] = None) -> Optional[float]:
+        raw = item.get(key)
+        if raw is None and alt_key:
+            raw = item.get(alt_key)
+        if raw is None or str(raw).strip() in ("", "-", "None", "null"):
+            return None
+        try:
+            val = float(str(raw).replace(",", "").strip())
+            return val if val > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    open_v = _opt_num("open")
+    high_v = _opt_num("high")
+    low_v = _opt_num("low")
+    prev_v = _opt_num("previousClose", "prev_close")
+    quality = "COMPLETE" if all(v is not None for v in (open_v, high_v, low_v, prev_v)) else "PARTIAL"
+    return {
+        "open": open_v,
+        "high": high_v,
+        "low": low_v,
+        "close": float(close_val),
+        "previousClose": prev_v,
+        "ohlc_quality": quality,
+    }
+
+
 def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
     """
     Queries the official NSE Capital Market MCP server (https://mcp.nseindia.in/cmmkt/mcp)
@@ -382,13 +411,7 @@ def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
                 f_val = float(last)
             except (TypeError, ValueError):
                 continue
-            ohlc = {
-                "open": float(item.get("open", f_val)),
-                "high": float(item.get("high", f_val)),
-                "low": float(item.get("low", f_val)),
-                "close": f_val,
-                "previousClose": float(item.get("previousClose", f_val)),
-            }
+            ohlc = parse_index_ohlc(item, f_val)
             if "GIFT" in name and "gift_nifty" not in out:
                 out["gift_nifty"] = f_val
             elif name in ("NIFTY 50", "NIFTY50") and "nifty_50" not in out:
@@ -1147,22 +1170,10 @@ def get_spot_indices_impl(logger: Optional[Callable[[str, str, str], None]] = No
                                 f_val = float(str(raw_val).replace(",", "").strip())
                                 if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
                                     nifty = f_val
-                                    nifty_ohlc = {
-                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                        "close": f_val,
-                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                    }
+                                    nifty_ohlc = parse_index_ohlc(item, f_val)
                                 elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
                                     bnifty = f_val
-                                    bnifty_ohlc = {
-                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                        "close": f_val,
-                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                    }
+                                    bnifty_ohlc = parse_index_ohlc(item, f_val)
                             except ValueError:
                                 pass
                 except Exception:
@@ -1420,9 +1431,12 @@ def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: flo
         "put_ltp": put_ltp
     }
 
-def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_size: int = 65) -> Dict[str, Any]:
+def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_size: Optional[int] = None) -> Dict[str, Any]:
     """Computes exact theta decay, gross harvest, TaxProfile F&O tax, and net take-home deterministically."""
     from cost_and_tax_model import default_tax_profile
+    if lot_size is None:
+        from exchange_specs import current_lot_size
+        lot_size = current_lot_size("NIFTY")
     decay_pct = round(((entry_prem - current_prem) / entry_prem) * 100.0, 2) if entry_prem > 0 else 0.0
     gross_pnl = round((entry_prem - current_prem) * lot_size, 2)
     fno_tax = round(max(0.0, gross_pnl * default_tax_profile.fno_effective_rate), 2)
@@ -1477,7 +1491,7 @@ if USE_FASTMCP and mcp:
         return get_strangle_chain_impl(underlying, call_strike, put_strike, expiry)
 
     @mcp.tool()
-    def calculate_options_decay(entry_prem: float, current_prem: float, lot_size: int = 65) -> Dict[str, Any]:
+    def calculate_options_decay(entry_prem: float, current_prem: float, lot_size: Optional[int] = None) -> Dict[str, Any]:
         return calculate_options_decay_impl(entry_prem, current_prem, lot_size)
 
     @mcp.tool()
