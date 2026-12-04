@@ -2575,6 +2575,63 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(sw_res["equity_costs_inr"], eq_c["total_charges"])
         self.assertEqual(sw_res["stcg_tax_inr"], expected_tax)
 
+    def test_71_v20_v21_v22_v23_learning_loop_and_backtest(self):
+        """V-20..V-23: Significance-gated bias (n>=30 & >2*SE), Wilson [39.6, 70.5], pinball/coverage, multi-year backtest."""
+        from forecast_engine import ForecastEngine
+
+        # V-21: 36-sample coin-flip history keeps offset at 0.0
+        coin_flip_errors = [15.0, -15.0] * 18
+        gate_cf = ForecastEngine.compute_gated_bias_offset(coin_flip_errors, prior_bias=10.0)
+        self.assertFalse(gate_cf["significant"])
+        self.assertEqual(gate_cf["offset"], 0.0)
+
+        ev_cf = ForecastEngine.evaluate_realized_forecast(
+            {"forecast_id": 101, "predicted_gap_pts": 0.0, "bias_offset_applied": 10.0},
+            realized_spot=25015.0,
+            previous_close=25000.0,
+            recent_errors=[15.0, -15.0] * 17 + [-15.0],
+        )
+        self.assertTrue(ev_cf["bias_gated"])
+        self.assertEqual(ev_cf["new_bias_offset"], 0.0)
+
+        # Significant systematic bias (n=36, mean~+19, SE<<1) activates bounded offset
+        sig_errors = [20.0, 18.0] * 18
+        gate_sig = ForecastEngine.compute_gated_bias_offset(sig_errors, prior_bias=0.0)
+        self.assertTrue(gate_sig["significant"])
+        self.assertGreater(gate_sig["offset"], 0.0)
+        self.assertLessEqual(gate_sig["offset"], 25.0)
+
+        # V-20: 20/36 hits yields Wilson 95% CI [39.6, 70.5]
+        evals_36 = [
+            {
+                "directional_hit": 1 if i < 20 else 0,
+                "amplitude_accuracy_pct": 70.0,
+                "composite_success_score": 85.0 if i < 20 else 35.0,
+                "absolute_error_pts": 30.0,
+                "predicted_gap_pts": 20.0,
+                "realized_gap_pts": 40.0,
+                "expected_sigma_pts": 50.0,
+                "confidence_score": 60.0,
+            }
+            for i in range(36)
+        ]
+        m36 = ForecastEngine.calculate_rolling_metrics(evals_36)
+        self.assertEqual(m36["ci_95_low"], 39.6)
+        self.assertEqual(m36["ci_95_high"], 70.5)
+
+        # V-22: Pinball loss & interval coverage present
+        self.assertIsNotNone(m36["pinball_loss"])
+        self.assertGreater(m36["pinball_loss"], 0.0)
+        self.assertEqual(m36["interval_coverage_pct"], 100.0)
+
+        # V-23: Multi-year historical walk-forward backtest is deterministic
+        bt1 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42)
+        bt2 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42)
+        self.assertEqual(bt1["summary"], bt2["summary"])
+        self.assertGreater(bt1["summary"]["total_forecasts"], 200)
+        self.assertIsNotNone(bt1["summary"]["pinball_loss"])
+        self.assertIsNotNone(bt1["summary"]["interval_coverage_pct"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

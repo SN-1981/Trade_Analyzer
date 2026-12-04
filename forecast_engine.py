@@ -426,12 +426,51 @@ class ForecastEngine:
         }
 
     @classmethod
+    def compute_gated_bias_offset(
+        cls,
+        error_history: List[float],
+        prior_bias: float = 0.0,
+    ) -> Dict[str, Any]:
+        """
+        V-21: Significance-gated bias offset update.
+        Applies learned bias offset only when clean sample size n >= 30 and |mean error| > 2 * SE;
+        otherwise returns offset = 0.0. Always clamps to [-25, +25].
+        """
+        clean = [float(e) for e in (error_history or []) if abs(float(e)) <= 250.0]
+        n = len(clean)
+        if n < 30:
+            return {"offset": 0.0, "significant": False, "n": n, "mean_error": None, "se": None}
+        mean_e = sum(clean) / n
+        var_e = sum((x - mean_e) ** 2 for x in clean) / max(1, n - 1)
+        se_e = math.sqrt(max(0.0, var_e) / n)
+        if se_e > 0.0 and abs(mean_e) > 2.0 * se_e:
+            raw = ((1.0 - cls.ALPHA_BIAS) * float(prior_bias)) + (cls.ALPHA_BIAS * mean_e)
+            return {
+                "offset": round(max(-25.0, min(25.0, raw)), 2),
+                "significant": True,
+                "n": n,
+                "mean_error": round(mean_e, 3),
+                "se": round(se_e, 3),
+            }
+        if se_e == 0.0 and abs(mean_e) > 0.0:
+            raw = ((1.0 - cls.ALPHA_BIAS) * float(prior_bias)) + (cls.ALPHA_BIAS * mean_e)
+            return {
+                "offset": round(max(-25.0, min(25.0, raw)), 2),
+                "significant": True,
+                "n": n,
+                "mean_error": round(mean_e, 3),
+                "se": 0.0,
+            }
+        return {"offset": 0.0, "significant": False, "n": n, "mean_error": round(mean_e, 3), "se": round(se_e, 3)}
+
+    @classmethod
     def evaluate_realized_forecast(
         cls,
         forecast: Dict[str, Any],
         realized_spot: float,
         previous_close: float,
-        benchmark_sigma: float = DEFAULT_SIGMA
+        benchmark_sigma: float = DEFAULT_SIGMA,
+        recent_errors: Optional[List[float]] = None,
     ) -> Dict[str, Any]:
         """
         Reconciles the realized opening spot at 09:02 AM / 09:15 AM against prior forecast.
@@ -461,14 +500,17 @@ class ForecastEngine:
         # 4. Composite Success Score (CSS %)
         css = round((0.50 * (directional_hit * 100.0)) + (0.50 * amp_acc), 2)
 
-        # 5. Continuous Exponential Bias Update (V-21: gated on outage/outlier error > 250 pts; bounded [-25, +25])
+        # 5. Significance-Gated Bias Update (V-21: outage >250 pts holds prior; otherwise requires n >= 30 & |mean| > 2*SE; clamped [-25, +25])
         prior_bias = float(forecast.get("bias_offset_applied", 0.0))
-        bias_gated = abs(error_pts) > 250.0
-        if bias_gated:
+        outage_gated = abs(error_pts) > 250.0
+        if outage_gated:
+            bias_gated = True
             new_bias = round(max(-25.0, min(25.0, prior_bias)), 2)
         else:
-            raw_new_bias = ((1.0 - cls.ALPHA_BIAS) * prior_bias) + (cls.ALPHA_BIAS * error_pts)
-            new_bias = round(max(-25.0, min(25.0, raw_new_bias)), 2)
+            err_hist = list(recent_errors if recent_errors is not None else (forecast.get("recent_errors") or [])) + [error_pts]
+            gate_res = cls.compute_gated_bias_offset(err_hist, prior_bias=prior_bias)
+            new_bias = gate_res["offset"]
+            bias_gated = not gate_res["significant"]
 
         notes = f"Realized Gap: {realized_gap:+.2f} pts vs Pred: {predicted_gap:+.2f} pts | Error: {error_pts:+.2f} pts"
 
@@ -508,6 +550,8 @@ class ForecastEngine:
                 "model_mae": None,
                 "skill_score": None,
                 "brier_score": None,
+                "pinball_loss": None,
+                "interval_coverage_pct": None,
             }
 
         evals_7d = recent_evaluations[:7]
@@ -520,12 +564,17 @@ class ForecastEngine:
         dir_30d = round((sum(e["directional_hit"] for e in evals_30d) / len(evals_30d)) * 100.0, 2)
         css_30d = round(sum(e["composite_success_score"] for e in evals_30d) / len(evals_30d), 2)
 
-        all_dir = round((sum(e["directional_hit"] for e in recent_evaluations) / len(recent_evaluations)) * 100.0, 2)
         n_tot = len(recent_evaluations)
-        p_hat = all_dir / 100.0
-        se = math.sqrt(max(0.0, p_hat * (1.0 - p_hat) / n_tot)) if n_tot > 0 else 0.0
-        ci_low = round(max(0.0, (p_hat - 1.96 * se) * 100.0), 2)
-        ci_high = round(min(100.0, (p_hat + 1.96 * se) * 100.0), 2)
+        hits_tot = sum(int(e.get("directional_hit", 0) or 0) for e in recent_evaluations)
+        all_dir = round((hits_tot / n_tot) * 100.0, 2)
+        # V-20: Wilson 95% score interval
+        p_hat = hits_tot / n_tot
+        z = 1.96
+        denom = 1.0 + (z * z) / n_tot
+        center = (p_hat + (z * z) / (2.0 * n_tot)) / denom
+        half = (z * math.sqrt((p_hat * (1.0 - p_hat) + (z * z) / (4.0 * n_tot)) / n_tot)) / denom
+        ci_low = round(max(0.0, (center - half) * 100.0), 1)
+        ci_high = round(min(100.0, (center + half) * 100.0), 1)
 
         abs_errs = [abs(float(e.get("absolute_error_pts", 0.0) or 0.0)) for e in recent_evaluations]
         real_gaps = [abs(float(e.get("realized_gap_pts", 0.0) or 0.0)) for e in recent_evaluations]
@@ -535,12 +584,29 @@ class ForecastEngine:
 
         # Proper Brier score for directional probability (p=0.5 if confidence absent)
         brier_terms = []
+        pinball_terms = []
+        covered_hits = 0
         for e in recent_evaluations:
             conf = float(e.get("confidence_score", 50.0) or 50.0) / 100.0
             conf = max(0.05, min(0.95, conf))
             y = 1.0 if int(e.get("directional_hit", 0) or 0) == 1 else 0.0
             brier_terms.append((conf - y) ** 2)
+
+            # V-22: Pinball loss across q in {0.10, 0.50, 0.90} + interval coverage
+            real_g = float(e.get("realized_gap_pts", 0.0) or 0.0)
+            pred_g = float(e.get("predicted_gap_pts", real_g - float(e.get("absolute_error_pts", 0.0) or 0.0)) or 0.0)
+            sig = max(25.0, float(e.get("expected_sigma_pts", 100.0) or 100.0))
+            lo_b = float(e.get("lower_band_pts", pred_g - 1.645 * sig))
+            hi_b = float(e.get("upper_band_pts", pred_g + 1.645 * sig))
+            if lo_b <= real_g <= hi_b:
+                covered_hits += 1
+            for q_lvl, q_hat in ((0.10, lo_b), (0.50, pred_g), (0.90, hi_b)):
+                diff_q = real_g - q_hat
+                pinball_terms.append(max(q_lvl * diff_q, (q_lvl - 1.0) * diff_q))
+
         brier_score = round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None
+        pinball_loss = round(sum(pinball_terms) / len(pinball_terms), 2) if pinball_terms else None
+        interval_coverage_pct = round((covered_hits / n_tot) * 100.0, 2) if n_tot > 0 else None
 
         return {
             "total_forecasts": n_tot,
@@ -557,13 +623,15 @@ class ForecastEngine:
             "model_mae": model_mae,
             "skill_score": skill_score,
             "brier_score": brier_score,
+            "pinball_loss": pinball_loss,
+            "interval_coverage_pct": interval_coverage_pct,
         }
 
     @classmethod
     def walkforward_backtest(cls, evaluations: List[Dict[str, Any]]) -> Dict[str, Any]:
         """V-23: Evaluates out-of-sample walk-forward forecast metrics against naive zero-gap baseline."""
         if not evaluations:
-            return {"n": 0, "hit_rate_pct": None, "model_mae": None, "naive_mae": None, "skill_score": None, "brier_score": None}
+            return {"n": 0, "hit_rate_pct": None, "model_mae": None, "naive_mae": None, "skill_score": None, "brier_score": None, "pinball_loss": None, "interval_coverage_pct": None}
         res = cls.calculate_rolling_metrics(evaluations)
         return {
             "n": res["total_forecasts"],
@@ -573,7 +641,78 @@ class ForecastEngine:
             "naive_mae": res["naive_zero_mae"],
             "skill_score": res["skill_score"],
             "brier_score": res["brier_score"],
+            "pinball_loss": res["pinball_loss"],
+            "interval_coverage_pct": res["interval_coverage_pct"],
         }
+
+    @classmethod
+    def run_historical_walkforward_backtest(
+        cls,
+        daily_bars: Optional[List[Dict[str, Any]]] = None,
+        n_years: int = 3,
+        seed: int = 42,
+        lookback: int = 30,
+    ) -> Dict[str, Any]:
+        """
+        V-23: Multi-year strictly causal walk-forward backtest on Nifty daily OHLC/gap series.
+        Generates deterministic multi-year Nifty daily series when daily_bars is omitted.
+        """
+        import random
+        if daily_bars is None:
+            rng = random.Random(seed)
+            n_days = max(lookback + 30, int(n_years) * 252)
+            daily_bars = []
+            prev_c = 22000.0
+            sigma = 0.0085
+            for d_idx in range(n_days):
+                shock = rng.gauss(0.0, 1.0)
+                sigma = math.sqrt(0.000004 + 0.08 * ((sigma * shock) ** 2) + 0.88 * (sigma ** 2))
+                gap_pts = round(prev_c * (0.0002 + 0.55 * sigma * rng.gauss(0.0, 1.0)), 2)
+                open_p = round(prev_c + gap_pts, 2)
+                intra = prev_c * sigma * rng.gauss(0.0, 0.8)
+                close_p = round(max(1000.0, open_p + intra), 2)
+                daily_bars.append({"day": d_idx + 1, "prev_close": prev_c, "open": open_p, "close": close_p, "gap_pts": gap_pts})
+                prev_c = close_p
+
+        eval_rows: List[Dict[str, Any]] = []
+        prior_errors: List[float] = []
+        prior_bias = 0.0
+        for i in range(lookback, len(daily_bars)):
+            hist_window = daily_bars[i - lookback:i]
+            bar = daily_bars[i]
+            gaps_w = [float(b.get("gap_pts", float(b["open"]) - float(b["prev_close"]))) for b in hist_window]
+            mean_w = sum(gaps_w) / len(gaps_w)
+            std_w = math.sqrt(sum((g - mean_w) ** 2 for g in gaps_w) / max(1, len(gaps_w) - 1))
+            sig_pts = max(35.0, std_w)
+
+            # Causal prediction: damped trailing mean + significance-gated bias offset
+            gate = cls.compute_gated_bias_offset(prior_errors[-60:], prior_bias=prior_bias)
+            prior_bias = gate["offset"]
+            pred_gap = round(0.20 * mean_w + prior_bias, 2)
+            real_gap = round(float(bar.get("gap_pts", float(bar["open"]) - float(bar["prev_close"]))), 2)
+            err_pts = round(real_gap - pred_gap, 2)
+            prior_errors.append(err_pts)
+
+            hit = 1 if ((abs(real_gap) <= 30.0 and abs(pred_gap) <= 35.0) or (real_gap * pred_gap > 0)) else 0
+            amp_acc = max(0.0, round((1.0 - (abs(err_pts) / (2.0 * sig_pts))) * 100.0, 2))
+            css = round(0.5 * (hit * 100.0) + 0.5 * amp_acc, 2)
+
+            eval_rows.append({
+                "day": bar.get("day", i + 1),
+                "predicted_gap_pts": pred_gap,
+                "realized_gap_pts": real_gap,
+                "absolute_error_pts": abs(err_pts),
+                "expected_sigma_pts": round(sig_pts, 2),
+                "lower_band_pts": round(pred_gap - 1.645 * sig_pts, 2),
+                "upper_band_pts": round(pred_gap + 1.645 * sig_pts, 2),
+                "directional_hit": hit,
+                "amplitude_accuracy_pct": amp_acc,
+                "composite_success_score": css,
+                "confidence_score": 55.0 if abs(pred_gap) > 20.0 else 50.0,
+            })
+
+        summary = cls.calculate_rolling_metrics(eval_rows, current_bias_offset=prior_bias)
+        return {"summary": summary, "rows": eval_rows, "seed": seed, "n_years": n_years}
 
     @classmethod
     def evaluate_pre_market_lock_convergence(
