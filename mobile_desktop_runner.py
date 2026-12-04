@@ -1759,6 +1759,53 @@ def _run_phase_oi_and_snapshot(
     except Exception as _dse:
         log_telemetry("DERIV_SNAPSHOT_NOTE", f"record_derivatives_snapshot notice: {_dse}", level="WARN")
 
+    # ENH-16 WP-A: Persist daily_market_snapshot, chain_summary, & realized_vol_daily
+    try:
+        _n_ohlc = mcp_data.get("nifty_ohlc") or {}
+        _bn_ohlc = mcp_data.get("banknifty_ohlc") or {}
+        portfolio.record_daily_market_snapshot({
+            "trading_date": current_date_str,
+            "nifty_open": _n_ohlc.get("open"),
+            "nifty_high": _n_ohlc.get("high"),
+            "nifty_low": _n_ohlc.get("low"),
+            "nifty_close": nifty_spot if float(nifty_spot or 0) > 0 else None,
+            "banknifty_open": _bn_ohlc.get("open"),
+            "banknifty_high": _bn_ohlc.get("high"),
+            "banknifty_low": _bn_ohlc.get("low"),
+            "banknifty_close": banknifty_spot if float(banknifty_spot or 0) > 0 else None,
+            "india_vix": live_vix_val,
+            "source": "LIVE_MCP" if float(nifty_spot or 0) > 0 else "MISSING_GAP",
+        })
+        if chain_data:
+            portfolio.record_chain_summary({
+                "trading_date": current_date_str,
+                "timestamp": timestamp_str,
+                "underlying": "NIFTY",
+                "horizon_tag": "W0",
+                "pcr_oi": live_pcr_oi,
+                "pcr_vol": live_pcr_vol,
+                "max_pain": live_max_pain,
+                "call_wall": strike_oi_analysis.get("call_wall_strike"),
+                "put_wall": strike_oi_analysis.get("put_wall_strike"),
+                "net_gex_cr": snapshot_dict.get("net_gex"),
+                "source": "LIVE_MCP",
+            })
+        if bn_chain_data:
+            portfolio.record_chain_summary({
+                "trading_date": current_date_str,
+                "timestamp": timestamp_str,
+                "underlying": "BANKNIFTY",
+                "horizon_tag": "M1",
+                "pcr_oi": bn_pcr_oi,
+                "max_pain": bn_max_pain,
+                "net_gex_cr": bn_net_gex_cr,
+                "source": "LIVE_MCP",
+            })
+        portfolio.compute_and_store_realized_vol_daily("NIFTY", current_date_str)
+        portfolio.compute_and_store_realized_vol_daily("BANKNIFTY", current_date_str)
+    except (ValueError, TypeError, KeyError, OSError) as _wpa_err:
+        _logger.debug("WP-A snapshot persistence skipped: %s", _wpa_err)
+
     return live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict
 
 
@@ -2215,6 +2262,7 @@ def _run_phase_render_and_dispatch(
             feedback=feedback,
             paper_horizon_legs=paper_horizon_legs,
             horizon_feedback_stats=horizon_feedback_stats,
+            data_health_slos=portfolio.compute_data_health_slos(current_date_str),
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")

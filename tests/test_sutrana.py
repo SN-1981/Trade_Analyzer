@@ -3608,6 +3608,90 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         ast_len = run_int.end_lineno - run_int.lineno + 1
         self.assertLessEqual(ast_len, 150, msg=f"run_interval AST length {ast_len} > 150")
 
+    def test_94_wp_a_data_foundation_tables_backfill_and_gap_honesty(self):
+        """ENH-16 WP-A: 4 persistent tables, >=750 daily bar backfill, MISSING_GAP honesty on feed-down, RV & Data Health SLOs."""
+        import tempfile
+        from datetime import date, timedelta
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+        import kite_mcp_server as kms
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "wp_a.db"))
+            with pm._get_connection() as conn:
+                tables = {
+                    r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+            for req_tbl in ("daily_market_snapshot", "iv_snapshot", "chain_summary", "realized_vol_daily"):
+                self.assertIn(req_tbl, tables)
+
+            # 1. Feed-down test in kite_mcp_server must return [] (never fabricate bars)
+            with patch.object(kms, "_call_remote_mcp_tool", return_value=None):
+                self.assertEqual(kms.fetch_multi_year_market_bars(years=3), [])
+
+            # 2. Backfill 800 valid bars + 1 explicit feed-down gap
+            bars = []
+            start_d = date(2023, 1, 2)
+            px = 18000.0
+            for i in range(800):
+                d_str = (start_d + timedelta(days=i)).strftime("%Y-%m-%d")
+                px = px * (1.0 + (0.005 if i % 2 == 0 else -0.004))
+                bars.append({
+                    "trading_date": d_str,
+                    "nifty_open": round(px * 0.998, 2),
+                    "nifty_high": round(px * 1.006, 2),
+                    "nifty_low": round(px * 0.994, 2),
+                    "nifty_close": round(px, 2),
+                    "banknifty_close": round(px * 2.4, 2),
+                    "india_vix": 14.5,
+                    "source": "BHAVCOPY_MCP",
+                })
+            gap_date = (start_d + timedelta(days=800)).strftime("%Y-%m-%d")
+            bars.append({"trading_date": gap_date, "nifty_close": None})
+
+            res = pm.backfill_daily_market_snapshots(bars)
+            self.assertEqual(res["inserted"], 800)
+            self.assertEqual(res["gaps"], 1)
+            self.assertGreaterEqual(pm.get_daily_snapshot_count(include_gaps=False), 750)
+
+            # Verify gap row has NULL close and source='MISSING_GAP'
+            all_rows = pm.get_daily_market_snapshots(limit=1000)
+            gap_row = next(r for r in all_rows if r["trading_date"] == gap_date)
+            self.assertIsNone(gap_row["nifty_close"])
+            self.assertEqual(gap_row["source"], "MISSING_GAP")
+
+            # 3. Realized volatility, IV snapshot, Chain summary, and Data Health SLOs
+            rv = pm.compute_and_store_realized_vol_daily("NIFTY")
+            self.assertIsNotNone(rv)
+            self.assertGreater(rv["rv_20d"], 0.0)
+            self.assertGreater(rv["garman_klass_20d"], 0.0)
+            self.assertGreater(rv["parkinson_20d"], 0.0)
+
+            pm.record_iv_snapshot({
+                "trading_date": gap_date, "timestamp": "15:30", "underlying": "NIFTY",
+                "horizon_tag": "W0", "expiry_date": "2026-12-10", "atm_iv": 13.8,
+                "put_25d_iv": 15.1, "call_25d_iv": 12.6, "forward_price": 25700.0,
+            })
+            pm.record_chain_summary({
+                "trading_date": gap_date, "timestamp": "15:30", "underlying": "NIFTY",
+                "horizon_tag": "W0", "expiry_date": "2026-12-10", "pcr_oi": 1.12,
+                "max_pain": 25600.0, "call_wall": 26000.0, "put_wall": 25200.0, "net_gex_cr": 18.5,
+            })
+            slos = pm.compute_data_health_slos()
+            self.assertTrue(slos["meets_750_row_slo"])
+            self.assertEqual(slos["last_30d_missing"], 1)
+            self.assertIsNotNone(slos["iv_latest_ts"])
+            self.assertIsNotNone(slos["chain_latest_ts"])
+
+            dh_md, _ = CanonicalReportAssembler._build_data_health_section(
+                data_source_label="LIVE_MCP", nifty_spot=25650.0, banknifty_spot=63275.0,
+                macro_indicators={"india_vix": "14.2", "vix_source": "LIVE_MCP"},
+                portfolio_greeks=None, options_legs=[], data_health_slos=slos,
+            )
+            self.assertIn("Historical Data SLO (WP-A)", dh_md)
+            self.assertIn("800", dh_md)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
