@@ -796,9 +796,19 @@ def build_email_subject(
     pre_market_audit: Optional[Dict[str, Any]] = None,
     tech_bundle: Optional[Dict[str, Any]] = None,
     stock_decisions: Optional[List[Dict[str, Any]]] = None,
+    action_headline: Optional[str] = None,
+    vix_val: Optional[float] = None,
+    vix_percentile: Optional[float] = None,
 ) -> str:
-    """V-33: Builds honest email subject (Recon: n/a when un-evaluated, Wilson CI, omit CSS when n < 30)."""
-    sub_parts = [f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
+    """V-33 / WP-E: Builds action-first email subject with honest Wilson CI (omit CSS when n < 30)."""
+    act_prefix = action_headline.strip() if action_headline else "NO ACTION"
+    vix_tag = ""
+    if vix_val is not None and float(vix_val) > 0:
+        pct_s = f" (P{float(vix_percentile):.0f})" if vix_percentile is not None else ""
+        vix_tag = f"VIX {float(vix_val):.1f}{pct_s}"
+    sub_parts = [act_prefix, f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
+    if vix_tag:
+        sub_parts.append(vix_tag)
 
     is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
     is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)

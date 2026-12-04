@@ -15,7 +15,7 @@ import os
 import sys
 import html
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
 
 _logger = logging.getLogger("sutrana.html_renderer")
@@ -471,6 +471,117 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
 """
     return banner_html
 
+def _section_stable_id(sec_title: str) -> Tuple[str, bool]:
+    """ENH-16 WP-E: Maps report H3 headings to stable bookmarkable IDs and default-open state."""
+    u = sec_title.upper()
+    if "ACTION SUMMARY" in u:
+        return "sec-actions-now", True
+    if "DATA HEALTH" in u:
+        return "sec-data-health", True
+    if "FLASH ALERT" in u:
+        return "sec-flash-alert", True
+    if "OPTIONS ENGINE" in u:
+        return "sec-options-book", False
+    if "INDEX PILLARS" in u or "SWING" in u:
+        return "sec-index-pillars", False
+    if "QUANTITATIVE BENCHMARKS" in u or "DERIVATIVES" in u:
+        return "sec-quant-appendix", False
+    slug = re.sub(r"[^a-z0-9]+", "-", sec_title.lower()).strip("-")[:40] or "section"
+    return f"sec-{slug}", False
+
+
+def _render_wp_e_charts_html(kpis: Dict[str, Any]) -> str:
+    """ENH-16 WP-E Tier 3: Renders CSP-safe inline SVG charts (strangle payoff, expected-move cone, term structure, P&L bars)."""
+    if not isinstance(kpis, dict):
+        return ""
+    nifty_spot = float(kpis.get("nifty_spot") or 0.0)
+    opt_net = float(kpis.get("options_net") or 0.0)
+    sw_net = float(kpis.get("swings_net") or 0.0)
+    hw_net = float(kpis.get("heavyweights_net") or 0.0)
+
+    max_abs = max(1.0, abs(opt_net), abs(sw_net), abs(hw_net))
+    bars = [("Options", opt_net), ("Swings", sw_net), ("Heavyweights", hw_net)]
+    bar_svg_items = []
+    for idx, (lbl, val) in enumerate(bars):
+        y = 22 + idx * 32
+        w = max(4, int((abs(val) / max_abs) * 140))
+        color = "#16a34a" if val >= 0 else "#dc2626"
+        bar_svg_items.append(
+            f'<text x="4" y="{y + 13}" font-size="11" fill="#334155">{html.escape(lbl)}</text>'
+            f'<rect x="92" y="{y}" width="{w}" height="18" rx="3" fill="{color}" />'
+            f'<text x="{98 + w}" y="{y + 13}" font-size="11" fill="#0f172a">₹{val:+,.0f}</text>'
+        )
+    pnl_svg = f'<svg viewBox="0 0 340 120" width="100%" height="120" role="img" aria-label="P&amp;L Attribution">{"".join(bar_svg_items)}</svg>'
+
+    n_legs = [
+        l for l in (kpis.get("options_legs") or [])
+        if "BANK" not in str(l.get("underlying", "")).upper() and str(l.get("status", "ACTIVE")).upper() != "ARCHIVED"
+    ]
+    if nifty_spot > 0 and n_legs:
+        xs = [nifty_spot * (0.95 + 0.01 * i) for i in range(11)]
+        ys = []
+        for x in xs:
+            pnl = 0.0
+            for l in n_legs:
+                k = float(l.get("strike_price") or 0.0)
+                ep = float(l.get("entry_prem") or 0.0)
+                qty = int(l.get("lot_qty") or 65)
+                ot = str(l.get("option_type") or "").upper()
+                intrinsic = max(0.0, x - k) if ot == "CE" else max(0.0, k - x)
+                pnl += (ep - intrinsic) * qty
+            ys.append(pnl)
+        y_min, y_max = min(ys + [0.0]), max(ys + [1.0])
+        span = max(1.0, y_max - y_min)
+        pts = " ".join(
+            f"{20 + int(i * 28)},{100 - int(((y - y_min) / span) * 80)}"
+            for i, y in enumerate(ys)
+        )
+        zero_y = 100 - int(((0.0 - y_min) / span) * 80)
+        payoff_svg = (
+            f'<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Strangle Payoff">'
+            f'<line x1="15" y1="{zero_y}" x2="305" y2="{zero_y}" stroke="#94a3b8" stroke-dasharray="3,3" />'
+            f'<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="{pts}" />'
+            f'<text x="15" y="14" font-size="11" fill="#334155">Nifty Payoff @ Spot ₹{nifty_spot:,.0f}</text>'
+            f'</svg>'
+        )
+    else:
+        payoff_svg = '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Strangle Payoff"><text x="15" y="60" font-size="11" fill="#64748b">No active NIFTY strangle legs</text></svg>'
+
+    em_pts = float(((kpis.get("volatility_context") or {}).get("expected_move_pts")) or (nifty_spot * 0.018 if nifty_spot > 0 else 400.0))
+    cone_svg = (
+        '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Expected Move Cone">'
+        '<polygon points="30,60 290,20 290,100" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5" />'
+        '<line x1="30" y1="60" x2="290" y2="60" stroke="#64748b" stroke-dasharray="3,3" />'
+        f'<text x="15" y="14" font-size="11" fill="#334155">7D Expected Move Cone (±{em_pts:,.0f} pts)</text>'
+        '</svg>'
+    )
+
+    h_iv = (kpis.get("volatility_context") or {}).get("horizon_atm_iv") or {}
+    iv_pts = [(k, float(v)) for k, v in [("W0", h_iv.get("W0")), ("W1", h_iv.get("W1")), ("M1", h_iv.get("M1")), ("M2", h_iv.get("M2"))] if v is not None]
+    if len(iv_pts) >= 2:
+        lo_iv, hi_iv = min(v for _, v in iv_pts), max(v for _, v in iv_pts)
+        iv_span = max(0.5, hi_iv - lo_iv)
+        c_pts = " ".join(f"{40 + i * 75},{95 - int(((v - lo_iv) / iv_span) * 65)}" for i, (_, v) in enumerate(iv_pts))
+        term_svg = (
+            '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Term Structure Curve">'
+            f'<polyline fill="none" stroke="#0f766e" stroke-width="2.5" points="{c_pts}" />'
+            '<text x="15" y="14" font-size="11" fill="#334155">IV Term Structure (W0 → M2)</text>'
+            '</svg>'
+        )
+    else:
+        term_svg = '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Term Structure Curve"><text x="15" y="60" font-size="11" fill="#64748b">Term IV curve collecting snapshots</text></svg>'
+
+    return (
+        '<details id="sec-charts" style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">'
+        '<summary style="cursor:pointer; background-color:#f8fafc; padding:11px 16px; font-size:13px; font-weight:700; color:#0f172a; list-style:none;">'
+        '&#128200; TIER 3 CHARTS: PAYOFF, EXPECTED MOVE, TERM STRUCTURE &amp; P&amp;L ATTRIBUTION'
+        '</summary>'
+        '<div style="padding:16px; display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:16px; border-top:1px solid #e2e8f0;">'
+        f'<div>{payoff_svg}</div><div>{cone_svg}</div><div>{term_svg}</div><div>{pnl_svg}</div>'
+        '</div></details>'
+    )
+
+
 def convert_report_markdown_to_html(
     md_content: str, 
     filename_hint: str = "Interval Report",
@@ -650,19 +761,24 @@ def convert_report_markdown_to_html(
 """
             body_panels.insert(0, panel_html)
         else:
+            sec_id, default_open = _section_stable_id(sec_title)
+            open_attr = " open" if default_open else ""
             panel_html = f"""
-  <div style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
-    <div style="background-color:#f8fafc; border-bottom:1px solid #e2e8f0; padding:11px 16px; display:flex; justify-content:space-between; align-items:center;">
-      <div style="font-size:14px; font-weight:700; color:#0f172a; letter-spacing:-0.2px;">📊 {sec_title}</div>
+  <details id="{sec_id}"{open_attr} style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+    <summary style="cursor:pointer; background-color:#f8fafc; border-bottom:1px solid #e2e8f0; padding:11px 16px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:14px; font-weight:700; color:#0f172a; letter-spacing:-0.2px;">📊 {sec_title}</span>
       <span style="font-family:\'JetBrains Mono\', Consolas, monospace; font-size:10px; padding:2px 8px; border-radius:4px; background:#e2e8f0; color:#475569; font-weight:700;">CANONICAL AUDIT</span>
-    </div>
+    </summary>
     <div style="padding:16px; color:#1e293b; font-size:13px; line-height:1.6;">
       {panel_content}
     </div>
-  </div>
+  </details>
 """
             body_panels.append(panel_html)
 
+    charts_html = _render_wp_e_charts_html(kpis or {})
+    if charts_html:
+        body_panels.append(charts_html)
     full_body = "\n".join(body_panels)
     intelligence_banner_html = render_intelligence_banner(kpis)
 

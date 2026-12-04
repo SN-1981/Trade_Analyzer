@@ -1380,6 +1380,144 @@ class CanonicalReportAssembler:
         lines.append("")
         return "\n".join(lines)
 
+    @staticmethod
+    def _build_action_first_tiers(
+        timestamp_str: str,
+        nifty_spot: float,
+        options_legs: Optional[List[Dict[str, Any]]],
+        portfolio_greeks: Optional[Dict[str, Any]],
+        risk_scenarios: Optional[Dict[str, Any]],
+        effective_stock_decisions: Optional[List[Dict[str, Any]]],
+        feedback: Optional[Dict[str, Any]],
+        volatility_context: Optional[Dict[str, Any]],
+        rolling_forecast_metrics: Optional[Dict[str, Any]],
+        data_health_md: str,
+        is_data_degraded: bool,
+        opt_sum: Dict[str, Any],
+        swing_sum: Dict[str, Any],
+        push_summary_note: str,
+    ) -> Tuple[str, str]:
+        """ENH-16 WP-E: Builds Tier 1 (<=200B action-first push) and Tier 2 (one-screen action-first summary)."""
+        pg_legs = (portfolio_greeks or {}).get("legs", []) if isinstance(portfolio_greeks, dict) else []
+        pg_by_name = {str(g.get("name", "")): g for g in pg_legs}
+        active_legs = [l for l in (options_legs or []) if str(l.get("status", "ACTIVE")).upper() != "ARCHIVED"]
+
+        action_rows = []
+        urgent_actions = []
+        if is_data_degraded:
+            action_rows.append("| **ALL BOOKS** | `NO DATA: no actions` | Degraded/missing spot or VIX | — | — |")
+        else:
+            for leg in active_legs:
+                lname = str(leg.get("name", ""))
+                ent_p = float(leg.get("entry_prem") or 0.0)
+                cur_p = float(leg.get("curr_prem") or ent_p or 0.0)
+                lot_qty = int(leg.get("lot_qty") or leg.get("lot_size") or 65)
+                lg = pg_by_name.get(lname, {})
+                abs_d = abs(float(lg.get("contract_delta") or 0.0))
+                sig_d = lg.get("sigma_distance")
+                sig_s = f"{sig_d:.1f}σ" if sig_d is not None else "n/a"
+                at_stake = round(max(0.0, (ent_p * 1.50 - cur_p)) * lot_qty, 0) if ent_p > 0 else 0.0
+                if (ent_p > 0 and cur_p >= ent_p * 1.50) or abs_d >= 0.35:
+                    act, rule = "ROLL", f"|Δ| {abs_d:.2f} / 1.50× stop"
+                    urgent_actions.append(f"ROLL {lname} (|Δ| {abs_d:.2f}, {sig_s} away)")
+                elif ent_p > 0 and cur_p <= ent_p * 0.50:
+                    act, rule = "HARVEST", "Decay >= 50%"
+                    urgent_actions.append(f"HARVEST {lname}")
+                else:
+                    act, rule = "HOLD", "Inside safe corridor"
+                trig = f"Spot/Δ>=0.35 ({sig_s} away)"
+                action_rows.append(f"| **{lname}** | `{act}` | {rule} | {trig} | ₹{at_stake:,.0f} |")
+
+            for sd in (effective_stock_decisions or []):
+                act_d = str(sd.get("action_directive") or sd.get("action") or "HOLD").upper()
+                if act_d in ("ENTRY", "EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"):
+                    tkr = str(sd.get("ticker", ""))
+                    act_lbl = "ENTER" if act_d == "ENTRY" else "EXIT"
+                    cap_stk = float(sd.get("capital_inr") or 100000.0)
+                    urgent_actions.append(f"{act_lbl} {tkr}")
+                    action_rows.append(f"| **{tkr}** | `{act_lbl}` | {sd.get('reason', 'Signal')} | Floor/Target | ₹{cap_stk:,.0f} |")
+
+            if not action_rows:
+                action_rows.append("| **PORTFOLIO** | `NO ACTION` | No active triggers breached | — | ₹0 |")
+
+        # Tier 1 Push (<=200B)
+        opt_net_val = opt_sum.get("total_net", 0.0)
+        opt_sign = f"+₹{opt_net_val:,.0f}" if opt_net_val >= 0 else f"-₹{abs(opt_net_val):,.0f}"
+        sw_net_val = swing_sum.get("total_net", 0.0)
+        sw_sign = f"+₹{sw_net_val:,.0f}" if sw_net_val >= 0 else f"-₹{abs(sw_net_val):,.0f}"
+        _tap_url = os.getenv("SUTRANA_DASHBOARD_URL", "").strip()
+        _tap_suffix = f" | {_tap_url}" if _tap_url else ""
+
+        if is_data_degraded:
+            push_msg = f"NO DATA: no actions | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f}{_tap_suffix}"
+        elif urgent_actions:
+            push_msg = f"ACTION: {urgent_actions[0]} | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign}{_tap_suffix}"
+        else:
+            push_msg = f"NO ACTION | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign} | {push_summary_note}{_tap_suffix}"
+
+        if len(push_msg.encode("utf-8")) > 200:
+            push_msg = push_msg.encode("utf-8")[:197].decode("utf-8", "ignore") + "..."
+
+        # Tier 2 Action-First Screen (5 ordered blocks)
+        fb = feedback or {}
+        vc = volatility_context or {}
+        rk = risk_scenarios or {}
+        sc = rk.get("scenarios") or {}
+        rm = rolling_forecast_metrics or {}
+
+        fb_sum = fb.get("summary") or "Initial interval baseline."
+        vpct = vc.get("vix_iv_percentile")
+        vpct_s = f"P{vpct:.0f}" if vpct is not None else "n/a"
+        vrp20 = vc.get("vrp_20d")
+        vrp_s = f"{vrp20:+.2f} ({vc.get('vrp_regime', 'NO_DATA')})" if vrp20 is not None else "n/a"
+        tsl = vc.get("term_slope_pts")
+        tsl_s = f"{tsl:+.2f} ({vc.get('term_structure', 'NO_DATA')})" if tsl is not None else "n/a"
+        em_s = f"±{vc['expected_move_pts']:,.0f} pts" if vc.get("expected_move_pts") is not None else "n/a"
+
+        s_m2 = float((sc.get("spot_-2pct") or {}).get("pnl_inr") or 0.0)
+        s_p2 = float((sc.get("spot_+2pct") or {}).get("pnl_inr") or 0.0)
+        m_used = f"₹{rk['margin_used_inr']:,.0f}" if rk.get("margin_used_inr") is not None else "n/a"
+        sig_vals = [g["sigma_distance"] for g in pg_legs if g.get("sigma_distance") is not None]
+        nearest_sig = f"{min(sig_vals):.2f}σ" if sig_vals else "n/a"
+
+        n_eval = int(rm.get("total_evals") or 0)
+        hit_pct = rm.get("directional_accuracy_7d")
+        if n_eval > 0 and hit_pct is not None:
+            import math
+            p_hat = max(0.0, min(1.0, float(hit_pct) / 100.0))
+            z = 1.95996
+            z2 = z * z
+            denom = 1.0 + z2 / n_eval
+            center = (p_hat + z2 / (2.0 * n_eval)) / denom
+            half = (z * math.sqrt((p_hat * (1.0 - p_hat) + z2 / (4.0 * n_eval)) / n_eval)) / denom
+            ci_lo = round(max(0.0, (center - half) * 100.0), 1)
+            ci_hi = round(min(100.0, (center + half) * 100.0), 1)
+            fc_line = f"`n={n_eval}` | Hit: `{float(hit_pct):.1f}%` (`95% CI [{ci_lo:.1f}%, {ci_hi:.1f}%]`)"
+        else:
+            fc_line = "`n=0` (un-evaluated)"
+
+        actions_table = (
+            "| Instrument | Action | Rule Trigger | Trigger Level | ₹ at Stake |\n"
+            "| :--- | :---: | :--- | :--- | :---: |\n"
+            + "\n".join(action_rows)
+        )
+        tier2_md = (
+            "### ACTION SUMMARY & RISK BRIEF (TIER 2)\n"
+            "#### 1. ACTIONS NOW\n"
+            f"{actions_table}\n\n"
+            "#### 2. WHAT CHANGED SINCE LAST REPORT\n"
+            f"* {fb_sum} | **VIX Percentile:** `{vpct_s}` | **Net Delta:** `{float((portfolio_greeks or {}).get('net_delta') or 0.0):+.1f}`\n\n"
+            "#### 3. RISK NOW\n"
+            f"* **Stop-Loss Risk:** Tier-1 `₹{rk.get('tier1_stop_loss_inr', 0.0):,.0f}` | Tier-2 `₹{rk.get('tier2_stop_loss_inr', 0.0):,.0f}` | "
+            f"**Stress (-2% / +2%):** `₹{s_m2:+,.0f}` / `₹{s_p2:+,.0f}` | **Margin Used:** `{m_used}` | **Nearest Strike:** `{nearest_sig}`\n\n"
+            "#### 4. VOLATILITY CONTEXT (WP-B)\n"
+            f"* **VIX Percentile (252d):** `{vpct_s}` | **VRP (20d):** `{vrp_s}` | **Term Slope:** `{tsl_s}` | **7D Expected Move:** `{em_s}`\n\n"
+            "#### 5. FORECAST SCORECARD & DATA HEALTH\n"
+            f"* **Forecast Scorecard:** {fc_line}\n\n"
+            f"{data_health_md}"
+        )
+        return push_msg, tier2_md
+
     @classmethod
     def assemble_report(
         cls,
@@ -1446,6 +1584,7 @@ class CanonicalReportAssembler:
             risk_scenarios_md = options_greeks_engine.render_markdown_risk_scenarios(_risk_sc)
         except Exception as e:
             greeks_table_md = f"*(Option Greeks calculation unavailable: {e})*\n"
+            _risk_sc = None
             risk_scenarios_md = ""
 
         vol_context_md = ""
@@ -1496,22 +1635,24 @@ class CanonicalReportAssembler:
         # 0. Multi-Factor Stock Decision Table
         stock_decisions_section = cls._build_stock_decisions_section(effective_stock_decisions)
 
-        # 1. Module 1: Decoupled Push Alert (<200 bytes) with clean sign formatting
-        opt_net_val = opt_sum['total_net']
-        opt_sign = f"+₹{opt_net_val:,.0f}" if opt_net_val >= 0 else f"-₹{abs(opt_net_val):,.0f}"
-        sw_net_val = swing_sum['total_net']
-        sw_sign = f"+₹{sw_net_val:,.0f}" if sw_net_val >= 0 else f"-₹{abs(sw_net_val):,.0f}"
-
-        _tap_url = os.getenv("SUTRANA_DASHBOARD_URL", "").strip()
-        _tap_suffix = f" | {_tap_url}" if _tap_url else ""
-        push_msg = f"[{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign} | {push_summary_note}{_tap_suffix}"
+        # 1. Module 1: Decoupled Push Alert (<200 bytes) & Tier 2 Action-First Summary
+        push_msg, tier2_action_md = cls._build_action_first_tiers(
+            timestamp_str=timestamp_str,
+            nifty_spot=nifty_spot,
+            options_legs=options_legs,
+            portfolio_greeks=portfolio_greeks,
+            risk_scenarios=_risk_sc,
+            effective_stock_decisions=effective_stock_decisions,
+            feedback=feedback,
+            volatility_context=volatility_context,
+            rolling_forecast_metrics=rolling_forecast_metrics,
+            data_health_md=data_health_md,
+            is_data_degraded=is_data_degraded,
+            opt_sum=opt_sum,
+            swing_sum=swing_sum,
+            push_summary_note=push_summary_note,
+        )
         byte_len = len(push_msg.encode("utf-8"))
-        if byte_len > 200:
-            # Trim push_msg to fit within 200 bytes
-            push_msg = push_msg.encode("utf-8")[:197].decode("utf-8", "ignore") + "..."
-            byte_len = len(push_msg.encode("utf-8"))
-            log_line = f"[PUSH_TRIM] Push alert trimmed to {byte_len} bytes."
-            print(log_line)
 
         opt_gross_str = f"+₹{opt_sum['total_gross']:,.2f}" if opt_sum['total_gross'] >= 0 else f"-₹{abs(opt_sum['total_gross']):,.2f}"
         opt_net_str = f"+₹{opt_sum['total_net']:,.2f}" if opt_sum['total_net'] >= 0 else f"-₹{abs(opt_sum['total_net']):,.2f}"
@@ -1558,7 +1699,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ---
 
-{data_health_md}
+{tier2_action_md}
 
 ---
 
