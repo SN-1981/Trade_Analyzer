@@ -1721,13 +1721,30 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
             if _allowed:
                 _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}...")
+                _cal_target_exp = None
+                _cal_htag = None
+                _cal_close_reason = None
+                if os.getenv("ENABLE_CALENDAR_ROLL_W0_TO_W1", "false").lower() in ("true", "1", "yes"):
+                    _leg_exp = str(leg.get("expiry_date") or "")[:10]
+                    try:
+                        _leg_dte = (datetime.strptime(_leg_exp, "%Y-%m-%d").date() - get_ist_now().date()).days
+                    except Exception:
+                        _leg_dte = 5
+                    if _leg_dte <= 1 or _delta >= 0.40:
+                        _cal_target_exp = portfolio.get_next_horizon_expiry(_u_norm, _leg_exp)
+                        _cal_htag = "W1" if _u_norm == "NIFTY" else "M2"
+                        _cal_close_reason = f"ROLLED_CALENDAR_{_cal_htag}"
+                _roll_desc = f" -> Calendar {_cal_htag} ({_cal_target_exp})" if _cal_target_exp else ""
+                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}{_roll_desc}...")
                 options_legs = portfolio.rebalance_or_roll_strangle(
                     nifty_spot,
                     banknifty_spot,
                     underlying=_u_norm,
                     option_types=[_ot],
                     width_scale=effective_width_scale,
+                    target_expiry=_cal_target_exp,
+                    horizon_tag=_cal_htag,
+                    close_reason_override=_cal_close_reason,
                 )
                 _rolled_any = True
             else:
@@ -2170,6 +2187,16 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
             for _psig in horizon_fb_eval.get("promotion_signals", []):
                 log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
+                if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
+                    _cur_margin = sum(float(l.get("min_margin_inr") or 0.0) for l in options_legs)
+                    _fno_cap = float(os.getenv("TOTAL_FNO_CAPITAL_CAP", "1000000") or 1000000.0)
+                    if _cur_margin < (_fno_cap * 0.80):
+                        _prom = portfolio.promote_paper_horizon_to_active(
+                            _psig["horizon_tag"], _psig["underlying"], live_quote_map=_paper_quotes
+                        )
+                        if _prom:
+                            options_legs = portfolio.get_options_legs()
+                            log_telemetry("HORIZON_PROMOTED_ACTIVE", f"Graduated {len(_prom)} PAPER leg(s) on {_psig['underlying']} {_psig['horizon_tag']} to ACTIVE.", level="SUCCESS")
         except Exception as _phe:
             log_telemetry("PAPER_HORIZON_WARN", f"Paper horizon tracking notice: {_phe}", level="WARN")
 
