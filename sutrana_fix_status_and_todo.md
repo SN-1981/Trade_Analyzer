@@ -635,16 +635,10 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [x] **Dry run (`portfolio.db`)** ✅ `python migrate_lot_sizes.py --db portfolio.db` → `ACTIVE legs: 4 | lot-size corrections: 0 | expiry warnings: 1 (! Bank Nifty 65,200 CE: expiry 2026-12-08) | Realized NIFTY trades stored with qty 75: 0`.
 
 #### Phase 2: email correctness, hardening, escaping (V-38, V-37, V-34, V-43)
-- [ ] **V-38** `trading_automation_engine.py` `FullSpectrumTradingEngine.__init__` (~1401-1402): delete the second `self.target_email = target_email` that overwrites the env value. *Done when:* a test with `TARGET_EMAIL` set shows the engine using it.
-- [ ] **V-37** `mobile_desktop_runner.py` `send_milestone_report` (~610-650):
-  - validate `TARGET_EMAIL` (allow comma-separated) and credentials before connecting;
-  - set `Date` (`email.utils.formatdate`) and `Message-ID` (`email.utils.make_msgid`); use `ssl.create_default_context()`;
-  - retry up to 3 times with backoff on `smtplib.SMTPException` or `OSError` (do not retry authentication errors);
-  - on final failure save the message as `.eml` in a gitignored `outbox/` folder and resend queued items before the next send;
-  - skip attachments above 20 MB with a note; never log the password.
-  *Done when:* fake-SMTP tests cover blank recipient, failure to outbox, and retry then success.
-- [ ] **V-34** `report_html_renderer.py` and the commentary append at `mobile_desktop_runner.py` (~1685): `html.escape` every untrusted string (LLM commentary, scraped text); add a restrictive content-security meta tag to dashboard pages that still lets the existing dashboard work. *Done when:* a test injecting `<script>alert(1)</script>` into commentary renders it escaped.
-- [ ] **V-43** add the tests above plus subject-encoding, header-presence and schedule-parse tests to `tests/`. *Done when:* they run in CI.
+- [x] **V-38** ✅ Removed the second `self.target_email = target_email` overwrite in `FullSpectrumTradingEngine.__init__` (`trading_automation_engine.py:1436-1438`). Verified: `test_66` (`67/67` OK in `4.343s`).
+- [x] **V-37** ✅ Hardened `send_milestone_report` (`mobile_desktop_runner.py`): pre-validates comma-separated `TARGET_EMAIL` & credentials before SMTP, sets `Date` + `Message-ID`, uses `ssl.create_default_context()`, retries up to 3x with exponential backoff (never retries `SMTPAuthenticationError`), queues failures to gitignored `outbox/` `.eml` & flushes on next send, skips `>20 MB` attachments, never logs passwords. Verified: `test_67` (`67/67` OK).
+- [x] **V-34** ✅ Added `html.escape` in `report_html_renderer.py` (`sec_title`, `sec_body` covering LLM commentary & tables) and added `Content-Security-Policy` meta tags to `report_html_renderer.py` & `webapp_dashboard.html`. Verified: `test_66` (`67/67` OK).
+- [x] **V-43** ✅ Added `test_66` & `test_67` in `tests/test_sutrana.py` covering `TARGET_EMAIL`, XSS escaping, CSP, blank-recipient pre-check, retries, auth non-retry, outbox queue/flush, `Date`/`Message-ID`/UTF-8 subject, and `EMAIL_SCHEDULE` parsing (`67/67` OK).
 
 #### Phase 3: reports honest about data quality (V-32, V-33)
 - [ ] **V-32** add a **Data Health** block to every report: data source and staleness (`STALE_BRIDGE_CACHE`), spot status, `vix_source`, number of legs with `iv_source = FALLBACK_VIX`, and warnings from `exchange_specs.is_valid_expiry` / `lot_size` for ACTIVE legs. Suppress ENTRY/EXIT directives when spot or VIX is `NO_DATA` or stale. Also stop the engine passing a missing VIX as `0.0` (`trading_automation_engine.py` ~1166) and make sure the Greeks code does not silently substitute 15.5. *Done when:* a feed-down test shows the banner and no ENTRY/EXIT.

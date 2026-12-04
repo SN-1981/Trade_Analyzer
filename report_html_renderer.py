@@ -13,6 +13,7 @@ Zero external dependencies (pure Python standard library).
 import re
 import os
 import sys
+import html
 from typing import Optional, Dict, Any
 from datetime import datetime
 
@@ -21,6 +22,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
   <title>{page_title}</title>
@@ -582,8 +584,8 @@ def convert_report_markdown_to_html(
         if not header_m:
             continue
             
-        sec_title = header_m.group(1).strip()
-        sec_body = sec[header_m.end():].strip()
+        sec_title = html.escape(header_m.group(1).strip(), quote=False)
+        sec_body = html.escape(sec[header_m.end():].strip(), quote=False)
         
         # Replace markdown tables with styled HTML tables
         def table_replacer(match):

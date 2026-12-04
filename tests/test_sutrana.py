@@ -2361,6 +2361,95 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertIsNone(out["section_timestamps"]["stocks_ltp"])
             self.assertIsNone(out["section_timestamps"]["options_data"])
 
+    def test_66_v38_engine_target_email_and_v34_html_escape(self):
+        """V-38 & V-34: Engine preserves TARGET_EMAIL from env; HTML renderer escapes XSS & sets CSP."""
+        from unittest.mock import patch
+        from trading_automation_engine import FullSpectrumTradingEngine
+        from report_html_renderer import convert_report_markdown_to_html
+
+        with patch.dict(os.environ, {"TARGET_EMAIL": "you@example.com"}):
+            eng = FullSpectrumTradingEngine()
+            self.assertEqual(eng.target_email, "you@example.com")
+            eng_ovr = FullSpectrumTradingEngine("override@example.com")
+            self.assertEqual(eng_ovr.target_email, "override@example.com")
+
+        xss_md = (
+            "# 04:30 PM: Interval #25 / 25 Operational Audit & Telemetry\n"
+            "**Trading Session Date:** Thursday, 03-December-2026\n\n"
+            "---\n\n"
+            "### STRATEGIC DESK COMMENTARY\n"
+            "* Desk note with <script>alert(1)</script> injection.\n"
+        )
+        rendered = convert_report_markdown_to_html(xss_md)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+        self.assertNotIn("<script>alert(1)</script>", rendered)
+        self.assertIn("Content-Security-Policy", rendered)
+
+        dash_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "webapp_dashboard.html")
+        with open(dash_path, "r", encoding="utf-8") as df:
+            self.assertIn("Content-Security-Policy", df.read())
+
+    def test_67_v37_v43_email_hardening_outbox_retries_and_headers(self):
+        """V-37 & V-43: Blank recipient pre-check, retries, auth non-retry, outbox queue/flush, Date/Message-ID."""
+        import glob
+        import smtplib
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        import mobile_desktop_runner as mdr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            base_env = {
+                "MAIL_SENDER": "bot@example.com",
+                "MAIL_PASSWORD": "test-app-password",
+                "TARGET_EMAIL": "",
+                "SUTRANA_OUTBOX_DIR": td,
+            }
+            # 1. Blank TARGET_EMAIL must skip before opening SMTP
+            with patch.dict(os.environ, base_env), patch("smtplib.SMTP_SSL") as mock_smtp:
+                res = mdr.send_milestone_report("Subj ₹25,648", "plain", "<p>html</p>", sleep_fn=lambda _: None)
+                self.assertFalse(res)
+                mock_smtp.assert_not_called()
+
+            # 2. Persistent SMTPException -> 3 attempts, saved to outbox/; next success flushes outbox/
+            env_ok = {**base_env, "TARGET_EMAIL": "a@example.com, b@example.com"}
+            with patch.dict(os.environ, env_ok), \
+                 patch("smtplib.SMTP_SSL", side_effect=smtplib.SMTPServerDisconnected("down")) as mock_smtp:
+                res_fail = mdr.send_milestone_report("Retry Test", "plain", "<p>html</p>", sleep_fn=lambda _: None)
+                self.assertFalse(res_fail)
+                self.assertEqual(mock_smtp.call_count, 3)
+                queued = glob.glob(os.path.join(td, "*.eml"))
+                self.assertEqual(len(queued), 1)
+
+            # 3. Attempt 1 fails, Attempt 2 succeeds -> flushes outbox + sends new message with Date & Message-ID
+            sent_msgs = []
+            good_srv = MagicMock()
+            good_srv.__enter__ = MagicMock(return_value=good_srv)
+            good_srv.__exit__ = MagicMock(return_value=False)
+            good_srv.send_message.side_effect = lambda m, **kw: sent_msgs.append(m)
+
+            with patch.dict(os.environ, env_ok), \
+                 patch("smtplib.SMTP_SSL", side_effect=[good_srv, smtplib.SMTPException("blip"), good_srv]):
+                res_ok = mdr.send_milestone_report("SuTrAna ₹25,648 📊", "plain", "<p>html</p>", sleep_fn=lambda _: None)
+                self.assertTrue(res_ok)
+                self.assertEqual(glob.glob(os.path.join(td, "*.eml")), [])
+                self.assertEqual(len(sent_msgs), 2)
+                new_msg = sent_msgs[-1]
+                self.assertIsNotNone(new_msg["Date"])
+                self.assertIsNotNone(new_msg["Message-ID"])
+                self.assertEqual(new_msg["To"], "a@example.com, b@example.com")
+
+            # 4. SMTPAuthenticationError must NOT retry (only 1 attempt)
+            with patch.dict(os.environ, env_ok), \
+                 patch("smtplib.SMTP_SSL", side_effect=smtplib.SMTPAuthenticationError(535, b"bad auth")) as mock_auth:
+                res_auth = mdr.send_milestone_report("Auth Fail", "plain", "<p>html</p>", sleep_fn=lambda _: None)
+                self.assertFalse(res_auth)
+                self.assertEqual(mock_auth.call_count, 1)
+
+            # 5. EMAIL_SCHEDULE entries are valid HH:MM AM/PM strings
+            self.assertEqual(len(mdr.EMAIL_SCHEDULE), 12)
+            for slot in mdr.EMAIL_SCHEDULE:
+                datetime.strptime(slot, "%I:%M %p")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

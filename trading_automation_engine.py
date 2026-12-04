@@ -1435,7 +1435,6 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 class FullSpectrumTradingEngine:
     def __init__(self, target_email: Optional[str] = None):
         self.target_email = (target_email if target_email is not None else os.getenv("TARGET_EMAIL", "")).strip()
-        self.target_email = target_email
         self.pipeline = UnifiedMarketPipeline()
         print(f"[ENGINE ACTIVE] Linked Target Recipient: {self.target_email}")
 

@@ -24,6 +24,7 @@ logs/
 
 # Generated reports (can be regenerated; large and date-stamped)
 reports/
+outbox/
 
 # Python artifacts
 __pycache__/
