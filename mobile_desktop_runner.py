@@ -631,51 +631,127 @@ EMAIL_SCHEDULE = [
     "02:00 PM", "02:15 PM", "03:00 PM", "03:30 PM", "04:30 PM", "08:45 PM"
 ]
 
-def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None):
-    """Dispatches milestone audit report to configured recipient with detailed telemetry."""
+def _is_valid_email_addr(addr: str) -> bool:
+    """Basic structural check for an email address before opening SMTP."""
+    if not addr or "@" not in addr or any(ch.isspace() for ch in addr):
+        return False
+    local, domain = addr.split("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+
+
+def _send_mime_with_retries(
+    msg_obj,
+    recipients_list: list,
+    sender: str,
+    password: str,
+    smtp_host: str,
+    smtp_port: int,
+    max_attempts: int = 3,
+    sleep_fn=None,
+):
+    """Sends a MIME message over SMTP_SSL with TLS context and exponential backoff (never retries auth errors)."""
+    import ssl
+    _sleep = sleep_fn or time.sleep
+    ssl_ctx = ssl.create_default_context()
+    last_exc = None
+    for attempt in range(max_attempts):
+        try:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12, context=ssl_ctx) as server:
+                server.login(sender, password)
+                server.send_message(msg_obj, from_addr=sender, to_addrs=recipients_list)
+            return
+        except smtplib.SMTPAuthenticationError:
+            raise
+        except (smtplib.SMTPException, OSError) as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                _sleep(2 ** attempt)
+    if last_exc is not None:
+        raise last_exc
+
+
+def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, sleep_fn=None):
+    """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue."""
+    import email
+    import email.utils
+    import uuid
+
     sender = (os.getenv("MAIL_SENDER") or os.getenv("SENDER_EMAIL") or "").strip()
     raw_password = (os.getenv("MAIL_PASSWORD") or os.getenv("SENDER_APP_PASSWORD") or "").strip()
     password = raw_password.replace(" ", "")
     target = os.getenv("TARGET_EMAIL", "").strip()
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     smtp_port = int(os.getenv("SMTP_PORT", "465"))
+    outbox_dir = os.getenv("SUTRANA_OUTBOX_DIR", "outbox").strip() or "outbox"
+    max_attach_bytes = 20 * 1024 * 1024
 
-    if not sender or not password:
-        log_telemetry("EMAIL_STATUS", f"SKIPPED - Credentials not set in .env. Target: {target}", level="WARN")
-        return
+    recipients = [r.strip() for r in target.split(",") if r.strip()]
+    if not recipients or not all(_is_valid_email_addr(r) for r in recipients):
+        log_telemetry("EMAIL_STATUS", "SKIPPED - Invalid or blank TARGET_EMAIL in .env.", level="WARN")
+        return False
+
+    if not sender or not password or not _is_valid_email_addr(sender):
+        log_telemetry("EMAIL_STATUS", f"SKIPPED - Sender credentials not set in .env. Target: {', '.join(recipients)}", level="WARN")
+        return False
+
+    # Flush any previously queued .eml messages in outbox/ before sending the new report
+    if os.path.isdir(outbox_dir):
+        for eml_path in sorted(glob.glob(os.path.join(outbox_dir, "*.eml"))):
+            try:
+                with open(eml_path, "rb") as ef:
+                    queued_msg = email.message_from_bytes(ef.read())
+                q_to = [r.strip() for r in str(queued_msg.get("To", "")).split(",") if r.strip()] or recipients
+                _send_mime_with_retries(queued_msg, q_to, sender, password, smtp_host, smtp_port, sleep_fn=sleep_fn)
+                os.remove(eml_path)
+                log_telemetry("EMAIL_OUTBOX", f"Resent queued outbox message: {os.path.basename(eml_path)}", level="SUCCESS")
+            except Exception as q_exc:
+                log_telemetry("EMAIL_OUTBOX", f"Queued outbox resend deferred ({os.path.basename(eml_path)}): {q_exc}", level="WARN")
 
     start_t = time.time()
+    domain_part = sender.split("@", 1)[1] if "@" in sender else "sutrana.local"
+    msg = MIMEMultipart("mixed")
+    msg["Subject"] = subject
+    msg["From"] = f"SuTrAna - Sunil's Trade Analyzer <{sender}>"
+    msg["To"] = ", ".join(recipients)
+    msg["Date"] = email.utils.formatdate(localtime=True)
+    msg["Message-ID"] = email.utils.make_msgid(domain=domain_part)
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(md_text, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+    msg.attach(alt)
+
+    attached_names = []
+    if attachments:
+        for filepath in attachments:
+            if os.path.exists(filepath):
+                fsize = os.path.getsize(filepath)
+                fname = os.path.basename(filepath)
+                if fsize > max_attach_bytes:
+                    log_telemetry("EMAIL_ATTACHMENT_SKIP", f"Skipped oversized attachment {fname} ({fsize} bytes > 20 MB).", level="WARN")
+                    continue
+                with open(filepath, "rb") as f:
+                    part = MIMEApplication(f.read(), Name=fname)
+                    part["Content-Disposition"] = f'attachment; filename="{fname}"'
+                    msg.attach(part)
+                    attached_names.append(fname)
+
     try:
-        msg = MIMEMultipart("mixed")
-        msg["Subject"] = subject
-        msg["From"] = f"SuTrAna - Sunil's Trade Analyzer <{sender}>"
-        msg["To"] = target
-
-        alt = MIMEMultipart("alternative")
-        alt.attach(MIMEText(md_text, "plain", "utf-8"))
-        alt.attach(MIMEText(html_body, "html", "utf-8"))
-        msg.attach(alt)
-
-        attached_names = []
-        if attachments:
-            for filepath in attachments:
-                if os.path.exists(filepath):
-                    with open(filepath, "rb") as f:
-                        fname = os.path.basename(filepath)
-                        part = MIMEApplication(f.read(), Name=fname)
-                        part["Content-Disposition"] = f'attachment; filename="{fname}"'
-                        msg.attach(part)
-                        attached_names.append(fname)
-
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) as server:
-            server.login(sender, password)
-            server.send_message(msg)
-        
+        _send_mime_with_retries(msg, recipients, sender, password, smtp_host, smtp_port, sleep_fn=sleep_fn)
         latency = round(time.time() - start_t, 2)
-        log_telemetry("EMAIL_STATUS", f"SUCCESS - Delivered to {target} | Attachments: {attached_names} | Latency: {latency}s | Host: {smtp_host}:{smtp_port}", level="SUCCESS")
+        log_telemetry("EMAIL_STATUS", f"SUCCESS - Delivered to {', '.join(recipients)} | Attachments: {attached_names} | Latency: {latency}s | Host: {smtp_host}:{smtp_port}", level="SUCCESS")
+        return True
     except Exception as e:
         latency = round(time.time() - start_t, 2)
-        log_telemetry("EMAIL_STATUS", f"FAILED - Could not deliver to {target}: {e} (after {latency}s)", level="ERROR")
+        os.makedirs(outbox_dir, exist_ok=True)
+        eml_file = os.path.join(outbox_dir, f"unsent_{int(time.time())}_{uuid.uuid4().hex[:8]}.eml")
+        try:
+            with open(eml_file, "wb") as out_f:
+                out_f.write(msg.as_bytes())
+        except OSError:
+            pass
+        log_telemetry("EMAIL_STATUS", f"FAILED - Queued to {eml_file} for {', '.join(recipients)}: {e} (after {latency}s)", level="ERROR")
+        return False
 
 def start_local_dashboard():
     """Starts a non-blocking background HTTP server to host webapp_dashboard.html.
