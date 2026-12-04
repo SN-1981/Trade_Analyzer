@@ -2871,6 +2871,50 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_77_vix_enhanced_forecast_bands_and_macro_strangle_width(self):
+        """VIX scales overnight forecast bands, multi-horizon strike sigma, and macro strangle width."""
+        from forecast_engine import ForecastEngine
+        from derivatives_engine import DerivativesEngine
+
+        fc_low = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25600.0,
+            nifty_fut=25640.0,
+            basis=40.0,
+            gift_nifty_price=25620.0,
+            global_macro={},
+            iv_skew=1.0,
+            india_vix=11.0,
+        )
+        fc_high = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25600.0,
+            nifty_fut=25640.0,
+            basis=40.0,
+            gift_nifty_price=25620.0,
+            global_macro={},
+            iv_skew=1.0,
+            india_vix=24.0,
+        )
+        band_low = fc_low["predicted_band_high"] - fc_low["predicted_band_low"]
+        band_high = fc_high["predicted_band_high"] - fc_high["predicted_band_low"]
+        self.assertGreater(band_high, band_low)
+        self.assertEqual(fc_high["vix_used"], 24.0)
+        self.assertGreater(fc_high["effective_sigma_pts"], fc_low["effective_sigma_pts"])
+
+        chain = []
+        for s in range(24500, 26800, 100):
+            chain.append({"strike": s, "option_type": "CE", "ltp": max(5.0, (26800 - s) * 0.1), "oi": 100000})
+            chain.append({"strike": s, "option_type": "PE", "ltp": max(5.0, (s - 24500) * 0.1), "oi": 100000})
+        horizons = {"WK1_NEXT": {"expiry": "2026-12-10", "dte": 7, "chain": chain}}
+        mh_low = ForecastEngine.build_forward_horizon_analysis(25600.0, horizons, daily_sigma=0.008, india_vix=11.0)
+        mh_high = ForecastEngine.build_forward_horizon_analysis(25600.0, horizons, daily_sigma=0.008, india_vix=26.0)
+        self.assertGreater(mh_high["strike_forecasts"][0]["daily_sigma"], mh_low["strike_forecasts"][0]["daily_sigma"])
+        self.assertGreater(mh_high["strike_forecasts"][0]["ce_strike"], mh_low["strike_forecasts"][0]["ce_strike"])
+
+        reg_low = DerivativesEngine.evaluate_macro_regime(india_vix=11.5)
+        reg_high = DerivativesEngine.evaluate_macro_regime(india_vix=19.0)
+        self.assertLess(reg_low["strangle_width_multiplier"], 1.0)
+        self.assertGreater(reg_high["strangle_width_multiplier"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

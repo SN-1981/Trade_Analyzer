@@ -1558,6 +1558,20 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         options_legs=options_legs,
         realized_fno_net=_realized_fno_net,
     )
+    macro_vix_regime: Dict[str, Any] = {}
+    effective_width_scale = float(self_healing.get("width_scale", 1.15))
+    if live_vix_val is not None:
+        try:
+            macro_vix_regime = derivatives_engine.evaluate_macro_regime(india_vix=live_vix_val)
+            _vix_w_mult = float(macro_vix_regime.get("strangle_width_multiplier", 1.0))
+            effective_width_scale = round(max(0.85, min(1.50, effective_width_scale * _vix_w_mult)), 3)
+            log_telemetry(
+                "MACRO_VIX_REGIME",
+                f"VIX {live_vix_val:.2f} -> {macro_vix_regime.get('vix_regime')} | Strangle width mult: {_vix_w_mult:.2f}x (effective scale: {effective_width_scale:.3f}x)",
+                level="INFO",
+            )
+        except Exception:
+            pass
     feedback["self_healing"] = self_healing
     if self_healing.get("reasons"):
         log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(self_healing["reasons"]))
@@ -1599,7 +1613,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                         banknifty_spot,
                         underlying=_hu,
                         option_types=[_hot],
-                        width_scale=float(self_healing.get("width_scale", 1.15)),
+                        width_scale=effective_width_scale,
                     )
 
     # 3b. Anti-Churn Single-Wing Defensive Roll (Delta >= 0.35, >=50% OTM buffer consumed, or >=2.0x credit hard stop)
@@ -1662,7 +1676,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                     banknifty_spot,
                     underlying=_u_norm,
                     option_types=[_ot],
-                    width_scale=float(self_healing.get("width_scale", 1.15)),
+                    width_scale=effective_width_scale,
                 )
                 _rolled_any = True
             else:
@@ -1948,7 +1962,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             futures_buildup=fut_buildup,
             vwap_spread_pct=n_vwap_spread,
             pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
-            close_series=hist_closes
+            close_series=hist_closes,
+            india_vix=live_vix_val,
         )
         # ENH-09: Activate Walk-Forward OLS audit when >=5 clean eval pairs exist
         try:

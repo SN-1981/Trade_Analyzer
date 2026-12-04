@@ -283,7 +283,8 @@ class ForecastEngine:
         gann_reference_price: float = GANN_DEFAULT_REFERENCE,
         gann_rings_out: int = GANN_DEFAULT_RINGS,
         gann_tolerance_pct: float = GANN_TOLERANCE_PCT,
-        close_series: Optional[List[float]] = None
+        close_series: Optional[List[float]] = None,
+        india_vix: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Generates overnight gap forecast at 08:45 PM IST for next-day opening (09:02 AM / 09:15 AM).
@@ -380,7 +381,19 @@ class ForecastEngine:
         )
         predicted_gap = round(raw_predicted_gap + gann_mod_pts, 2)
 
-        half_band = 0.50 * cls.DEFAULT_SIGMA * bw_factor
+        effective_sigma = cls.DEFAULT_SIGMA
+        _vix_used = None
+        if india_vix is not None:
+            try:
+                _v = float(india_vix)
+                if _v > 0:
+                    _v_clamped = max(8.0, min(60.0, _v))
+                    _vix_sigma_pts = float(nifty_spot) * (_v_clamped / 100.0) / math.sqrt(252.0)
+                    effective_sigma = round(0.65 * cls.DEFAULT_SIGMA + 0.35 * _vix_sigma_pts, 2)
+                    _vix_used = round(_v, 2)
+            except (TypeError, ValueError):
+                pass
+        half_band = 0.50 * effective_sigma * bw_factor
         band_low = round(nifty_spot + predicted_gap - half_band, 2)
         band_high = round(nifty_spot + predicted_gap + half_band, 2)
 
@@ -422,6 +435,8 @@ class ForecastEngine:
             "band_width_factor": bw_factor,
             "fld_value": cycle_info.get("fld_value"),
             "fld_opening_bias": cycle_info.get("fld_opening_bias"),
+            "vix_used": _vix_used,
+            "effective_sigma_pts": effective_sigma,
             "status": "PENDING"
         }
 
@@ -1003,7 +1018,13 @@ class ForecastEngine:
         sigma = max(0.003, min(0.035, float(daily_sigma or 0.008)))
         h_exp = max(0.35, min(0.75, float(hurst_h or 0.5)))
         mult = max(0.85, min(1.30, float(safety_multiplier or 1.0)))
+        _has_live_vix = india_vix is not None and float(india_vix or 0.0) > 0
         vix_iv = max(0.08, min(0.45, float(india_vix or 15.0) / 100.0))
+        if _has_live_vix:
+            vix_daily_sigma = max(0.003, min(0.035, vix_iv / math.sqrt(252.0)))
+            effective_sigma = 0.65 * sigma + 0.35 * vix_daily_sigma
+        else:
+            effective_sigma = sigma
 
         strike_forecasts: List[Dict[str, Any]] = []
         far_walls: List[Dict[str, Any]] = []
@@ -1044,8 +1065,8 @@ class ForecastEngine:
                 })
                 continue
 
-            # Hurst-scaled expected range for WK1 / WK2 / M1
-            expected_move = float(spot_price) * sigma * (dte ** h_exp) * 1.45 * mult
+            # Hurst-scaled + VIX-blended expected range for WK1 / WK2 / M1
+            expected_move = float(spot_price) * effective_sigma * (dte ** h_exp) * 1.45 * mult
             target_ce = float(spot_price) + expected_move
             target_pe = float(spot_price) - expected_move
 
@@ -1081,7 +1102,8 @@ class ForecastEngine:
                 "dte": dte,
                 "spot_at_forecast": round(float(spot_price), 2),
                 "hurst_h": round(h_exp, 3),
-                "daily_sigma": round(sigma, 5),
+                "daily_sigma": round(effective_sigma, 5),
+                "vix_iv": round(vix_iv, 4),
                 "safety_multiplier": round(mult, 2),
                 "ce_strike": float(best_ce["strike"]),
                 "pe_strike": float(best_pe["strike"]),
