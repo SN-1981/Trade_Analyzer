@@ -2424,43 +2424,31 @@ def _run_phase_render_and_dispatch(
     )
 
 
-def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
-    """
-    Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
-    writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
-    """
-    # 0-1. Ingest phase
-    _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
-    nifty_spot = _ing["nifty_spot"]
-    banknifty_spot = _ing["banknifty_spot"]
-    mcp_data = _ing["mcp_data"]
-    data_is_stale = _ing["data_is_stale"]
-    data_source_label = _ing["data_source_label"]
-    mcp_timestamp = _ing["mcp_timestamp"]
-    is_trading_day = _ing["is_trading_day"]
-    session_desc = _ing["session_desc"]
-    options_legs = _ing["options_legs"]
-    heavyweights = _ing["heavyweights"]
-    swing_assets = _ing["swing_assets"]
-
-    # 2. Mark phase (stocks + options + expiry settlement)
-    heavyweights, swing_assets = _run_phase_mark_stocks(heavyweights, swing_assets, mcp_data, is_trading_day)
-    options_legs = _run_phase_mark_options(nifty_spot, banknifty_spot, mcp_data)
-
+def _run_phase_derivatives_and_feedback(
+    interval_num: int,
+    timestamp_str: str,
+    nifty_spot: float,
+    banknifty_spot: float,
+    mcp_data: Dict[str, Any],
+    data_source_label: str,
+    mcp_timestamp: str,
+    options_legs: List[Dict[str, Any]],
+    heavyweights: List[Dict[str, Any]],
+    swing_assets: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """V-28: Evaluate technicals, VIX regime, derivatives buildup, Greeks, and inter-interval feedback."""
     live_vix = mcp_data.get("india_vix") or "NO_DATA"
     macro = {
-        "brent_crude": "$89.15 / bbl", 
-        "us_10y": "4.21%", 
+        "brent_crude": "$89.15 / bbl",
+        "us_10y": "4.21%",
         "dxy": "103.95",
         "india_vix": f"{live_vix}",
         "vix_source": "LIVE_MCP" if live_vix != "NO_DATA" else "MISSING_NO_DATA",
     }
 
-    # FIX C1 — Inject honest data-source label into push_summary_note / report header
     base_push_note = f"Closing Finality Verified | SRC: {data_source_label}"
     market_radar_note = f"Source: {data_source_label} | As of: {mcp_timestamp}"
 
-    # Phase F: Inter-Interval Feedback & Learning Loop
     from interval_feedback_loop import feedback_loop
     from technical_indicators import technical_engine
     from options_greeks import options_greeks_engine
@@ -2476,7 +2464,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "bank_nifty": banknifty_tech
     }
 
-    # V-16: Never silently default missing India VIX to 15.5
     raw_vix = mcp_data.get("india_vix")
     live_vix_val = None
     vix_source = "MISSING_NO_DATA"
@@ -2497,7 +2484,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         default_vix=live_vix_val if live_vix_val is not None else 0.0
     )
 
-    # Phase 2: Quantitative Derivatives & Directional Confluence Architecture (Phase U - TODO-U1 to TODO-U5)
     from derivatives_engine import derivatives_engine
     from adaptive_thresholds_engine import adaptive_threshold_engine
     from forecast_engine import forecast_engine
@@ -2506,7 +2492,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     current_date_str = get_ist_now().strftime("%Y-%m-%d")
     time_tag = get_24h_time_tag(timestamp_str)
 
-    # 1. Capture Derivatives Snapshot (Futures Basis & CoC)
     nifty_fut_val = mcp_data.get("nifty_fut", round(nifty_spot + 35.0, 2))
     bn_fut_val = mcp_data.get("banknifty_fut", round(banknifty_spot + 110.0, 2))
     n_basis = derivatives_engine.compute_basis(nifty_fut_val, nifty_spot)
@@ -2514,7 +2499,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     n_coc = derivatives_engine.compute_cost_of_carry(nifty_fut_val, nifty_spot, dte_days=7.0)
     bn_coc = derivatives_engine.compute_cost_of_carry(bn_fut_val, banknifty_spot, dte_days=7.0)
 
-    # 2. Futures 4-Quadrant Buildup & Strike-Wise OI Matrix & Heavyweights Confluence
     prior_state = feedback_loop.get_prior_interval_state()
     prev_nifty_fut = float((prior_state or {}).get("nifty_fut", nifty_fut_val))
     prev_nifty_oi = float((prior_state or {}).get("nifty_fut_oi", 0.0))
@@ -2542,7 +2526,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     _, opt_sum_pre = CanonicalReportAssembler.build_options_matrix_table(options_legs)
     _, swing_sum_pre = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
-    # ENH-07: Seed 6-month Nifty 50 closes from bhavcopy MCP when DB has <60 daily bars
     hist_closes = []
     try:
         hist_closes = portfolio.get_historical_nifty_closes(limit=180)
@@ -2605,6 +2588,116 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     feedback_loop.append_journal(feedback)
     if feedback.get("has_prior"):
         log_telemetry("FEEDBACK_LOOP", f"Inter-interval retrospective computed vs {feedback.get('prev_timestamp')}: {feedback.get('summary')}")
+
+    return {
+        "macro": macro,
+        "base_push_note": base_push_note,
+        "market_radar_note": market_radar_note,
+        "feedback_loop": feedback_loop,
+        "options_greeks_engine": options_greeks_engine,
+        "derivatives_engine": derivatives_engine,
+        "adaptive_threshold_engine": adaptive_threshold_engine,
+        "forecast_engine": forecast_engine,
+        "stock_action_engine": stock_action_engine,
+        "nifty_ohlc": nifty_ohlc,
+        "banknifty_ohlc": banknifty_ohlc,
+        "nifty_tech": nifty_tech,
+        "banknifty_tech": banknifty_tech,
+        "tech_bundle": tech_bundle,
+        "live_vix_val": live_vix_val,
+        "vix_source": vix_source,
+        "portfolio_greeks": portfolio_greeks,
+        "current_date_str": current_date_str,
+        "time_tag": time_tag,
+        "nifty_fut_val": nifty_fut_val,
+        "bn_fut_val": bn_fut_val,
+        "n_basis": n_basis,
+        "bn_basis": bn_basis,
+        "n_coc": n_coc,
+        "bn_coc": bn_coc,
+        "curr_nifty_oi": curr_nifty_oi,
+        "fut_buildup": fut_buildup,
+        "chain_data": chain_data,
+        "strike_oi_analysis": strike_oi_analysis,
+        "heavyweights_confluence": heavyweights_confluence,
+        "hist_closes": hist_closes,
+        "feedback": feedback,
+        "self_healing": self_healing,
+        "effective_width_scale": effective_width_scale,
+        "feedback_md": feedback_md,
+    }
+
+
+def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
+    """
+    Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
+    writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
+    """
+    # 0-1. Ingest phase
+    _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
+    nifty_spot = _ing["nifty_spot"]
+    banknifty_spot = _ing["banknifty_spot"]
+    mcp_data = _ing["mcp_data"]
+    data_is_stale = _ing["data_is_stale"]
+    data_source_label = _ing["data_source_label"]
+    mcp_timestamp = _ing["mcp_timestamp"]
+    is_trading_day = _ing["is_trading_day"]
+    session_desc = _ing["session_desc"]
+    options_legs = _ing["options_legs"]
+    heavyweights = _ing["heavyweights"]
+    swing_assets = _ing["swing_assets"]
+
+    # 2. Mark phase (stocks + options + expiry settlement)
+    heavyweights, swing_assets = _run_phase_mark_stocks(heavyweights, swing_assets, mcp_data, is_trading_day)
+    options_legs = _run_phase_mark_options(nifty_spot, banknifty_spot, mcp_data)
+
+    # Phase F & Phase 2: Technicals, VIX regime, derivatives buildup, Greeks, & feedback
+    _df = _run_phase_derivatives_and_feedback(
+        interval_num=interval_num,
+        timestamp_str=timestamp_str,
+        nifty_spot=nifty_spot,
+        banknifty_spot=banknifty_spot,
+        mcp_data=mcp_data,
+        data_source_label=data_source_label,
+        mcp_timestamp=mcp_timestamp,
+        options_legs=options_legs,
+        heavyweights=heavyweights,
+        swing_assets=swing_assets,
+    )
+    macro = _df["macro"]
+    base_push_note = _df["base_push_note"]
+    feedback_loop = _df["feedback_loop"]
+    options_greeks_engine = _df["options_greeks_engine"]
+    derivatives_engine = _df["derivatives_engine"]
+    adaptive_threshold_engine = _df["adaptive_threshold_engine"]
+    forecast_engine = _df["forecast_engine"]
+    stock_action_engine = _df["stock_action_engine"]
+    nifty_ohlc = _df["nifty_ohlc"]
+    banknifty_ohlc = _df["banknifty_ohlc"]
+    nifty_tech = _df["nifty_tech"]
+    banknifty_tech = _df["banknifty_tech"]
+    tech_bundle = _df["tech_bundle"]
+    live_vix_val = _df["live_vix_val"]
+    vix_source = _df["vix_source"]
+    portfolio_greeks = _df["portfolio_greeks"]
+    current_date_str = _df["current_date_str"]
+    time_tag = _df["time_tag"]
+    nifty_fut_val = _df["nifty_fut_val"]
+    bn_fut_val = _df["bn_fut_val"]
+    n_basis = _df["n_basis"]
+    bn_basis = _df["bn_basis"]
+    n_coc = _df["n_coc"]
+    bn_coc = _df["bn_coc"]
+    curr_nifty_oi = _df["curr_nifty_oi"]
+    fut_buildup = _df["fut_buildup"]
+    chain_data = _df["chain_data"]
+    strike_oi_analysis = _df["strike_oi_analysis"]
+    heavyweights_confluence = _df["heavyweights_confluence"]
+    hist_closes = _df["hist_closes"]
+    feedback = _df["feedback"]
+    self_healing = _df["self_healing"]
+    effective_width_scale = _df["effective_width_scale"]
+    feedback_md = _df["feedback_md"]
 
     # 3. Proactive Strangle Defense & Asymmetric Wing Roll Execution (Phase U - TODO-U5 & TODO-U6)
     options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _run_phase_options_defense_and_rolls(
