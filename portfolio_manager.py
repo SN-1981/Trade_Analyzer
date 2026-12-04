@@ -115,7 +115,7 @@ class PortfolioManager:
             # 2. Options legs table (First-Class Schema - Phase B1)
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS options_legs (
-                name TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
                 underlying TEXT DEFAULT 'NIFTY',
                 expiry_date TEXT DEFAULT '',
                 strike_price REAL DEFAULT 0.0,
@@ -131,16 +131,60 @@ class PortfolioManager:
                 status TEXT DEFAULT 'ACTIVE',
                 entered_at TEXT DEFAULT '',
                 updated_at TEXT NOT NULL,
-                instrument_id TEXT DEFAULT ''
+                instrument_id TEXT DEFAULT '',
+                horizon_tag TEXT DEFAULT 'W0',
+                execution_mode TEXT DEFAULT 'ACTIVE',
+                PRIMARY KEY (name, entered_at)
             )
             """)
-            _ol_cols = {r[1] for r in cursor.execute("PRAGMA table_info(options_legs)").fetchall()}
+            _ol_info = cursor.execute("PRAGMA table_info(options_legs)").fetchall()
+            _ol_cols = {r[1] for r in _ol_info}
             if "entered_at" not in _ol_cols:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN entered_at TEXT DEFAULT ''")
             if "horizon_tag" not in _ol_cols:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN horizon_tag TEXT DEFAULT 'W0'")
             if "execution_mode" not in _ol_cols:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN execution_mode TEXT DEFAULT 'ACTIVE'")
+            # V-52: Migrate legacy single-column PK (name) -> composite PK (name, entered_at)
+            _ol_pk_cols = [r[1] for r in sorted(_ol_info, key=lambda x: x[5]) if r[5] > 0]
+            if _ol_pk_cols == ["name"]:
+                cursor.execute("""
+                CREATE TABLE IF NOT EXISTS options_legs_v52 (
+                    name TEXT NOT NULL,
+                    underlying TEXT DEFAULT 'NIFTY',
+                    expiry_date TEXT DEFAULT '',
+                    strike_price REAL DEFAULT 0.0,
+                    option_type TEXT DEFAULT 'CE',
+                    lots INTEGER DEFAULT 1,
+                    lot_size INTEGER NOT NULL,
+                    lot_qty INTEGER NOT NULL,
+                    entry_prem REAL NOT NULL,
+                    prev_prem REAL NOT NULL,
+                    curr_prem REAL NOT NULL,
+                    min_margin_inr REAL NOT NULL,
+                    action TEXT NOT NULL,
+                    status TEXT DEFAULT 'ACTIVE',
+                    entered_at TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    instrument_id TEXT DEFAULT '',
+                    horizon_tag TEXT DEFAULT 'W0',
+                    execution_mode TEXT DEFAULT 'ACTIVE',
+                    PRIMARY KEY (name, entered_at)
+                )
+                """)
+                cursor.execute("""
+                INSERT OR IGNORE INTO options_legs_v52
+                (name, underlying, expiry_date, strike_price, option_type, lots, lot_size, lot_qty,
+                 entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, entered_at, updated_at,
+                 instrument_id, horizon_tag, execution_mode)
+                SELECT name, underlying, expiry_date, strike_price, option_type, lots, lot_size, lot_qty,
+                       entry_prem, prev_prem, curr_prem, min_margin_inr, action, status,
+                       COALESCE(NULLIF(entered_at, ''), updated_at, ''), updated_at,
+                       COALESCE(instrument_id, ''), COALESCE(horizon_tag, 'W0'), COALESCE(execution_mode, 'ACTIVE')
+                FROM options_legs
+                """)
+                cursor.execute("DROP TABLE options_legs")
+                cursor.execute("ALTER TABLE options_legs_v52 RENAME TO options_legs")
 
             # 3. Trade audit history log
             cursor.execute("""
@@ -1502,11 +1546,17 @@ class PortfolioManager:
                 _u_leg = str(leg[9]).upper()
                 _htag = horizon_tag or ("M1" if "BANK" in _u_leg else "W0")
                 cur.execute("""
-                INSERT OR REPLACE INTO options_legs
+                INSERT INTO options_legs
                 (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
                  underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at,
                  horizon_tag, execution_mode)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                ON CONFLICT(name, entered_at) DO UPDATE SET
+                    curr_prem = excluded.curr_prem,
+                    prev_prem = excluded.prev_prem,
+                    updated_at = excluded.updated_at,
+                    status = excluded.status,
+                    action = excluded.action
                 """, leg + (now_str, _htag))
             c.commit()
 
@@ -1691,10 +1741,16 @@ class PortfolioManager:
             new_leg_name = f"{'Bank Nifty' if 'BANK' in underlying.upper() else 'Nifty'} {int(new_strike):,} PE"
 
             cur.execute("""
-            INSERT OR REPLACE INTO options_legs
+            INSERT INTO options_legs
             (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
              underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(name, entered_at) DO UPDATE SET
+                curr_prem = excluded.curr_prem,
+                prev_prem = excluded.prev_prem,
+                updated_at = excluded.updated_at,
+                status = excluded.status,
+                action = excluded.action
             """, (
                 new_leg_name, lot_qty, new_prem, new_prem, new_prem, min_margin, "ACTIVE", "ACTIVE", now_str,
                 underlying.upper(), c_pe.get("expiry"), new_strike, "PE", 1, lot_size, c_pe.get("instrument_id", ""), now_str

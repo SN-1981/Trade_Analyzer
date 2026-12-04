@@ -3418,6 +3418,45 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(old_ce["entry_prem"], 55.0)
             self.assertEqual(old_ce["instrument_id"], "NFO:OLD")
 
+    def test_87_v52_options_legs_composite_key_preserves_history(self):
+        """V-52: Composite key (name, entered_at) preserves both rows when re-entering the same strike."""
+        import sqlite3
+        import tempfile
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            db_p = os.path.join(td, "v52.db")
+            # Simulate a legacy DB with single-column PRIMARY KEY (name)
+            with sqlite3.connect(db_p) as conn:
+                conn.execute("""
+                CREATE TABLE options_legs (
+                    name TEXT PRIMARY KEY, underlying TEXT, expiry_date TEXT, strike_price REAL,
+                    option_type TEXT, lots INTEGER, lot_size INTEGER NOT NULL, lot_qty INTEGER NOT NULL,
+                    entry_prem REAL NOT NULL, prev_prem REAL NOT NULL, curr_prem REAL NOT NULL,
+                    min_margin_inr REAL NOT NULL, action TEXT NOT NULL, status TEXT DEFAULT 'ACTIVE',
+                    entered_at TEXT DEFAULT '', updated_at TEXT NOT NULL, instrument_id TEXT DEFAULT ''
+                )
+                """)
+                conn.execute(
+                    "INSERT INTO options_legs VALUES ('Nifty 26,000 CE', 'NIFTY', '2026-12-08', 26000.0, 'CE', 1, 65, 65, 80.0, 80.0, 40.0, 150000.0, 'ARCHIVED', 'ARCHIVED', '2026-12-04 09:30:00', '2026-12-04 10:30:00', 'NFO:1')"
+                )
+                conn.commit()
+
+            pm = PortfolioManager(db_path=db_p)
+            with pm._get_connection() as conn:
+                conn.execute(
+                    """INSERT INTO options_legs
+                    (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                     underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at, horizon_tag, execution_mode)
+                    VALUES ('Nifty 26,000 CE', 65, 92.0, 92.0, 92.0, 150000.0, 'ACTIVE', 'ACTIVE', '2026-12-04 13:00:00',
+                            'NIFTY', '2026-12-08', 26000.0, 'CE', 1, 65, 'NFO:1', '2026-12-04 13:00:00', 'W0', 'ACTIVE')"""
+                )
+                conn.commit()
+                rows = conn.execute("SELECT name, status, entered_at, entry_prem FROM options_legs WHERE name = 'Nifty 26,000 CE' ORDER BY entered_at").fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0][1], "ARCHIVED")
+            self.assertEqual(rows[1][1], "ACTIVE")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
