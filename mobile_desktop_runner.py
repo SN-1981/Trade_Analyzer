@@ -629,7 +629,7 @@ def get_or_create_daily_output_dir(base_dir: str = REPORTS_BASE_DIR, target_dt: 
     return daily_path
 
 EMAIL_SCHEDULE = [
-    "09:02 AM", "09:10 AM", "10:00 AM", "11:00 AM", "12:00 PM", "01:00 PM",
+    "09:02 AM", "09:10 AM", "09:20 AM", "10:00 AM", "11:00 AM", "12:00 PM", "01:00 PM",
     "02:00 PM", "02:15 PM", "03:00 PM", "03:30 PM", "04:30 PM", "08:45 PM"
 ]
 
@@ -757,6 +757,128 @@ def build_email_subject(
             sub_parts.append(", ".join(sig_list))
 
     return " | ".join(sub_parts)
+
+
+def evaluate_event_alerts(
+    nifty_spot: float,
+    banknifty_spot: float,
+    options_legs: Optional[List[Dict[str, Any]]] = None,
+    swing_assets: Optional[List[Dict[str, Any]]] = None,
+    heavyweights: Optional[List[Dict[str, Any]]] = None,
+    data_source_label: str = "MCP_BRIDGE",
+    today_iso: Optional[str] = None,
+    run_error: Optional[str] = None,
+    state_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    V-40: Evaluates immediate event alerts (strike proximity, delta breach, expiry day, stop hit,
+    data outage, failed run) and deduplicates unchanged states via a gitignored state file.
+    """
+    today_s = today_iso or get_ist_now().strftime("%Y-%m-%d")
+    candidates: List[Dict[str, Any]] = []
+
+    if run_error:
+        candidates.append({
+            "key": "failed_run:interval",
+            "severity": "CRITICAL",
+            "type": "failed_run",
+            "title": "Interval Run Failed",
+            "detail": str(run_error)[:200],
+            "fingerprint": str(run_error)[:80],
+        })
+
+    src_u = str(data_source_label or "").upper()
+    if nifty_spot <= 0 or banknifty_spot <= 0 or "STALE" in src_u or "NO_DATA" in src_u:
+        candidates.append({
+            "key": "data_outage:feed",
+            "severity": "CRITICAL",
+            "type": "data_outage",
+            "title": f"Data Feed Degraded ({data_source_label})",
+            "detail": f"Nifty={nifty_spot}, BankNifty={banknifty_spot}, Source={data_source_label}",
+            "fingerprint": f"{src_u}:{nifty_spot <= 0}:{banknifty_spot <= 0}",
+        })
+
+    for leg in (options_legs or []):
+        if str(leg.get("status", "ACTIVE")).upper() == "ARCHIVED":
+            continue
+        l_name = str(leg.get("name", "LEG"))
+        und = str(leg.get("underlying") or ("BANKNIFTY" if "Bank" in l_name else "NIFTY")).upper()
+        u_spot = banknifty_spot if "BANK" in und else nifty_spot
+        strike = float(leg.get("strike_price", 0.0) or 0.0)
+        exp = str(leg.get("expiry_date") or "")[:10]
+        delta_v = abs(float(leg.get("delta", leg.get("contract_delta", 0.0)) or 0.0))
+
+        if delta_v >= 0.35:
+            candidates.append({
+                "key": f"delta_breach:{l_name}",
+                "severity": "CRITICAL",
+                "type": "delta_breach",
+                "title": f"Delta Breach on {l_name} (|Δ|={delta_v:.2f})",
+                "detail": f"Spot={u_spot:.2f}, Strike={strike:.0f}, |Delta|={delta_v:.2f}",
+                "fingerprint": f"{strike:.0f}:{delta_v >= 0.45}",
+            })
+        elif strike > 0 and u_spot > 0 and abs(u_spot - strike) / strike <= 0.005:
+            candidates.append({
+                "key": f"strike_proximity:{l_name}",
+                "severity": "WARN",
+                "type": "strike_proximity",
+                "title": f"Strike Proximity Alert on {l_name}",
+                "detail": f"Spot={u_spot:.2f} within 0.5% of Strike={strike:.0f}",
+                "fingerprint": f"{strike:.0f}",
+            })
+
+        if exp and exp == today_s:
+            candidates.append({
+                "key": f"expiry_day:{l_name}:{exp}",
+                "severity": "WARN",
+                "type": "expiry_day",
+                "title": f"Expiry Day Contract: {l_name} ({exp})",
+                "detail": f"Contract {l_name} expires today ({exp}).",
+                "fingerprint": exp,
+            })
+
+    for eq in list(swing_assets or []) + list(heavyweights or []):
+        tkr = str(eq.get("ticker", "")).strip()
+        spot_v = float(eq.get("current_spot", 0.0) or 0.0)
+        floor_v = float(eq.get("safe_floor", 0.0) or 0.0)
+        if tkr and floor_v > 0 and spot_v > 0 and spot_v < floor_v:
+            candidates.append({
+                "key": f"stop_hit:{tkr}",
+                "severity": "CRITICAL",
+                "type": "stop_hit",
+                "title": f"Stop Floor Hit: {tkr} (₹{spot_v:.2f} < ₹{floor_v:.2f})",
+                "detail": f"{tkr} spot ₹{spot_v:.2f} breached safe floor ₹{floor_v:.2f}",
+                "fingerprint": f"{floor_v:.2f}",
+            })
+
+    st_file = state_path or os.getenv("SUTRANA_ALERT_STATE_PATH", "alert_state.json")
+    prev_state: Dict[str, Any] = {}
+    try:
+        if os.path.exists(st_file):
+            with open(st_file, "r", encoding="utf-8") as sf:
+                loaded = json.load(sf)
+                if isinstance(loaded, dict):
+                    prev_state = loaded
+    except (OSError, json.JSONDecodeError, ValueError):
+        prev_state = {}
+
+    fired: List[Dict[str, Any]] = []
+    new_state: Dict[str, Any] = {}
+    for ev in candidates:
+        k = ev["key"]
+        fp = f"{ev['severity']}:{ev['fingerprint']}"
+        new_state[k] = fp
+        if prev_state.get(k) != fp:
+            ev["subject"] = f"[{ev['severity']}] SuTrAna Alert: {ev['title']}"
+            fired.append(ev)
+
+    try:
+        with open(st_file, "w", encoding="utf-8") as sf:
+            json.dump(new_state, sf, indent=2)
+    except OSError:
+        pass
+
+    return fired
 
 
 def _is_valid_email_addr(addr: str) -> bool:
@@ -2041,9 +2163,24 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     with open("current_interval.html", "w", encoding="utf-8") as f:
         f.write(html_content)
 
-    # Native alert
+    # Native alert & V-40 immediate event alerts (deduplicated)
     dispatch_native_alert(push_alert)
     log_telemetry("PUSH_ALERT", push_alert)
+    try:
+        _ev_alerts = evaluate_event_alerts(
+            nifty_spot=nifty_spot,
+            banknifty_spot=banknifty_spot,
+            options_legs=options_legs,
+            swing_assets=swing_assets,
+            heavyweights=heavyweights,
+            data_source_label=data_source_label,
+            today_iso=current_date_str,
+        )
+        for _ev in _ev_alerts:
+            log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
+            dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
+    except Exception as _ev_exc:
+        log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
 
     # Email on milestones & diagnostic test execution
     force_test_flag = any(arg in sys.argv for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))

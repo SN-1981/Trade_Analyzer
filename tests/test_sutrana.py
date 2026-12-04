@@ -299,9 +299,9 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         force_test_flag = any(arg in test_args for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
         self.assertTrue(force_test_flag)
 
-        # 3. Off-schedule timestamps (including 09:20 calibration & 05:59 PM) must not match
+        # 3. Off-schedule timestamp (05:59 PM) must not match; 09:20 AM calibration milestone is scheduled
         self.assertFalse(is_email_milestone("05:59 PM"))
-        self.assertFalse(is_email_milestone("09:20 AM"))
+        self.assertTrue(is_email_milestone("09:20 AM"))
 
     def test_13_index_pillars_tax_and_options_directives(self):
         """Verifies Index Pillars taxation accounting and Options loss-cutting strike migration directives."""
@@ -2449,7 +2449,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 self.assertEqual(mock_auth.call_count, 1)
 
             # 5. EMAIL_SCHEDULE entries are valid HH:MM AM/PM strings
-            self.assertEqual(len(mdr.EMAIL_SCHEDULE), 12)
+            self.assertEqual(len(mdr.EMAIL_SCHEDULE), 13)
             for slot in mdr.EMAIL_SCHEDULE:
                 datetime.strptime(slot, "%I:%M %p")
 
@@ -2658,6 +2658,62 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         html_out = convert_report_markdown_to_html(md)
         self.assertIn("not investment advice", html_out)
         self.assertIn("indicative estimates", html_out)
+
+    def test_73_v40_v41_v42_event_alerts_push_hardening_and_firebase(self):
+        """V-40..V-42: Event alert deduplication, safe push dispatch, and Firebase disabled-by-default."""
+        import sys
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        import mobile_desktop_runner as mdr
+        from trading_automation_engine import dispatch_native_alert
+        from portfolio_manager import PortfolioManager
+
+        # V-40: Event alerts fire once per new/changed state and dedupe on replay
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            st_p = os.path.join(td, "alert_state.json")
+            legs = [
+                {"name": "Nifty 25,650 CE", "underlying": "NIFTY", "strike_price": 25650.0, "expiry_date": "2026-12-04", "delta": 0.42, "status": "ACTIVE"},
+            ]
+            swings = [{"ticker": "TCS", "current_spot": 2400.0, "safe_floor": 2500.0}]
+            fired1 = mdr.evaluate_event_alerts(
+                nifty_spot=25640.0, banknifty_spot=63250.0, options_legs=legs, swing_assets=swings,
+                data_source_label="STALE_BRIDGE_CACHE", today_iso="2026-12-04", run_error="boom", state_path=st_p,
+            )
+            types1 = {e["type"] for e in fired1}
+            self.assertEqual(types1, {"failed_run", "data_outage", "delta_breach", "expiry_day", "stop_hit"})
+            self.assertTrue(all(e["subject"].startswith(("[CRITICAL]", "[WARN]")) for e in fired1))
+
+            # Replay with identical state -> deduplicated (0 alerts)
+            fired2 = mdr.evaluate_event_alerts(
+                nifty_spot=25640.0, banknifty_spot=63250.0, options_legs=legs, swing_assets=swings,
+                data_source_label="STALE_BRIDGE_CACHE", today_iso="2026-12-04", run_error="boom", state_path=st_p,
+            )
+            self.assertEqual(fired2, [])
+
+        # V-41: macOS passes alert as argv (no AppleScript interpolation), external push parked by default
+        with patch.object(sys, "platform", "darwin"), patch("subprocess.run") as mock_sub:
+            ok_mac = dispatch_native_alert('Alert with "quotes" & $(cmd)', title="TEST")
+            self.assertTrue(ok_mac)
+            cmd_args = mock_sub.call_args[0][0]
+            self.assertEqual(cmd_args[0], "osascript")
+            self.assertNotIn("quotes", cmd_args[2])  # script template has no interpolated payload
+            self.assertIn('Alert with "quotes"', cmd_args[3])
+
+        fake_resp = MagicMock(status=200)
+        fake_resp.__enter__ = MagicMock(return_value=fake_resp)
+        fake_resp.__exit__ = MagicMock(return_value=False)
+        with patch.dict(os.environ, {"PUSH_PROVIDER": "ntfy", "NTFY_TOPIC": "sutrana-test"}), \
+             patch("urllib.request.urlopen", return_value=fake_resp) as mock_u:
+            self.assertTrue(dispatch_native_alert("Test ntfy alert"))
+            self.assertEqual(mock_u.call_count, 1)
+
+        # V-42: Firebase mirror stays disabled by default
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "fb.db"))
+            with patch.dict(os.environ, {"FIREBASE_SYNC_ENABLED": "false", "FIREBASE_DB_URL": "https://example.firebaseio.com/p.json"}), \
+                 patch("urllib.request.urlopen") as mock_fb:
+                pm._maybe_sync_firebase()
+                mock_fb.assert_not_called()
 
 
 if __name__ == "__main__":

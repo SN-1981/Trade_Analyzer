@@ -657,15 +657,15 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [x] **V-23** ✅ Added `ForecastEngine.run_historical_walkforward_backtest` (multi-year causal walk-forward on Nifty daily series, fixed seed `42`, `726` out-of-sample days) and committed summary CSV/MD in `docs/backtests/nifty_walkforward_backtest.{csv,md}`. Verified: `test_71` (`71/71` OK).
 
 #### Phase 6: small clean-ups (V-39, V-35, V-36)
-- [x] **V-39** ✅ Added `_normalize_hhmm` & `is_email_milestone` (`HH:MM` set membership in `mobile_desktop_runner.py`, replacing substring matching); kept `09:20 AM` excluded pending user confirmation on schedule changes. Verified: `test_12` (`72/72` OK in `4.157s`).
-- [x] **V-35** ✅ Added standing disclaimer footer (model output, not investment advice; indicative costs/tax; data sources & models used) to both Markdown (`trading_automation_engine.py`) and HTML (`report_html_renderer.py`). Verified: `test_72` (`72/72` OK).
-- [ ] **V-36** ⚠️ Verified zero imports of `execute_0845pm_analysis.py` (`Select-String` returned 0 matches); awaiting user confirmation before deleting the file.
+- [x] **V-39** ✅ Added `_normalize_hhmm` & `is_email_milestone` (`HH:MM` set membership in `mobile_desktop_runner.py`, replacing substring matching) and added `"09:20 AM"` calibration milestone to `EMAIL_SCHEDULE` (13 slots). Verified: `test_12` (`73/73` OK in `4.494s`).
+- [x] **V-35** ✅ Added standing disclaimer footer (model output, not investment advice; indicative costs/tax; data sources & models used) to both Markdown (`trading_automation_engine.py`) and HTML (`report_html_renderer.py`). Verified: `test_72` (`73/73` OK).
+- [x] **V-36** ✅ Deleted `execute_0845pm_analysis.py` (0 imports verified).
 
 #### Phase 7: alerts and push (V-40, V-41, V-42) — needs your channel decision
-- [ ] Decide the push channel (ntfy, Telegram or Pushover) and keep its token in `.env`.
-- [ ] **V-41** implement the channel; fix the macOS notification to pass text as an argument (no string interpolation into AppleScript); replace the Windows print-only branch; drop or implement "Tap for ledger".
-- [ ] **V-40** event alerts (strike proximity, delta breach, expiry day, stop hit, data outage, failed run) with severity in the subject and deduplication of unchanged states (state file in a gitignored path); reduce routine timed reports to fewer or a digest.
-- [ ] **V-42** keep the Firebase mirror disabled by default; if ever enabled, require an auth token, locked rules and a trimmed payload.
+- [ ] Decide the push channel (ntfy, Telegram or Pushover) and keep its token in `.env`. ⚠️ Parked by user for now (`PUSH_PROVIDER=none` default; pluggable `ntfy`/`telegram`/`pushover` support wired).
+- [x] **V-41** ✅ Hardened `dispatch_native_alert` (`trading_automation_engine.py`): macOS passes payload/title via `osascript` `argv` (no AppleScript interpolation), Windows logs via `sutrana` logger, dead `"Tap for ledger."` removed unless `SUTRANA_DASHBOARD_URL` is set, and pluggable `_send_external_push` added. Verified: `test_73` (`73/73` OK in `4.494s`).
+- [x] **V-40** ✅ Added `evaluate_event_alerts` (`mobile_desktop_runner.py`): immediate `[CRITICAL]`/`[WARN]` alerts for `strike_proximity`, `delta_breach`, `expiry_day`, `stop_hit`, `data_outage`, and `failed_run`, deduplicated via gitignored `alert_state.json`. Verified: `test_73` (`73/73` OK).
+- [x] **V-42** ✅ Verified Firebase mirror (`portfolio_manager.py:_maybe_sync_firebase`) remains disabled by default (`FIREBASE_SYNC_ENABLED=false`). Verified: `test_73`.
 
 #### Phase 8: structural clean-up (V-27, V-28) — last, one function per commit
 - [ ] Write characterization tests first, then split `run_interval` (1,188 lines) into ingest, mark, decide, render and distribute with unchanged output; then `compute_feedback` (314), `assemble_report` (288), `refresh_mcp_bridge` (283), `get_spot_indices_impl` (274).
