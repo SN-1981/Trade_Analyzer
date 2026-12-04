@@ -1283,7 +1283,10 @@ class PortfolioManager:
         banknifty_iv: float = 0.18,
         require_live_quote: bool = True,
         conn: Optional[sqlite3.Connection] = None,
-        width_scale: float = 1.15
+        width_scale: float = 1.15,
+        target_expiry: Optional[str] = None,
+        horizon_tag: Optional[str] = None,
+        close_reason_override: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Intelligent Options Strangle Calibration & Single-Wing Strike Roll:
@@ -1303,12 +1306,12 @@ class PortfolioManager:
             resolve_dynamic_option_contract = None
             query_kite_remote_mcp = None
 
-        dyn_exp = get_dynamic_expiry_date(underlying=underlying or "NIFTY")
+        dyn_exp = str(target_expiry)[:10] if target_expiry else get_dynamic_expiry_date(underlying=underlying or "NIFTY")
         target_underlying = underlying.upper() if underlying else None
         target_types = {str(t).upper().strip() for t in option_types} if option_types else {"CE", "PE"}
 
         def _resolve_otm(u_sym: str, raw_strike: float, opt_t: str, spot_val: float) -> Dict[str, Any]:
-            u_exp = get_dynamic_expiry_date(underlying=u_sym)
+            u_exp = str(target_expiry)[:10] if target_expiry else get_dynamic_expiry_date(underlying=u_sym)
             if resolve_dynamic_option_contract is not None:
                 c_res = resolve_dynamic_option_contract(u_sym, raw_strike, opt_t, expiry=u_exp)
             else:
@@ -1453,7 +1456,7 @@ class PortfolioManager:
                 curr_p = float(leg.get("curr_prem", ent_p))
                 self._insert_realized_option_row(
                     cur, l_name, u_lying, opt_t, k_strike, l_qty,
-                    ent_p, curr_p, "ROLLED_CLOSED", now_str, session_d,
+                    ent_p, curr_p, close_reason_override or "ROLLED_CLOSED", now_str, session_d,
                     expiry_date=str(leg.get("expiry_date") or "")[:10],
                 )
 
@@ -1475,12 +1478,15 @@ class PortfolioManager:
                 """, (now_str, now_str, leg["name"]))
 
             for leg in new_legs:
+                _u_leg = str(leg[9]).upper()
+                _htag = horizon_tag or ("M1" if "BANK" in _u_leg else "W0")
                 cur.execute("""
                 INSERT OR REPLACE INTO options_legs
                 (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
-                 underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, leg + (now_str,))
+                 underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at,
+                 horizon_tag, execution_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                """, leg + (now_str, _htag))
             c.commit()
 
         if conn is not None:
@@ -2459,6 +2465,76 @@ class PortfolioManager:
                 "SELECT * FROM horizon_feedback_stats ORDER BY underlying, horizon_tag"
             ).fetchall()
             return [dict(r) for r in rows]
+
+    @staticmethod
+    def get_next_horizon_expiry(underlying: str, current_expiry: Optional[str] = None) -> str:
+        """
+        ENH-14 Phase 3: Resolves the next forward expiry (W1 for NIFTY, M2 for BANKNIFTY)
+        for calendar rolls when W0/M1 approaches expiry or high gamma.
+        """
+        from exchange_specs import next_expiry, normalize_underlying
+        und = normalize_underlying(underlying)
+        kind = "weekly" if und == "NIFTY" else "monthly"
+        try:
+            base_d = datetime.strptime(str(current_expiry or "")[:10], "%Y-%m-%d").date()
+        except ValueError:
+            base_d = datetime.now(IST_OFFSET).date()
+        probe = base_d + timedelta(days=2)
+        return next_expiry(und, probe, kind, _get_holidays_set(probe.year)).strftime("%Y-%m-%d")
+
+    def promote_paper_horizon_to_active(
+        self,
+        horizon_tag: str,
+        underlying: str,
+        live_quote_map: Optional[Dict[str, float]] = None,
+        now_str: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        ENH-14 Phase 3: Graduates PAPER_OPEN legs for (underlying, horizon_tag) into
+        the live ACTIVE options_legs book and marks the paper rows PROMOTED_ACTIVE.
+        """
+        h_tag = str(horizon_tag).upper().strip()
+        u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        q_map = live_quote_map or {}
+        u_label = "Bank Nifty" if u_norm == "BANKNIFTY" else "Nifty"
+        margin_per_lot = 90000.0 if u_norm == "BANKNIFTY" else 150000.0
+        promoted: List[Dict[str, Any]] = []
+
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_horizon_legs WHERE UPPER(horizon_tag) = ? AND UPPER(underlying) = ? AND status = 'PAPER_OPEN'",
+                (h_tag, u_norm),
+            ).fetchall()
+            for r in rows:
+                p_leg = dict(r)
+                inst = str(p_leg.get("instrument_id") or "")
+                prem = float(q_map[inst]) if inst and inst in q_map and float(q_map[inst]) > 0 else float(p_leg.get("curr_prem") or 0.0)
+                if prem <= 0:
+                    continue
+                k_val = float(p_leg["strike_price"])
+                ot = str(p_leg["option_type"]).upper()
+                exp_s = str(p_leg["expiry_date"])[:10]
+                lot_sz = int(p_leg.get("lot_size") or current_lot_size(u_norm))
+                lot_qty = int(p_leg.get("lot_qty") or lot_sz)
+                active_name = f"{u_label} {int(k_val):,} {ot}"
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO options_legs
+                    (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                     underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at,
+                     horizon_tag, execution_mode)
+                    VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'ACTIVE')
+                    """,
+                    (active_name, lot_qty, prem, prem, prem, margin_per_lot, ts, u_norm, exp_s, k_val, ot, lot_sz, inst, ts, h_tag),
+                )
+                conn.execute(
+                    "UPDATE paper_horizon_legs SET status = 'PROMOTED_ACTIVE', exit_reason = 'PROMOTED_TO_ACTIVE', updated_at = ?, closed_at = ? WHERE name = ?",
+                    (ts, ts, p_leg["name"]),
+                )
+                promoted.append({"name": active_name, "underlying": u_norm, "horizon_tag": h_tag, "expiry_date": exp_s, "entry_prem": prem})
+            conn.commit()
+        return promoted
 
 # Singleton helper instance
 portfolio = PortfolioManager()

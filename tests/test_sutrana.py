@@ -3163,6 +3163,64 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertIn("🧪 `PAPER`", tbl)
             self.assertIn("PROMOTE_READY", tbl)
 
+    def test_82_enh14_phase3_calendar_roll_and_paper_promotion(self):
+        """ENH-14 Phase 3: W0->W1 / M1->M2 calendar roll and PAPER->ACTIVE promotion."""
+        import tempfile
+        from datetime import date, timedelta
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        import kite_mcp_server as kms
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "enh14_p3.db"))
+            w1_exp = pm.get_next_horizon_expiry("NIFTY", date.today().strftime("%Y-%m-%d"))
+            m2_exp = pm.get_next_horizon_expiry("BANKNIFTY", (date.today() + timedelta(days=25)).strftime("%Y-%m-%d"))
+            self.assertGreater(w1_exp, date.today().strftime("%Y-%m-%d"))
+            self.assertGreater(m2_exp, (date.today() + timedelta(days=25)).strftime("%Y-%m-%d"))
+
+            # Calendar roll NIFTY CE onto W1 expiry
+            def fake_resolve(u_sym, raw_strike, opt_t, expiry=None):
+                return {"instrument_id": f"NFO:NIFTY_W1_{int(raw_strike)}{opt_t}", "strike": raw_strike, "expiry": expiry}
+
+            with patch.object(kms, "resolve_dynamic_option_contract", side_effect=fake_resolve), \
+                 patch.object(kms, "query_kite_remote_mcp", side_effect=lambda insts, timeout=6: {i: 85.0 for i in insts}):
+                # First open an initial W0 NIFTY CE leg, then calendar-roll it onto W1
+                pm.rebalance_or_roll_strangle(25775.0, 64320.0, underlying="NIFTY", option_types=["CE"])
+                legs = pm.rebalance_or_roll_strangle(
+                    25775.0,
+                    64320.0,
+                    underlying="NIFTY",
+                    option_types=["CE"],
+                    target_expiry=w1_exp,
+                    horizon_tag="W1",
+                    close_reason_override="ROLLED_CALENDAR_W1",
+                )
+            w1_ce = [l for l in legs if l.get("underlying") == "NIFTY" and l.get("option_type") == "CE"]
+            self.assertTrue(any(l.get("horizon_tag") == "W1" and str(l.get("expiry_date"))[:10] == w1_exp for l in w1_ce))
+            realized = pm.get_realized_options_trades()
+            self.assertTrue(any(r.get("close_reason") == "ROLLED_CALENDAR_W1" for r in realized))
+
+            # Promote PAPER_OPEN M2 BANKNIFTY strangle into ACTIVE options_legs
+            pm.open_paper_horizon_strangle(
+                underlying="BANKNIFTY",
+                horizon_tag="M2",
+                expiry_date=m2_exp,
+                ce_strike=66500.0,
+                ce_prem=410.0,
+                pe_strike=62000.0,
+                pe_prem=390.0,
+                ce_inst="NFO:BN_M2_66500CE",
+                pe_inst="NFO:BN_M2_62000PE",
+            )
+            promoted = pm.promote_paper_horizon_to_active(
+                "M2", "BANKNIFTY", live_quote_map={"NFO:BN_M2_66500CE": 395.0, "NFO:BN_M2_62000PE": 375.0}
+            )
+            self.assertEqual(len(promoted), 2)
+            self.assertEqual(len(pm.get_paper_horizon_legs(status="PAPER_OPEN", underlying="BANKNIFTY", horizon_tag="M2")), 0)
+            self.assertEqual(len(pm.get_paper_horizon_legs(status="PROMOTED_ACTIVE", underlying="BANKNIFTY", horizon_tag="M2")), 2)
+            active_m2 = [l for l in pm.get_options_legs() if l.get("horizon_tag") == "M2" and l.get("underlying") == "BANKNIFTY"]
+            self.assertEqual(len(active_m2), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,6 +1,6 @@
 # ENH-14: Multi-Horizon Options Book (`W0 / W1 / M1 / M2 / M3`), Paper Tracking, Monitoring & Embedded Feedback Loop
 
-**Status:** `PLANNED` (Created `2026-12-04`)  
+**Status:** `COMPLETE` (Phases 1–3 Implemented & Audited `2026-12-04`)  
 **Owner:** SuTrAna Core Pipeline  
 **Files in Scope:** `portfolio_manager.py`, `rollover_transition_analyzer.py`, `interval_feedback_loop.py`, `forecast_engine.py`, `kite_mcp_server.py`, `mobile_desktop_runner.py`, `trading_automation_engine.py`, `report_html_renderer.py`, `tests/test_sutrana.py`
 
@@ -72,7 +72,7 @@ To ensure profitable opportunities on `W1`, `M1`, and `M2` are never missed as d
   - Dynamically tune per-horizon `safety_multiplier` and emit `HORIZON_LEARNING` directives (e.g., recommending `W0 → W1` calendar roll when `W0` gamma losses exceed `W1` paper theta stability).
 - **Test (`test_81`):** Verify `PAPER` legs open/mark/exit without affecting `ACTIVE` F&O margin/tax, and verify feedback loop updates per-horizon `safety_multiplier`.
 
-### Phase 3 — Optional Active `W1`/`M1` Allocation & `W0 → W1` Calendar Rolls
+### Phase 3 — Optional Active `W1`/`M1` Allocation & `W0 → W1` Calendar Rolls (`COMPLETE`)
 - **`portfolio_manager.py` & `mobile_desktop_runner.py`:**
   - Add `target_expiry` parameter to `rebalance_or_roll_strangle()` so a tested `W0` wing (`DTE <= 1` or `|Δ| >= 0.40` under `HIGH_VOL_EXPANSION`) can roll **out in time to `W1`** (calendar roll) when `ENABLE_CALENDAR_ROLL_W0_TO_W1=true`.
   - Support configurable active margin split across `W0 / W1 / M1` when `ACTIVE_HORIZON_ALLOCATION` is enabled.
