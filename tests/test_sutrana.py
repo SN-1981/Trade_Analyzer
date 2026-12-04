@@ -2450,6 +2450,85 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             for slot in mdr.EMAIL_SCHEDULE:
                 datetime.strptime(slot, "%I:%M %p")
 
+    def test_68_v32_data_health_and_suppression(self):
+        """V-32: Data Health banner, no 15.5 silent VIX in Greeks, and ENTRY/EXIT suppression on degraded feed."""
+        from options_greeks import OptionGreeksEngine
+        from trading_automation_engine import CanonicalReportAssembler
+
+        # Greeks with missing price & default_vix=None must return NO_DATA, never 15.5
+        iv, iv_src = OptionGreeksEngine.calculate_implied_volatility_with_source(
+            25650.0, 26000.0, 0.01, 0.07, 0.0, "CE", default_vix=None
+        )
+        self.assertEqual(iv, 0.0)
+        self.assertEqual(iv_src, "NO_DATA")
+
+        sample_legs = [
+            {
+                "name": "Bank Nifty 65,200 CE", "underlying": "BANKNIFTY", "expiry_date": "2026-12-08",
+                "strike_price": 65200.0, "option_type": "CE", "lot_qty": 30, "lot_size": 30,
+                "entry_prem": 500.0, "prev_prem": 500.0, "curr_prem": 480.0, "min_margin_inr": 90000.0,
+                "status": "ACTIVE", "action": "HOLD_DECAY",
+            }
+        ]
+        sample_decisions = [
+            {
+                "ticker": "RELIANCE", "asset_type": "EQUITY", "action_directive": "ENTRY",
+                "composite_score": 75.0, "target_progress_pct": 0.0, "cushion_pct": 6.0,
+                "current_spot": 1350.0, "rationale": "Breakout",
+            },
+            {
+                "ticker": "TCS", "asset_type": "EQUITY", "action_directive": "EXIT",
+                "composite_score": -70.0, "target_progress_pct": 0.0, "cushion_pct": -1.0,
+                "current_spot": 2500.0, "rationale": "Stop hit",
+            },
+        ]
+        report, _ = CanonicalReportAssembler.assemble_report(
+            timestamp_str="10:00 AM",
+            interval_num=4,
+            nifty_spot=25650.0,
+            banknifty_spot=63250.0,
+            options_legs=sample_legs,
+            heavyweights=[],
+            swing_assets=[],
+            macro_indicators={"india_vix": "NO_DATA", "vix_source": "MISSING_NO_DATA"},
+            data_source_label="STALE_BRIDGE_CACHE",
+            stock_decisions=sample_decisions,
+        )
+        self.assertIn("### DATA HEALTH & EXECUTION GUARD", report)
+        self.assertIn("STALE_BRIDGE_CACHE", report)
+        self.assertIn("MISSING_NO_DATA", report)
+        self.assertIn("invalid BANKNIFTY expiry 2026-12-08", report)
+        self.assertIn("ENTRY/EXIT directives suppressed", report)
+        self.assertIn("HOLD_DEGRADED_DATA", report)
+        self.assertNotIn("`ENTRY`", report)
+        self.assertNotIn("`EXIT`", report)
+
+    def test_69_v33_honest_email_subject(self):
+        """V-33: Recon: n/a when un-evaluated, Wilson CI Hit format, and CSS omitted when n < 30."""
+        import mobile_desktop_runner as mdr
+
+        s_na = mdr.build_email_subject("09:02 AM", 25650.0, interval_num=1, latest_eval=None)
+        self.assertIn("Recon: n/a", s_na)
+        self.assertNotIn("100%", s_na)
+        self.assertNotIn("CSS", s_na)
+
+        s_low_n = mdr.build_email_subject(
+            "09:02 AM", 25650.0, interval_num=1,
+            latest_eval={"directional_hit": 1, "composite_success_score": 88.0},
+            rolling_metrics={"total_evals": 10, "directional_accuracy_7d": 60.0},
+        )
+        self.assertIn("Recon: HIT", s_low_n)
+        self.assertNotIn("CSS", s_low_n)
+        self.assertIn("Hit: n=10, 60%", s_low_n)
+
+        s_36 = mdr.build_email_subject(
+            "09:02 AM", 25650.0, interval_num=1,
+            latest_eval={"directional_hit": 1, "composite_success_score": 88.0},
+            rolling_metrics={"total_evals": 36, "directional_accuracy_7d": round(20 / 36 * 100.0, 2)},
+        )
+        self.assertIn("CSS 88%", s_36)
+        self.assertIn("Hit: n=36, 56% [40-70]", s_36)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
