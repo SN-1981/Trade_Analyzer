@@ -633,6 +633,34 @@ EMAIL_SCHEDULE = [
     "02:00 PM", "02:15 PM", "03:00 PM", "03:30 PM", "04:30 PM", "08:45 PM"
 ]
 
+
+def _normalize_hhmm(ts_str: str) -> Optional[str]:
+    """V-39: Parses a 12h or 24h timestamp string into normalized 24h 'HH:MM'."""
+    s = str(ts_str or "").strip()
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%H:%M")
+        except ValueError:
+            pass
+    import re as _re
+    m = _re.search(r'\b(\d{1,2}:\d{2}(?:\s*[APap][Mm])?)\b', s)
+    if m:
+        tok = m.group(1).strip()
+        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+            try:
+                return datetime.strptime(tok, fmt).strftime("%H:%M")
+            except ValueError:
+                pass
+    return None
+
+
+def is_email_milestone(timestamp_str: str, schedule: Optional[List[str]] = None) -> bool:
+    """V-39: Exact HH:MM set-membership check for scheduled email milestones (never substring match)."""
+    sched = schedule if schedule is not None else EMAIL_SCHEDULE
+    sched_set = {hm for item in sched if (hm := _normalize_hhmm(item)) is not None}
+    ts_hm = _normalize_hhmm(timestamp_str)
+    return ts_hm is not None and ts_hm in sched_set
+
 def _wilson_ci_pct(hits: float, n: int, z: float = 1.95996) -> tuple:
     """V-33: Computes percentage and 95% Wilson score interval [lo, hi] in percent."""
     if n <= 0:
@@ -2026,12 +2054,12 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         not no_email_flag and (
             force_test_flag
             or email_every
-            or any(m in timestamp_str for m in EMAIL_SCHEDULE)
+            or is_email_milestone(timestamp_str)
         )
     )
 
     if should_email:
-        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not any(m in timestamp_str for m in EMAIL_SCHEDULE) else ""
+        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
         sub = build_email_subject(
             timestamp_str=timestamp_str,
             nifty_spot=nifty_spot,

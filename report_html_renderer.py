@@ -141,6 +141,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 <tr>
                   <td align="center" style="font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace; line-height:1.7;">
                     Deterministic Execution by FullSpectrumTradingEngine &bull; Canonical Trading Desk Protocol &bull; Real-Time Settlement<br>
+                    <span style="font-size:10px; color:#64748b;">Disclaimer: Model output for personal research only &mdash; not investment advice. Costs and tax provisions are indicative estimates; see report header for data sources &amp; models used.</span><br>
                     <span style="color:#0f172a; font-weight:700;">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
                   </td>
                 </tr>

@@ -1544,6 +1544,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ---
 *Report generated deterministically by FullSpectrumTradingEngine & CanonicalReportAssembler.*  
+*Disclaimer: Model output for personal research only — not investment advice. Transaction costs and statutory tax provisions are indicative estimates. Data Sources: {data_source_label} | Models: Black-76 / GARCH(1,1) / Ridge-Huber OLS.*  
 *© 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.*
 """
         return report, push_msg
