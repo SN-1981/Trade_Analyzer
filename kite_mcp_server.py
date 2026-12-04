@@ -519,8 +519,97 @@ def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeo
             dated_closes.sort(key=lambda x: x[0])
             return [c for _, c in dated_closes]
         return raw_closes
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError) as _e:
+        _logger.debug("query_nse_index_history failed: %s", _e)
         return []
+
+
+def query_nse_index_ohlc_bars(index_name: str = "Nifty 50", months: int = 36, timeout: int = 15) -> List[Dict[str, Any]]:
+    """
+    ENH-16 WP-A: Queries NSE Bhavcopy MCP `get_index_history` for structured OHLC bars.
+    Returns ascending list of dicts {trading_date, open, high, low, close, source}, or [] on feed failure (never fabricates).
+    """
+    try:
+        payload = _call_remote_mcp_tool(
+            "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+            "get_index_history",
+            {"indexName": index_name, "months": int(months), "endDate": "today"},
+            client_name="sutrana-nse-bhavcopy-ohlc",
+            timeout=timeout,
+        )
+        if not isinstance(payload, dict):
+            return []
+        rows = payload.get("history") or payload.get("data") or payload.get("records") or payload.get("rows") or []
+        if not isinstance(rows, list):
+            return []
+
+        def _f(item: Dict[str, Any], *keys: str) -> Optional[float]:
+            for k in keys:
+                v = item.get(k)
+                if v not in (None, "", "N/A", "NO_DATA"):
+                    try:
+                        fv = float(str(v).replace(",", "").strip())
+                        if fv > 0:
+                            return fv
+                    except (TypeError, ValueError):
+                        pass
+            return None
+
+        bars: List[Dict[str, Any]] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            dt_str = str(item.get("date") or item.get("Date") or item.get("historicalDate") or "").strip()[:10]
+            cl = _f(item, "close", "Close", "closingValue")
+            if not dt_str or cl is None:
+                continue
+            bars.append({
+                "trading_date": dt_str,
+                "open": _f(item, "open", "Open", "openValue"),
+                "high": _f(item, "high", "High", "highValue"),
+                "low": _f(item, "low", "Low", "lowValue"),
+                "close": cl,
+                "source": "BHAVCOPY_MCP",
+            })
+        bars.sort(key=lambda r: r["trading_date"])
+        return bars
+    except (OSError, ValueError, TypeError, KeyError) as _e:
+        _logger.debug("query_nse_index_ohlc_bars failed for %s: %s", index_name, _e)
+        return []
+
+
+def fetch_multi_year_market_bars(years: int = 3, timeout: int = 15) -> List[Dict[str, Any]]:
+    """
+    ENH-16 WP-A: Fetches 3-5 years of Nifty 50, Bank Nifty, and India VIX daily bars via Bhavcopy MCP.
+    Merges by trading_date; missing indices remain None (never fabricated).
+    """
+    months = max(12, min(60, int(years) * 12))
+    nifty_bars = query_nse_index_ohlc_bars("Nifty 50", months=months, timeout=timeout)
+    bn_bars = query_nse_index_ohlc_bars("NIFTY BANK", months=months, timeout=timeout)
+    vix_bars = query_nse_index_ohlc_bars("INDIA VIX", months=months, timeout=timeout)
+    merged: Dict[str, Dict[str, Any]] = {}
+    for b in nifty_bars:
+        d = b["trading_date"]
+        merged[d] = {
+            "trading_date": d,
+            "nifty_open": b["open"],
+            "nifty_high": b["high"],
+            "nifty_low": b["low"],
+            "nifty_close": b["close"],
+            "source": b["source"],
+        }
+    for b in bn_bars:
+        d = b["trading_date"]
+        m = merged.setdefault(d, {"trading_date": d, "source": b["source"]})
+        m["banknifty_open"] = b["open"]
+        m["banknifty_high"] = b["high"]
+        m["banknifty_low"] = b["low"]
+        m["banknifty_close"] = b["close"]
+    for b in vix_bars:
+        d = b["trading_date"]
+        m = merged.setdefault(d, {"trading_date": d, "source": b["source"]})
+        m["india_vix"] = b["close"]
+    return [merged[k] for k in sorted(merged.keys())]
 
 
 def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, float]:

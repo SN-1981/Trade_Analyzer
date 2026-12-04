@@ -1105,6 +1105,7 @@ class CanonicalReportAssembler:
         macro_indicators: Optional[Dict[str, Any]],
         portfolio_greeks: Optional[Dict[str, Any]],
         options_legs: Optional[List[Dict[str, Any]]],
+        data_health_slos: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, bool]:
         """V-32: Builds Data Health header and flags degraded feed to suppress ENTRY/EXIT directives."""
         macro = macro_indicators or {}
@@ -1157,6 +1158,13 @@ class CanonicalReportAssembler:
             f"* **India VIX:** `{vix_disp}` (`vix_source={vix_src}`) | **IV Fallback/No-Data Legs:** `{iv_fb_count}`",
             f"* **Contract / Lot Warnings:** {warn_disp}",
         ]
+        if isinstance(data_health_slos, dict):
+            lines.append(
+                f"* **Historical Data SLO (WP-A):** `{data_health_slos.get('daily_valid_rows', 0)}` daily bars "
+                f"| 30d Missing: `{float(data_health_slos.get('pct_missing_30d', 100.0)):.1f}%` "
+                f"| Latest Daily: `{data_health_slos.get('daily_latest_date') or 'NONE'}` "
+                f"(`{data_health_slos.get('daily_latest_source', 'NONE')}`)"
+            )
         if degraded:
             lines.append("* **⚠️ EXECUTION GUARD:** ENTRY/EXIT directives suppressed — spot or VIX is missing (`NO_DATA`) or stale (`STALE_BRIDGE_CACHE`).")
 
@@ -1400,6 +1408,7 @@ class CanonicalReportAssembler:
         feedback: Optional[Dict[str, Any]] = None,
         paper_horizon_legs: Optional[List[Dict[str, Any]]] = None,
         horizon_feedback_stats: Optional[List[Dict[str, Any]]] = None,
+        data_health_slos: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1437,6 +1446,7 @@ class CanonicalReportAssembler:
             macro_indicators=macro_indicators,
             portfolio_greeks=portfolio_greeks,
             options_legs=options_legs,
+            data_health_slos=data_health_slos,
         )
         effective_stock_decisions = stock_decisions
         if is_data_degraded and stock_decisions:

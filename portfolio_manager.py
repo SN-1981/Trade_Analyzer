@@ -24,7 +24,7 @@ from typing import List, Dict, Any, Optional, Tuple
 
 _logger = logging.getLogger("sutrana.portfolio")
 
-from exchange_specs import current_lot_size, lot_size as contract_lot_size
+from exchange_specs import current_lot_size, lot_size as contract_lot_size, normalize_underlying
 
 # Load .env configuration
 try:
@@ -344,6 +344,78 @@ class PortfolioManager:
             self.upgrade_lot_sizes(conn)
             self.expand_baskets(conn)
             self.upgrade_derivatives_and_forecast_schema(conn)
+            self._init_wp_a_tables(conn)
+
+    def _init_wp_a_tables(self, conn: sqlite3.Connection):
+        """ENH-16 WP-A: Creates persistent market, IV, chain summary, and realized volatility tables."""
+        cur = conn.cursor()
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS daily_market_snapshot (
+            trading_date TEXT PRIMARY KEY,
+            nifty_open REAL,
+            nifty_high REAL,
+            nifty_low REAL,
+            nifty_close REAL,
+            banknifty_open REAL,
+            banknifty_high REAL,
+            banknifty_low REAL,
+            banknifty_close REAL,
+            india_vix REAL,
+            source TEXT NOT NULL DEFAULT 'UNKNOWN',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS iv_snapshot (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            trading_date TEXT NOT NULL,
+            underlying TEXT NOT NULL,
+            horizon_tag TEXT DEFAULT 'W0',
+            expiry_date TEXT DEFAULT '',
+            atm_iv REAL,
+            put_25d_iv REAL,
+            call_25d_iv REAL,
+            forward_price REAL,
+            source TEXT NOT NULL DEFAULT 'UNKNOWN',
+            UNIQUE(trading_date, underlying, expiry_date, timestamp)
+        )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_iv_snap_date_und ON iv_snapshot(trading_date, underlying)")
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS chain_summary (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trading_date TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            underlying TEXT NOT NULL,
+            horizon_tag TEXT DEFAULT 'W0',
+            expiry_date TEXT DEFAULT '',
+            pcr_oi REAL,
+            pcr_vol REAL,
+            max_pain REAL,
+            call_wall REAL,
+            put_wall REAL,
+            net_gex_cr REAL,
+            source TEXT NOT NULL DEFAULT 'UNKNOWN',
+            UNIQUE(trading_date, underlying, expiry_date, timestamp)
+        )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_chain_sum_date_und ON chain_summary(trading_date, underlying)")
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS realized_vol_daily (
+            trading_date TEXT NOT NULL,
+            underlying TEXT NOT NULL,
+            rv_10d REAL,
+            rv_20d REAL,
+            garman_klass_20d REAL,
+            parkinson_20d REAL,
+            source TEXT NOT NULL DEFAULT 'COMPUTED_DAILY_SNAPSHOT',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(trading_date, underlying)
+        )
+        """)
+        conn.commit()
 
     def _seed_initial_data(self, conn: sqlite3.Connection):
         """Seeds verified active holdings into SQLite."""
@@ -2769,6 +2841,368 @@ class PortfolioManager:
                 promoted.append({"name": active_name, "underlying": u_norm, "horizon_tag": h_tag, "expiry_date": exp_s, "entry_prem": prem, "margin_inr": margin_inr})
             conn.commit()
         return promoted
+
+    # -------------------------------------------------------------------------
+    # ENH-16 WP-A: DATA FOUNDATION (DAILY SNAPSHOTS, IV, CHAIN, REALIZED VOL, SLOs)
+    # -------------------------------------------------------------------------
+    def record_daily_market_snapshot(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
+        """Persists a daily OHLC/VIX snapshot. Never fabricates values: missing bars remain NULL with source='MISSING_GAP'."""
+        t_date = str(row.get("trading_date") or "").strip()[:10]
+        if not t_date:
+            raise ValueError("record_daily_market_snapshot requires trading_date")
+        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+
+        def _num_or_none(val: Any) -> Optional[float]:
+            if val in (None, "", "N/A", "NO_DATA"):
+                return None
+            f = float(val)
+            return f if f > 0 else None
+
+        n_c = _num_or_none(row.get("nifty_close"))
+        bn_c = _num_or_none(row.get("banknifty_close"))
+        vix = _num_or_none(row.get("india_vix"))
+        src = str(row.get("source") or ("MISSING_GAP" if n_c is None else "LIVE_MCP"))
+
+        def _run(c: sqlite3.Connection):
+            c.execute("""
+            INSERT INTO daily_market_snapshot (
+                trading_date, nifty_open, nifty_high, nifty_low, nifty_close,
+                banknifty_open, banknifty_high, banknifty_low, banknifty_close,
+                india_vix, source, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trading_date) DO UPDATE SET
+                nifty_open = COALESCE(excluded.nifty_open, daily_market_snapshot.nifty_open),
+                nifty_high = COALESCE(excluded.nifty_high, daily_market_snapshot.nifty_high),
+                nifty_low = COALESCE(excluded.nifty_low, daily_market_snapshot.nifty_low),
+                nifty_close = COALESCE(excluded.nifty_close, daily_market_snapshot.nifty_close),
+                banknifty_open = COALESCE(excluded.banknifty_open, daily_market_snapshot.banknifty_open),
+                banknifty_high = COALESCE(excluded.banknifty_high, daily_market_snapshot.banknifty_high),
+                banknifty_low = COALESCE(excluded.banknifty_low, daily_market_snapshot.banknifty_low),
+                banknifty_close = COALESCE(excluded.banknifty_close, daily_market_snapshot.banknifty_close),
+                india_vix = COALESCE(excluded.india_vix, daily_market_snapshot.india_vix),
+                source = CASE
+                    WHEN excluded.nifty_close IS NOT NULL THEN excluded.source
+                    WHEN daily_market_snapshot.nifty_close IS NOT NULL THEN daily_market_snapshot.source
+                    ELSE excluded.source
+                END,
+                updated_at = excluded.updated_at
+            """, (
+                t_date,
+                _num_or_none(row.get("nifty_open")),
+                _num_or_none(row.get("nifty_high")),
+                _num_or_none(row.get("nifty_low")),
+                n_c,
+                _num_or_none(row.get("banknifty_open")),
+                _num_or_none(row.get("banknifty_high")),
+                _num_or_none(row.get("banknifty_low")),
+                bn_c,
+                vix,
+                src,
+                now_str,
+                now_str,
+            ))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def backfill_daily_market_snapshots(self, bars: List[Dict[str, Any]], conn: Optional[sqlite3.Connection] = None) -> Dict[str, int]:
+        """Backfills historical daily bars into daily_market_snapshot; records MISSING_GAP for empty/failed days without fabricating."""
+        inserted = 0
+        gaps = 0
+
+        def _run(c: sqlite3.Connection):
+            nonlocal inserted, gaps
+            for bar in (bars or []):
+                t_date = str(bar.get("trading_date") or bar.get("date") or "").strip()[:10]
+                if not t_date:
+                    continue
+                n_close = bar.get("nifty_close")
+                if n_close in (None, "", 0, 0.0, "N/A", "NO_DATA"):
+                    bar_copy = dict(bar)
+                    bar_copy["trading_date"] = t_date
+                    bar_copy["source"] = "MISSING_GAP"
+                    self.record_daily_market_snapshot(bar_copy, conn=c)
+                    gaps += 1
+                else:
+                    bar_copy = dict(bar)
+                    bar_copy["trading_date"] = t_date
+                    bar_copy.setdefault("source", "BHAVCOPY_MCP")
+                    self.record_daily_market_snapshot(bar_copy, conn=c)
+                    inserted += 1
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+        return {"inserted": inserted, "gaps": gaps}
+
+    def get_daily_market_snapshots(self, limit: int = 1260, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        """Returns ascending daily_market_snapshot rows (up to `limit` most recent trading dates)."""
+        def _run(c: sqlite3.Connection):
+            rows = c.execute(
+                "SELECT * FROM (SELECT * FROM daily_market_snapshot ORDER BY trading_date DESC LIMIT ?) sub ORDER BY trading_date ASC",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def get_daily_snapshot_count(self, include_gaps: bool = False, conn: Optional[sqlite3.Connection] = None) -> int:
+        """Returns count of daily_market_snapshot rows (excluding MISSING_GAP rows by default)."""
+        sql = "SELECT COUNT(*) FROM daily_market_snapshot"
+        if not include_gaps:
+            sql += " WHERE nifty_close IS NOT NULL AND source != 'MISSING_GAP'"
+
+        def _run(c: sqlite3.Connection) -> int:
+            return int(c.execute(sql).fetchone()[0])
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_iv_snapshot(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
+        """Persists an intraday or EOD IV term-structure/skew snapshot."""
+        now_ist = datetime.now(IST_OFFSET)
+        t_date = str(row.get("trading_date") or now_ist.strftime("%Y-%m-%d"))[:10]
+        ts = str(row.get("timestamp") or now_ist.strftime("%Y-%m-%d %H:%M:%S"))
+        und = normalize_underlying(str(row.get("underlying") or "NIFTY"))
+        htag = str(row.get("horizon_tag") or "W0")
+        exp = str(row.get("expiry_date") or "")[:10]
+        src = str(row.get("source") or "LIVE_MCP")
+
+        def _opt_f(v: Any) -> Optional[float]:
+            return float(v) if v not in (None, "", "N/A", "NO_DATA") else None
+
+        def _run(c: sqlite3.Connection):
+            c.execute("""
+            INSERT INTO iv_snapshot (
+                timestamp, trading_date, underlying, horizon_tag, expiry_date,
+                atm_iv, put_25d_iv, call_25d_iv, forward_price, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trading_date, underlying, expiry_date, timestamp) DO UPDATE SET
+                horizon_tag = excluded.horizon_tag,
+                atm_iv = COALESCE(excluded.atm_iv, iv_snapshot.atm_iv),
+                put_25d_iv = COALESCE(excluded.put_25d_iv, iv_snapshot.put_25d_iv),
+                call_25d_iv = COALESCE(excluded.call_25d_iv, iv_snapshot.call_25d_iv),
+                forward_price = COALESCE(excluded.forward_price, iv_snapshot.forward_price),
+                source = excluded.source
+            """, (
+                ts, t_date, und, htag, exp,
+                _opt_f(row.get("atm_iv")),
+                _opt_f(row.get("put_25d_iv")),
+                _opt_f(row.get("call_25d_iv")),
+                _opt_f(row.get("forward_price")),
+                src,
+            ))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def get_iv_snapshots(self, underlying: str = "NIFTY", limit: int = 252, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        und = normalize_underlying(underlying)
+
+        def _run(c: sqlite3.Connection):
+            rows = c.execute(
+                "SELECT * FROM iv_snapshot WHERE underlying = ? ORDER BY trading_date DESC, timestamp DESC LIMIT ?",
+                (und, int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def record_chain_summary(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
+        """Persists per-expiry option chain summary (PCR, max pain, walls, net GEX)."""
+        now_ist = datetime.now(IST_OFFSET)
+        t_date = str(row.get("trading_date") or now_ist.strftime("%Y-%m-%d"))[:10]
+        ts = str(row.get("timestamp") or now_ist.strftime("%Y-%m-%d %H:%M:%S"))
+        und = normalize_underlying(str(row.get("underlying") or "NIFTY"))
+        htag = str(row.get("horizon_tag") or "W0")
+        exp = str(row.get("expiry_date") or "")[:10]
+        src = str(row.get("source") or "LIVE_MCP")
+
+        def _opt_f(v: Any) -> Optional[float]:
+            return float(v) if v not in (None, "", "N/A", "NO_DATA") else None
+
+        def _run(c: sqlite3.Connection):
+            c.execute("""
+            INSERT INTO chain_summary (
+                trading_date, timestamp, underlying, horizon_tag, expiry_date,
+                pcr_oi, pcr_vol, max_pain, call_wall, put_wall, net_gex_cr, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trading_date, underlying, expiry_date, timestamp) DO UPDATE SET
+                horizon_tag = excluded.horizon_tag,
+                pcr_oi = COALESCE(excluded.pcr_oi, chain_summary.pcr_oi),
+                pcr_vol = COALESCE(excluded.pcr_vol, chain_summary.pcr_vol),
+                max_pain = COALESCE(excluded.max_pain, chain_summary.max_pain),
+                call_wall = COALESCE(excluded.call_wall, chain_summary.call_wall),
+                put_wall = COALESCE(excluded.put_wall, chain_summary.put_wall),
+                net_gex_cr = COALESCE(excluded.net_gex_cr, chain_summary.net_gex_cr),
+                source = excluded.source
+            """, (
+                t_date, ts, und, htag, exp,
+                _opt_f(row.get("pcr_oi")),
+                _opt_f(row.get("pcr_vol")),
+                _opt_f(row.get("max_pain")),
+                _opt_f(row.get("call_wall")),
+                _opt_f(row.get("put_wall")),
+                _opt_f(row.get("net_gex_cr")),
+                src,
+            ))
+            c.commit()
+
+        if conn is not None:
+            _run(conn)
+        else:
+            with self._get_connection() as c:
+                _run(c)
+
+    def get_chain_summaries(self, underlying: str = "NIFTY", limit: int = 252, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        und = normalize_underlying(underlying)
+
+        def _run(c: sqlite3.Connection):
+            rows = c.execute(
+                "SELECT * FROM chain_summary WHERE underlying = ? ORDER BY trading_date DESC, timestamp DESC LIMIT ?",
+                (und, int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def compute_and_store_realized_vol_daily(
+        self, underlying: str = "NIFTY", trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Computes 10d/20d close-to-close RV, Garman-Klass (20d), and Parkinson (20d) annualized vols from daily_market_snapshot."""
+        import math
+        und = normalize_underlying(underlying)
+        prefix = "banknifty_" if und == "BANKNIFTY" else "nifty_"
+
+        def _run(c: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+            sql = f"""
+                SELECT trading_date, {prefix}open AS o, {prefix}high AS h, {prefix}low AS l, {prefix}close AS c
+                FROM daily_market_snapshot
+                WHERE {prefix}close IS NOT NULL AND {prefix}close > 0
+            """
+            params: Tuple[Any, ...] = ()
+            if trading_date:
+                sql += " AND trading_date <= ?"
+                params = (trading_date[:10],)
+            sql += " ORDER BY trading_date DESC LIMIT 25"
+            rows = list(reversed([dict(r) for r in c.execute(sql, params).fetchall()]))
+            if len(rows) < 11:
+                return None
+
+            log_rets = []
+            for i in range(1, len(rows)):
+                c0, c1 = float(rows[i - 1]["c"]), float(rows[i]["c"])
+                if c0 > 0 and c1 > 0:
+                    log_rets.append(math.log(c1 / c0))
+
+            def _ann_std(vals: List[float]) -> Optional[float]:
+                if len(vals) < 5:
+                    return None
+                mean_v = sum(vals) / len(vals)
+                var = sum((x - mean_v) ** 2 for x in vals) / max(1, len(vals) - 1)
+                return round(math.sqrt(var) * math.sqrt(252.0) * 100.0, 2)
+
+            rv_10d = _ann_std(log_rets[-10:]) if len(log_rets) >= 10 else None
+            rv_20d = _ann_std(log_rets[-20:]) if len(log_rets) >= 20 else None
+
+            gk_terms, pk_terms = [], []
+            for r in rows[-20:]:
+                o, h, l, cl = r["o"], r["h"], r["l"], r["c"]
+                if o and h and l and cl and o > 0 and h >= l > 0 and cl > 0:
+                    ln_hl = math.log(h / l)
+                    ln_co = math.log(cl / o)
+                    pk_terms.append((ln_hl ** 2) / (4.0 * math.log(2.0)))
+                    gk_terms.append(0.5 * (ln_hl ** 2) - (2.0 * math.log(2.0) - 1.0) * (ln_co ** 2))
+
+            parkinson_20d = round(math.sqrt(max(0.0, sum(pk_terms) / len(pk_terms))) * math.sqrt(252.0) * 100.0, 2) if len(pk_terms) >= 10 else None
+            garman_klass_20d = round(math.sqrt(max(0.0, sum(gk_terms) / len(gk_terms))) * math.sqrt(252.0) * 100.0, 2) if len(gk_terms) >= 10 else None
+
+            t_dt = str(rows[-1]["trading_date"])[:10]
+            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            out = {
+                "trading_date": t_dt,
+                "underlying": und,
+                "rv_10d": rv_10d,
+                "rv_20d": rv_20d,
+                "garman_klass_20d": garman_klass_20d,
+                "parkinson_20d": parkinson_20d,
+                "source": "COMPUTED_DAILY_SNAPSHOT",
+                "updated_at": now_str,
+            }
+            c.execute("""
+            INSERT INTO realized_vol_daily (
+                trading_date, underlying, rv_10d, rv_20d, garman_klass_20d, parkinson_20d, source, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trading_date, underlying) DO UPDATE SET
+                rv_10d = excluded.rv_10d,
+                rv_20d = excluded.rv_20d,
+                garman_klass_20d = excluded.garman_klass_20d,
+                parkinson_20d = excluded.parkinson_20d,
+                source = excluded.source,
+                updated_at = excluded.updated_at
+            """, (t_dt, und, rv_10d, rv_20d, garman_klass_20d, parkinson_20d, out["source"], now_str))
+            c.commit()
+            return out
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    def compute_data_health_slos(self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+        """ENH-16 WP-A: Computes source freshness, total daily rows, and % missing over the last 30 rows."""
+        def _run(c: sqlite3.Connection) -> Dict[str, Any]:
+            total_valid = int(c.execute(
+                "SELECT COUNT(*) FROM daily_market_snapshot WHERE nifty_close IS NOT NULL AND source != 'MISSING_GAP'"
+            ).fetchone()[0])
+            last_30 = c.execute(
+                "SELECT trading_date, nifty_close, india_vix, source, updated_at FROM daily_market_snapshot ORDER BY trading_date DESC LIMIT 30"
+            ).fetchall()
+            n30 = len(last_30)
+            miss_30 = sum(1 for r in last_30 if r["nifty_close"] is None or r["source"] == "MISSING_GAP")
+            pct_missing_30d = round((miss_30 / n30) * 100.0, 1) if n30 > 0 else 100.0
+            latest_daily = dict(last_30[0]) if last_30 else {}
+            latest_iv = c.execute("SELECT trading_date, timestamp, source FROM iv_snapshot ORDER BY trading_date DESC, timestamp DESC LIMIT 1").fetchone()
+            latest_chain = c.execute("SELECT trading_date, timestamp, source FROM chain_summary ORDER BY trading_date DESC, timestamp DESC LIMIT 1").fetchone()
+            latest_rv = c.execute("SELECT trading_date, rv_20d, garman_klass_20d, updated_at FROM realized_vol_daily ORDER BY trading_date DESC LIMIT 1").fetchone()
+            return {
+                "daily_valid_rows": total_valid,
+                "last_30d_rows": n30,
+                "last_30d_missing": miss_30,
+                "pct_missing_30d": pct_missing_30d,
+                "daily_latest_date": latest_daily.get("trading_date"),
+                "daily_latest_source": latest_daily.get("source", "NONE"),
+                "iv_latest_ts": dict(latest_iv).get("timestamp") if latest_iv else None,
+                "chain_latest_ts": dict(latest_chain).get("timestamp") if latest_chain else None,
+                "rv_latest_date": dict(latest_rv).get("trading_date") if latest_rv else None,
+                "meets_750_row_slo": total_valid >= 750,
+            }
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
 
 class _LazyPortfolioProxy(PortfolioManager):
     """V-53: Defer PortfolioManager DB creation/snapshot/seeding until first runtime access."""
