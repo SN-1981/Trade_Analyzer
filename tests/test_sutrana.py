@@ -2348,6 +2348,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                  patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
                  patch("kite_mcp_server.query_nse_bhavcopy_mcp", return_value={}), \
                  patch("kite_mcp_server.fetch_nifty_option_chain_with_oi", return_value=[]), \
+                 patch("kite_mcp_server.fetch_index_option_chain_with_oi", return_value=[]), \
+                 patch("kite_mcp_server.fetch_index_futures_quotes", return_value={}), \
                  patch("kite_mcp_server.fetch_stock_futures_derivatives", return_value={}), \
                  patch("urllib.request.OpenerDirector.open", side_effect=OSError("offline test")):
                 ok = mdr.refresh_mcp_bridge()
@@ -2970,6 +2972,83 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(n_gaps["prev_str"], "vs Prev Close: +125.20 pts (+0.49%)")
             self.assertEqual(bn_gaps["open_str"], "From Open: +276.40 pts (+0.43%)")
             self.assertEqual(bn_gaps["prev_str"], "vs Prev Close: +426.40 pts (+0.67%)")
+
+    def test_79_banknifty_option_chain_oi_max_pain_and_futures_basis(self):
+        """ENH-13: Bank Nifty option chain OI, Max Pain, Net GEX, and futures basis (no 45,000 fallback)."""
+        import tempfile
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+        import mobile_desktop_runner as mdr
+        from derivatives_engine import DerivativesEngine
+        from portfolio_manager import PortfolioManager
+
+        fake_meta = {
+            "expiry": "2026-12-29",
+            "strike_map": {
+                45000.0: {"CE": {"instrument": "NFO:BANKNIFTY26DEC45000CE"}, "PE": {"instrument": "NFO:BANKNIFTY26DEC45000PE"}},
+                64000.0: {"CE": {"instrument": "NFO:BANKNIFTY26DEC64000CE"}, "PE": {"instrument": "NFO:BANKNIFTY26DEC64000PE"}},
+                64300.0: {"CE": {"instrument": "NFO:BANKNIFTY26DEC64300CE"}, "PE": {"instrument": "NFO:BANKNIFTY26DEC64300PE"}},
+                64600.0: {"CE": {"instrument": "NFO:BANKNIFTY26DEC64600CE"}, "PE": {"instrument": "NFO:BANKNIFTY26DEC64600PE"}},
+            },
+        }
+        fake_quotes = {
+            "NFO:BANKNIFTY26DEC64000CE": {"oi": 50000, "volume": 1000, "last_price": 620.0},
+            "NFO:BANKNIFTY26DEC64000PE": {"oi": 180000, "volume": 2500, "last_price": 240.0},
+            "NFO:BANKNIFTY26DEC64300CE": {"oi": 110000, "volume": 2000, "last_price": 430.0},
+            "NFO:BANKNIFTY26DEC64300PE": {"oi": 160000, "volume": 2200, "last_price": 380.0},
+            "NFO:BANKNIFTY26DEC64600CE": {"oi": 200000, "volume": 3100, "last_price": 260.0},
+            "NFO:BANKNIFTY26DEC64600PE": {"oi": 60000, "volume": 900, "last_price": 560.0},
+        }
+        with patch.object(kms, "fetch_option_chain_mcp", return_value=fake_meta), \
+             patch.object(kms, "_query_kite_remote_mcp_raw", return_value=fake_quotes):
+            bn_rows = kms.fetch_index_option_chain_with_oi("BANKNIFTY", 64320.0, num_strikes=8)
+
+        # Far-OTM 45,000 must be filtered out; 64,000..64,600 must be present with live OI
+        strikes = {r["strike"] for r in bn_rows}
+        self.assertNotIn(45000.0, strikes)
+        self.assertEqual(strikes, {64000.0, 64300.0, 64600.0})
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            old_cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                pm_tmp = PortfolioManager(db_path=os.path.join(td, "enh13.db"))
+                fake_mcp = {
+                    "status": "LIVE_KITE_FEED",
+                    "source": "MCP_BRIDGE",
+                    "timestamp": "12:00 PM",
+                    "nifty_50": 25775.0,
+                    "bank_nifty": 64320.0,
+                    "nifty_fut": 25820.0,
+                    "banknifty_fut": 64495.0,
+                    "india_vix": 13.84,
+                    "stocks_ltp": {},
+                    "options_data": {},
+                    "option_chain": [],
+                    "banknifty_option_chain": bn_rows,
+                    "stock_derivatives": {},
+                }
+                with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}), \
+                     patch.object(mdr, "portfolio", pm_tmp), \
+                     patch.object(mdr, "get_spot_indices_impl", return_value=fake_mcp), \
+                     patch.object(mdr, "refresh_mcp_bridge", return_value=True), \
+                     patch.object(mdr, "fetch_stock_ltp", return_value=None), \
+                     patch.object(mdr, "dispatch_native_alert", return_value=True), \
+                     patch.object(mdr, "send_milestone_report", return_value=True), \
+                     patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py", "--test", "--no-email"]):
+                    mdr.run_interval(12, "12:00 PM", nifty_spot=25775.0, banknifty_spot=64320.0)
+                with open(os.path.join(td, "current_interval.json"), "r", encoding="utf-8") as f:
+                    ci = json.load(f)
+                snap = ci["derivatives_snapshot"]
+                self.assertEqual(snap["banknifty_fut"], 64495.0)
+                self.assertAlmostEqual(snap["bn_pcr_oi"], round(400000 / 360000, 2), places=2)
+                self.assertIn(snap["bn_max_pain"], (64000.0, 64300.0, 64600.0))
+                self.assertIsNotNone(snap["bn_net_gex_cr"])
+                md_table = DerivativesEngine.render_markdown_derivatives_summary(snap)
+                self.assertNotIn("45,000", md_table)
+                self.assertNotIn("— | —", md_table)
+            finally:
+                os.chdir(old_cwd)
 
 
 if __name__ == "__main__":
