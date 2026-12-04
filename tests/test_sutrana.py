@@ -2343,6 +2343,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             with patch.object(mdr, "MCP_BRIDGE_PATH", bridge_p), \
                  patch.object(mdr.portfolio, "get_options_legs", return_value=[]), \
                  patch.object(mdr, "query_kite_remote_mcp", return_value={"NSE:NIFTY 50": 25648.5, "NSE:NIFTY BANK": 63275.7}), \
+                 patch("kite_mcp_server.query_kite_index_ohlc_mcp", return_value={}), \
                  patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
                  patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
                  patch("kite_mcp_server.query_nse_bhavcopy_mcp", return_value={}), \
@@ -2827,6 +2828,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             with patch.object(mdr, "portfolio", pm_tmp), \
                  patch.object(mdr, "MCP_BRIDGE_PATH", bridge_path), \
                  patch.object(mdr, "query_kite_remote_mcp", side_effect=fake_kite_query), \
+                 patch("kite_mcp_server.query_kite_index_ohlc_mcp", return_value={}), \
                  patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
                  patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
                  patch.object(mdr, "_bridge_fetch_derivatives_and_chain", return_value=([], False, {}, False)):
@@ -2914,6 +2916,60 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         reg_high = DerivativesEngine.evaluate_macro_regime(india_vix=19.0)
         self.assertLess(reg_low["strangle_width_multiplier"], 1.0)
         self.assertGreater(reg_high["strangle_width_multiplier"], 1.0)
+
+    def test_78_kite_index_ohlc_extraction_and_gap_strings(self):
+        """ENH-12: Kite quote OHLC populates nifty_ohlc/banknifty_ohlc and non-n/a Open/PrevClose gaps."""
+        import tempfile
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+
+        fake_quote_raw = {
+            "NSE:NIFTY 50": {
+                "last_price": 25775.2,
+                "ohlc": {"open": 25690.0, "high": 25810.0, "low": 25660.0, "close": 25650.0},
+            },
+            "NSE:NIFTY BANK": {
+                "last_price": 64326.4,
+                "ohlc": {"open": 64050.0, "high": 64400.0, "low": 63980.0, "close": 63900.0},
+            },
+        }
+        with patch.object(kms, "_query_kite_remote_mcp_raw", return_value=fake_quote_raw):
+            ohlc_res = kms.query_kite_index_ohlc_mcp()
+
+        self.assertEqual(ohlc_res["nifty_ohlc"]["open"], 25690.0)
+        self.assertEqual(ohlc_res["nifty_ohlc"]["previousClose"], 25650.0)
+        self.assertEqual(ohlc_res["nifty_ohlc"]["ohlc_quality"], "COMPLETE")
+        self.assertEqual(ohlc_res["banknifty_ohlc"]["open"], 64050.0)
+        self.assertEqual(ohlc_res["banknifty_ohlc"]["previousClose"], 63900.0)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            bridge_path = os.path.join(td, "mcp_live_feed.json")
+            pm_tmp = PortfolioManager(db_path=os.path.join(td, "ohlc_test.db"))
+            with patch.object(mdr, "portfolio", pm_tmp), \
+                 patch.object(mdr, "MCP_BRIDGE_PATH", bridge_path), \
+                 patch.object(mdr, "query_kite_remote_mcp", return_value={"NSE:NIFTY 50": 25775.2, "NSE:NIFTY BANK": 64326.4, "NSE:INDIA VIX": 13.8}), \
+                 patch("kite_mcp_server.query_kite_index_ohlc_mcp", return_value=ohlc_res), \
+                 patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
+                 patch.object(mdr, "_bridge_fetch_derivatives_and_chain", return_value=([], False, {}, False)):
+                ok = mdr.refresh_mcp_bridge()
+
+            self.assertTrue(ok)
+            with open(bridge_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertIsNotNone(saved["nifty_ohlc"])
+            self.assertIsNotNone(saved["banknifty_ohlc"])
+            self.assertIsNotNone(saved["section_timestamps"]["nifty_ohlc"])
+
+            n_gaps = CanonicalReportAssembler.format_index_gap_strings(25775.2, saved["nifty_ohlc"])
+            bn_gaps = CanonicalReportAssembler.format_index_gap_strings(64326.4, saved["banknifty_ohlc"])
+            self.assertEqual(n_gaps["open_str"], "From Open: +85.20 pts (+0.33%)")
+            self.assertEqual(n_gaps["prev_str"], "vs Prev Close: +125.20 pts (+0.49%)")
+            self.assertEqual(bn_gaps["open_str"], "From Open: +276.40 pts (+0.43%)")
+            self.assertEqual(bn_gaps["prev_str"], "vs Prev Close: +426.40 pts (+0.67%)")
 
 
 if __name__ == "__main__":
