@@ -1409,6 +1409,7 @@ class CanonicalReportAssembler:
         paper_horizon_legs: Optional[List[Dict[str, Any]]] = None,
         horizon_feedback_stats: Optional[List[Dict[str, Any]]] = None,
         data_health_slos: Optional[Dict[str, Any]] = None,
+        volatility_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1435,8 +1436,31 @@ class CanonicalReportAssembler:
                 default_vix=live_vix
             )
             greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
+            _risk_sc = options_greeks_engine.evaluate_risk_and_scenarios(
+                options_legs=options_legs,
+                nifty_spot=nifty_spot,
+                banknifty_spot=banknifty_spot,
+                default_vix=live_vix,
+                capital_inr=opt_sum.get("total_margin") if opt_sum.get("total_margin", 0) > 0 else None,
+            )
+            risk_scenarios_md = options_greeks_engine.render_markdown_risk_scenarios(_risk_sc)
         except Exception as e:
             greeks_table_md = f"*(Option Greeks calculation unavailable: {e})*\n"
+            risk_scenarios_md = ""
+
+        vol_context_md = ""
+        if isinstance(volatility_context, dict) and volatility_context:
+            _vrp20 = volatility_context.get("vrp_20d")
+            _vpct = volatility_context.get("vix_iv_percentile")
+            _tsl = volatility_context.get("term_slope_pts")
+            _em = volatility_context.get("expected_move_pts")
+            vol_context_md = (
+                "#### VOLATILITY CONTEXT (WP-B)\n"
+                f"* **VIX Percentile (252d):** `{f'{_vpct:.1f}%' if _vpct is not None else 'n/a'}` | "
+                f"**VRP (20d):** `{f'{_vrp20:+.2f}' if _vrp20 is not None else 'n/a'}` (`{volatility_context.get('vrp_regime', 'NO_DATA')}`) | "
+                f"**Term Slope:** `{f'{_tsl:+.2f}' if _tsl is not None else 'n/a'}` (`{volatility_context.get('term_structure', 'NO_DATA')}`) | "
+                f"**7D Expected Move:** `{f'±{ _em:,.0f} pts' if _em is not None else 'n/a'}`\n"
+            )
 
         # V-32: Data Health banner & ENTRY/EXIT suppression when feed is missing or stale
         data_health_md, is_data_degraded = cls._build_data_health_section(
@@ -1601,6 +1625,8 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 #### 1. QUANTITATIVE OPTION GREEKS & SENSITIVITY MATRIX (DELTA, GAMMA, THETA, VEGA)
 {greeks_table_md}
+{risk_scenarios_md}
+{vol_context_md}
 
 #### 2. QUANTITATIVE TECHNICAL DIRECTIONAL RADAR (RSI, BOLLINGER BANDS, HEIKIN-ASHI, VWAP)
 {tech_radar_md}

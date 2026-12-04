@@ -552,6 +552,190 @@ class OptionGreeksEngine:
 
         return table_md + "\n" + "\n".join(summary_bullets) + "\n"
 
+    @classmethod
+    def evaluate_risk_and_scenarios(
+        cls,
+        options_legs: List[Dict[str, Any]],
+        nifty_spot: float,
+        banknifty_spot: float,
+        default_vix: Optional[float] = None,
+        now_dt: Optional[datetime] = None,
+        nifty_fut: Optional[float] = None,
+        banknifty_fut: Optional[float] = None,
+        capital_inr: Optional[float] = None,
+        broker_margin_used: Optional[float] = None,
+        expiry_delta_threshold: float = 0.25,
+        spread_warn_pct: float = 2.5,
+    ) -> Dict[str, Any]:
+        """
+        ENH-16 WP-D: Reprices ACTIVE short options book under Black-76 spot/vol/time shocks,
+        computes Tier-1 (1.50x) and Tier-2 (2.00x) stop losses, margin utilisation,
+        expiry-day gamma flags, and bid-ask spread/liquidity flags.
+        """
+        now = now_dt or datetime.now()
+        active_legs = [l for l in (options_legs or []) if str(l.get("status", "ACTIVE")).upper() != "ARCHIVED"]
+
+        # Precompute per-leg pricing inputs & risk flags
+        leg_specs: List[Dict[str, Any]] = []
+        tier1_by_und: Dict[str, float] = {}
+        tier2_by_und: Dict[str, float] = {}
+        expiry_gamma_flags: List[Dict[str, Any]] = []
+        liquidity_flags: List[Dict[str, Any]] = []
+        margin_sum = 0.0
+        has_leg_margin = False
+
+        for leg in active_legs:
+            name = str(leg.get("name", ""))
+            underlying = str(leg.get("underlying") or ("BANKNIFTY" if "BANK" in name.upper() else "NIFTY")).upper()
+            is_bn = "BANK" in underlying
+            und_norm = "BANKNIFTY" if is_bn else "NIFTY"
+            spot = float(banknifty_spot if is_bn else nifty_spot)
+            fwd_override = banknifty_fut if is_bn else nifty_fut
+            strike = float(leg.get("strike_price", 0.0) or 0.0)
+            opt_type = str(leg.get("option_type") or ("CE" if "CE" in name.upper() else "PE")).upper()
+            lot_qty = int(leg.get("lot_qty") or leg.get("lot_size") or (30 if is_bn else 65))
+            ent_p = float(leg.get("entry_prem") or 0.0)
+            cur_p = float(leg.get("curr_prem") or ent_p or 0.0)
+
+            dte_days = 7.0
+            exp_str = str(leg.get("expiry_date") or "")[:10]
+            if exp_str:
+                try:
+                    exp_date = datetime.strptime(exp_str, "%Y-%m-%d").date()
+                    dte_days = max(0.25, float((exp_date - now.date()).days))
+                except ValueError:
+                    dte_days = 7.0
+
+            t_years = max(dte_days / 365.0, 0.25 / 365.0)
+            fwd = float(fwd_override) if (fwd_override and float(fwd_override) > 0) else (spot * math.exp((DEFAULT_RISK_FREE_RATE - DEFAULT_DIVIDEND_YIELD) * t_years))
+            iv, iv_src = cls.calculate_implied_volatility_with_source(
+                spot, strike, t_years, DEFAULT_RISK_FREE_RATE, cur_p, opt_type, default_vix=default_vix
+            )
+
+            # Tier-1 (1.50x credit) and Tier-2 (2.00x credit) stop loss in Rs from current mark
+            t1_loss = max(0.0, (ent_p * 1.50 - cur_p)) * lot_qty if ent_p > 0 else 0.0
+            t2_loss = max(0.0, (ent_p * 2.00 - cur_p)) * lot_qty if ent_p > 0 else 0.0
+            tier1_by_und[und_norm] = round(tier1_by_und.get(und_norm, 0.0) + t1_loss, 2)
+            tier2_by_und[und_norm] = round(tier2_by_und.get(und_norm, 0.0) + t2_loss, 2)
+
+            leg_margin = leg.get("margin_inr")
+            if leg_margin is not None and float(leg_margin) > 0:
+                margin_sum += float(leg_margin)
+                has_leg_margin = True
+
+            # Expiry-day & gamma flag (DTE <= 1 and |delta| >= threshold)
+            lg = cls.calculate_leg_greeks(
+                spot=spot, strike=strike, dte_days=dte_days, opt_type=opt_type,
+                current_prem=cur_p, lot_qty=lot_qty, default_vix=default_vix,
+                is_short=True, forward_price=fwd_override,
+            )
+            abs_d = abs(float(lg.get("contract_delta") or 0.0))
+            if dte_days <= 1.0 and abs_d >= expiry_delta_threshold:
+                expiry_gamma_flags.append({
+                    "name": name, "underlying": und_norm, "dte_days": dte_days, "abs_delta": round(abs_d, 3),
+                })
+
+            # Bid-ask spread & liquidity flag
+            bid = leg.get("bid")
+            ask = leg.get("ask")
+            spread_pct = leg.get("spread_pct")
+            if spread_pct is None and bid is not None and ask is not None and float(ask) > 0:
+                mid = 0.5 * (float(bid) + float(ask))
+                if mid > 0:
+                    spread_pct = ((float(ask) - float(bid)) / mid) * 100.0
+            if spread_pct is not None:
+                sp_f = round(float(spread_pct), 2)
+                liq_status = "ILLIQUID_SPREAD" if sp_f > spread_warn_pct else "LIQUID"
+            else:
+                sp_f = None
+                liq_status = "NO_BID_ASK"
+            liquidity_flags.append({"name": name, "spread_pct": sp_f, "status": liq_status})
+
+            leg_specs.append({
+                "name": name, "spot": spot, "fwd": fwd, "strike": strike,
+                "opt_type": opt_type, "lot_qty": lot_qty, "dte_days": dte_days,
+                "t_years": t_years, "cur_p": cur_p, "iv": iv, "iv_src": iv_src,
+            })
+
+        total_margin_used = float(broker_margin_used) if (broker_margin_used is not None and float(broker_margin_used) > 0) else (round(margin_sum, 2) if has_leg_margin else None)
+        cap_ref = float(capital_inr) if (capital_inr is not None and float(capital_inr) > 0) else total_margin_used
+        margin_util_pct = round((total_margin_used / cap_ref) * 100.0, 2) if (total_margin_used is not None and cap_ref and cap_ref > 0) else None
+
+        def _scenario_pnl(spot_mult: float, vol_shift_pts: float, day_decay: float) -> Dict[str, Any]:
+            pnl_inr = 0.0
+            priced_legs = 0
+            for sp in leg_specs:
+                if sp["iv"] <= 0 or sp["iv_src"] == "NO_DATA":
+                    continue
+                new_fwd = sp["fwd"] * spot_mult
+                new_iv = max(0.05, sp["iv"] + (vol_shift_pts / 100.0))
+                new_t = max(0.25 / 365.0, (sp["dte_days"] - day_decay) / 365.0)
+                base_p = cls.black76_price(sp["fwd"], sp["strike"], sp["t_years"], DEFAULT_RISK_FREE_RATE, sp["iv"], sp["opt_type"])
+                shocked_p = cls.black76_price(new_fwd, sp["strike"], new_t, DEFAULT_RISK_FREE_RATE, new_iv, sp["opt_type"])
+                # Short option: P&L = (base_p - shocked_p) * lot_qty
+                pnl_inr += (base_p - shocked_p) * sp["lot_qty"]
+                priced_legs += 1
+            pnl_r = round(pnl_inr, 2)
+            pnl_pct = round((pnl_r / cap_ref) * 100.0, 2) if (cap_ref and cap_ref > 0) else None
+            return {"pnl_inr": pnl_r, "pnl_pct_capital": pnl_pct, "priced_legs": priced_legs}
+
+        scenarios = {
+            "spot_-3pct": _scenario_pnl(0.97, 0.0, 0.0),
+            "spot_-2pct": _scenario_pnl(0.98, 0.0, 0.0),
+            "spot_-1pct": _scenario_pnl(0.99, 0.0, 0.0),
+            "spot_+1pct": _scenario_pnl(1.01, 0.0, 0.0),
+            "spot_+2pct": _scenario_pnl(1.02, 0.0, 0.0),
+            "spot_+3pct": _scenario_pnl(1.03, 0.0, 0.0),
+            "vol_-3pts": _scenario_pnl(1.00, -3.0, 0.0),
+            "vol_+3pts": _scenario_pnl(1.00, +3.0, 0.0),
+            "time_+1d": _scenario_pnl(1.00, 0.0, 1.0),
+        }
+
+        return {
+            "scenarios": scenarios,
+            "tier1_stop_loss_inr": round(sum(tier1_by_und.values()), 2),
+            "tier2_stop_loss_inr": round(sum(tier2_by_und.values()), 2),
+            "tier1_by_underlying": tier1_by_und,
+            "tier2_by_underlying": tier2_by_und,
+            "margin_used_inr": total_margin_used,
+            "capital_ref_inr": cap_ref,
+            "margin_utilisation_pct": margin_util_pct,
+            "expiry_gamma_flags": expiry_gamma_flags,
+            "liquidity_flags": liquidity_flags,
+        }
+
+    @classmethod
+    def render_markdown_risk_scenarios(cls, risk_data: Dict[str, Any]) -> str:
+        """ENH-16 WP-D: Renders Black-76 stress scenarios, stop-loss exposure, margin, and expiry/liquidity flags."""
+        if not isinstance(risk_data, dict):
+            return ""
+        sc = risk_data.get("scenarios") or {}
+        m_str = f"₹{risk_data['margin_used_inr']:,.0f}" if risk_data.get("margin_used_inr") is not None else "n/a"
+        u_str = f"{risk_data['margin_utilisation_pct']:.1f}%" if risk_data.get("margin_utilisation_pct") is not None else "n/a"
+        lines = [
+            "#### TABLE 2.4 — RISK & BLACK-76 SCENARIO STRESS MATRIX (WP-D)",
+            f"* **Stop-Loss Risk:** Tier-1 (`1.50x`): `₹{risk_data.get('tier1_stop_loss_inr', 0.0):,.0f}` | Tier-2 (`2.00x`): `₹{risk_data.get('tier2_stop_loss_inr', 0.0):,.0f}` | **Margin Used:** `{m_str}` (`{u_str}`)",
+            "| Scenario | Est. P&L (₹) | % of Capital |",
+            "| :--- | :---: | :---: |",
+        ]
+        labels = [
+            ("spot_-3pct", "Spot -3%"), ("spot_-2pct", "Spot -2%"), ("spot_-1pct", "Spot -1%"),
+            ("spot_+1pct", "Spot +1%"), ("spot_+2pct", "Spot +2%"), ("spot_+3pct", "Spot +3%"),
+            ("vol_-3pts", "Vol -3 pts"), ("vol_+3pts", "Vol +3 pts"), ("time_+1d", "Time +1 Day"),
+        ]
+        for k, lbl in labels:
+            s = sc.get(k) or {}
+            p = float(s.get("pnl_inr") or 0.0)
+            pct = s.get("pnl_pct_capital")
+            pct_s = f"{pct:+.2f}%" if pct is not None else "n/a"
+            lines.append(f"| {lbl} | ₹{p:+,.0f} | {pct_s} |")
+        if risk_data.get("expiry_gamma_flags"):
+            lines.append("* **⚠️ Expiry-Day Gamma Flags:** " + ", ".join(f"{x['name']} (DTE {x['dte_days']}, |Δ| {x['abs_delta']})" for x in risk_data["expiry_gamma_flags"]))
+        illiquid = [x for x in (risk_data.get("liquidity_flags") or []) if x.get("status") == "ILLIQUID_SPREAD"]
+        if illiquid:
+            lines.append("* **⚠️ Liquidity / Spread Warnings:** " + ", ".join(f"{x['name']} ({x['spread_pct']}%)" for x in illiquid))
+        return "\n".join(lines) + "\n"
+
 
 options_greeks_engine = OptionGreeksEngine()
 # Backwards-compatibility alias

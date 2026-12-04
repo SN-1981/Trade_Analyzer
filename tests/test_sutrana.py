@@ -3750,6 +3750,52 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("P(ITM)", tbl)
         self.assertIn("P(Touch)", tbl)
 
+    def test_96_wp_d_black76_stress_scenarios_stops_margin_and_flags(self):
+        """ENH-16 WP-D: Black-76 stress scenarios match hand calc, Tier-1/2 stops, margin API/None, expiry & spread flags."""
+        from datetime import date, timedelta
+        from options_greeks import OptionGreeksEngine
+
+        exp_1d = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+        leg = {
+            "name": "Nifty 25,000 CE", "underlying": "NIFTY", "option_type": "CE",
+            "strike_price": 25000.0, "lot_qty": 65, "entry_prem": 100.0, "curr_prem": 120.0,
+            "expiry_date": exp_1d, "margin_inr": 150000.0,
+            "bid": 115.0, "ask": 125.0, "status": "ACTIVE",
+        }
+        risk = OptionGreeksEngine.evaluate_risk_and_scenarios(
+            options_legs=[leg], nifty_spot=25000.0, banknifty_spot=63000.0,
+            default_vix=15.0, capital_inr=300000.0,
+        )
+        # 1. Hand-check Spot +2% hurts short CE (pnl_inr < 0), Spot -2% helps short CE (pnl_inr > 0), Time +1d helps (pnl_inr > 0)
+        sc = risk["scenarios"]
+        self.assertLess(sc["spot_+2pct"]["pnl_inr"], 0.0)
+        self.assertGreater(sc["spot_-2pct"]["pnl_inr"], 0.0)
+        self.assertGreater(sc["time_+1d"]["pnl_inr"], 0.0)
+        self.assertLess(sc["vol_+3pts"]["pnl_inr"], 0.0)
+        # % of capital = pnl_inr / 300000 * 100
+        self.assertAlmostEqual(sc["spot_+2pct"]["pnl_pct_capital"], (sc["spot_+2pct"]["pnl_inr"] / 300000.0) * 100.0, places=2)
+
+        # 2. Tier-1 (1.50x * 100 - 120 = 30 * 65 = 1950) & Tier-2 (2.00x * 100 - 120 = 80 * 65 = 5200)
+        self.assertAlmostEqual(risk["tier1_stop_loss_inr"], 1950.0, places=1)
+        self.assertAlmostEqual(risk["tier2_stop_loss_inr"], 5200.0, places=1)
+        self.assertAlmostEqual(risk["margin_used_inr"], 150000.0, places=1)
+        self.assertAlmostEqual(risk["margin_utilisation_pct"], 50.0, places=1)
+
+        # 3. Expiry-day gamma flag (DTE=1, ATM |delta| ~ 0.50 >= 0.25) & illiquid spread flag (10/120 = 8.33% > 2.5%)
+        self.assertEqual(len(risk["expiry_gamma_flags"]), 1)
+        self.assertEqual(risk["liquidity_flags"][0]["status"], "ILLIQUID_SPREAD")
+
+        # 4. When margin_inr is absent, margin_used_inr must be None (rendered as 'n/a', never hardcoded)
+        leg_no_m = dict(leg)
+        leg_no_m.pop("margin_inr")
+        risk_no_m = OptionGreeksEngine.evaluate_risk_and_scenarios(
+            options_legs=[leg_no_m], nifty_spot=25000.0, banknifty_spot=63000.0, default_vix=15.0,
+        )
+        self.assertIsNone(risk_no_m["margin_used_inr"])
+        md = OptionGreeksEngine.render_markdown_risk_scenarios(risk_no_m)
+        self.assertIn("TABLE 2.4", md)
+        self.assertIn("`n/a`", md)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

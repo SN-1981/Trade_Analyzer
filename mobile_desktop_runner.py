@@ -2234,6 +2234,7 @@ def _run_phase_render_and_dispatch(
     n_basis: float,
     active_thresholds: Dict[str, Any],
     pre_market_audit: Optional[Dict[str, Any]],
+    volatility_context: Optional[Dict[str, Any]] = None,
 ) -> None:
     """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
     try:
@@ -2263,6 +2264,7 @@ def _run_phase_render_and_dispatch(
             paper_horizon_legs=paper_horizon_legs,
             horizon_feedback_stats=horizon_feedback_stats,
             data_health_slos=portfolio.compute_data_health_slos(current_date_str),
+            volatility_context=volatility_context,
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -2619,10 +2621,28 @@ def _run_phase_derivatives_and_feedback(
         realized_fno_net=_realized_fno_net,
     )
     macro_vix_regime: Dict[str, Any] = {}
+    volatility_context: Dict[str, Any] = {}
     effective_width_scale = float(self_healing.get("width_scale", 1.15))
+    try:
+        _snap_rows = portfolio.get_daily_market_snapshots(limit=252)
+        _vix_hist = [float(r["india_vix"]) for r in _snap_rows if r.get("india_vix") is not None and float(r["india_vix"]) > 0]
+        _iv_snaps = portfolio.get_iv_snapshots("NIFTY", limit=10)
+        _rv_rows = portfolio._get_connection().execute(
+            "SELECT * FROM realized_vol_daily WHERE underlying='NIFTY' ORDER BY trading_date DESC LIMIT 1"
+        ).fetchone()
+        volatility_context = derivatives_engine.compute_volatility_context(
+            india_vix=live_vix_val,
+            vix_history=_vix_hist,
+            iv_snapshots=_iv_snaps,
+            realized_vol_row=dict(_rv_rows) if _rv_rows else None,
+            spot_price=nifty_spot,
+        )
+    except (ValueError, TypeError, KeyError, OSError) as _vce:
+        _vix_hist = []
+        _logger.debug("WP-B volatility_context skipped: %s", _vce)
     if live_vix_val is not None:
         try:
-            macro_vix_regime = derivatives_engine.evaluate_macro_regime(india_vix=live_vix_val)
+            macro_vix_regime = derivatives_engine.evaluate_macro_regime(india_vix=live_vix_val, vix_history=_vix_hist)
             _vix_w_mult = float(macro_vix_regime.get("strangle_width_multiplier", 1.0))
             effective_width_scale = round(max(0.85, min(1.50, effective_width_scale * _vix_w_mult)), 3)
             log_telemetry(
@@ -2676,6 +2696,7 @@ def _run_phase_derivatives_and_feedback(
         "self_healing": self_healing,
         "effective_width_scale": effective_width_scale,
         "feedback_md": feedback_md,
+        "volatility_context": volatility_context,
     }
 
 
@@ -2855,6 +2876,7 @@ def _run_phase_execute_and_render(
         n_basis=n_basis,
         active_thresholds=active_thresholds,
         pre_market_audit=pre_market_audit,
+        volatility_context=df.get("volatility_context"),
     )
 
 
