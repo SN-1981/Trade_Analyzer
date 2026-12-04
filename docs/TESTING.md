@@ -63,7 +63,7 @@
 | test_19 | Forecast engine & closed-loop learning |
 | test_20 | SQLite zero-loss migration |
 | test_25 | Proactive roll triggers & realized ledger |
-| test_26–test_80 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29`, `V-32..V-46`, live India VIX, VIX-enhanced forecast/strangle, Kite index OHLC, Bank Nifty OI/Futures & ENH-14 Phase 1 (`80/80` pass in temp DB) |
+| test_26–test_81 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29`, `V-32..V-46`, live India VIX, VIX-enhanced forecast/strangle, Kite index OHLC, Bank Nifty OI/Futures & ENH-14 Phases 1–2 (`81/81` pass in temp DB) |
 
 ## Known Failure
 - `test_11_startup_seeding_and_afterhours_tape`: `bridge is None` — Kite/MCP unavailable outside market hours. Not a code bug; expected behavior.

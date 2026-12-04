@@ -771,5 +771,83 @@ class InterIntervalFeedbackLoop:
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
             logging.getLogger("sutrana").debug("Failed to append feedback journal %s: %s", journal_path, exc)
 
+    @staticmethod
+    def evaluate_horizon_feedback(
+        paper_legs: Optional[List[Dict[str, Any]]] = None,
+        active_legs: Optional[List[Dict[str, Any]]] = None,
+        horizon_stats: Optional[List[Dict[str, Any]]] = None,
+        vix_val: Optional[float] = None,
+        composite_score: float = 0.0,
+        spot_map: Optional[Dict[str, float]] = None,
+    ) -> Dict[str, Any]:
+        """
+        ENH-14 Phase 2: Evaluates per-horizon (W0, W1, M1, M2) decay & containment
+        and checks PAPER -> ACTIVE Signal/Time Promotion readiness.
+        """
+        spots = spot_map or {}
+        stats_map = {
+            (str(s.get("horizon_tag", "")).upper(), str(s.get("underlying", "")).upper()): s
+            for s in (horizon_stats or [])
+        }
+        grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for leg in (paper_legs or []):
+            key = (str(leg.get("horizon_tag", "W1")).upper(), str(leg.get("underlying", "NIFTY")).upper())
+            grouped.setdefault(key, []).append(leg)
+
+        vol_opp = (vix_val is not None and float(vix_val) >= 16.5) or (abs(float(composite_score or 0.0)) <= 30.0)
+        horizon_summaries: List[Dict[str, Any]] = []
+        promotion_signals: List[Dict[str, Any]] = []
+
+        for (h_tag, u_norm), legs in sorted(grouped.items()):
+            spot_ref = float(spots.get(u_norm) or 0.0)
+            ce_legs = [l for l in legs if str(l.get("option_type", "")).upper() == "CE"]
+            pe_legs = [l for l in legs if str(l.get("option_type", "")).upper() == "PE"]
+            ce_k = min((float(l["strike_price"]) for l in ce_legs), default=0.0)
+            pe_k = max((float(l["strike_price"]) for l in pe_legs), default=0.0)
+            contained = True
+            if spot_ref > 0 and ce_k > 0 and pe_k > 0:
+                contained = (pe_k < spot_ref < ce_k)
+
+            decays = []
+            for l in legs:
+                ep = float(l.get("entry_prem") or 0.0)
+                cp = float(l.get("curr_prem") or ep)
+                if ep > 0:
+                    decays.append(((ep - cp) / ep) * 100.0)
+            avg_decay = round(sum(decays) / len(decays), 2) if decays else 0.0
+
+            st = stats_map.get((h_tag, u_norm), {})
+            n_samples = int(st.get("sample_count", 0))
+            win_rate = float(st.get("containment_win_rate", 100.0 if contained else 0.0))
+            hist_decay = float(st.get("avg_decay_pct", avg_decay))
+            promo_ready = (n_samples >= 5 and win_rate >= 70.0 and hist_decay > 0 and vol_opp and contained)
+
+            reason = (
+                f"SIGNAL_PROMOTION_READY ({h_tag} {u_norm}: WinRate {win_rate:.0f}% over {n_samples} samples, Decay {avg_decay:+.1f}%)"
+                if promo_ready
+                else f"Tracking {h_tag} {u_norm} (Contained={contained}, Decay={avg_decay:+.1f}%)"
+            )
+            horizon_summaries.append({
+                "horizon_tag": h_tag,
+                "underlying": u_norm,
+                "contained": contained,
+                "decay_pct": avg_decay,
+                "promotion_ready": promo_ready,
+                "reason": reason,
+            })
+            if promo_ready:
+                promotion_signals.append({
+                    "horizon_tag": h_tag,
+                    "underlying": u_norm,
+                    "trigger": "SIGNAL_PROMOTION",
+                    "reason": reason,
+                })
+
+        return {
+            "horizon_summaries": horizon_summaries,
+            "promotion_signals": promotion_signals,
+            "vol_opportunity": vol_opp,
+        }
+
 
 feedback_loop = InterIntervalFeedbackLoop()

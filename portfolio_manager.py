@@ -2277,6 +2277,189 @@ class PortfolioManager:
         except Exception as e:
             print(f"[FIREBASE SYNC WARNING] Cloud mirror skipped: {e}", file=sys.stderr)
 
+    # ── ENH-14 Phase 2: Isolated Paper/Shadow Multi-Horizon Book & Feedback Stats ─────────
+    def get_paper_horizon_legs(
+        self,
+        status: Optional[str] = "PAPER_OPEN",
+        underlying: Optional[str] = None,
+        horizon_tag: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Retrieves paper/shadow multi-horizon legs (never mixed into active F&O margin/tax)."""
+        with self._get_connection() as conn:
+            clauses = []
+            params: List[Any] = []
+            if status:
+                clauses.append("status = ?")
+                params.append(status)
+            if underlying:
+                clauses.append("UPPER(underlying) = ?")
+                params.append(underlying.upper())
+            if horizon_tag:
+                clauses.append("UPPER(horizon_tag) = ?")
+                params.append(horizon_tag.upper())
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT * FROM paper_horizon_legs {where_sql} ORDER BY horizon_tag, expiry_date, strike_price",
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def open_paper_horizon_strangle(
+        self,
+        underlying: str,
+        horizon_tag: str,
+        expiry_date: str,
+        ce_strike: float,
+        ce_prem: float,
+        pe_strike: float,
+        pe_prem: float,
+        ce_inst: str = "",
+        pe_inst: str = "",
+        now_str: Optional[str] = None,
+    ) -> bool:
+        """Opens a PAPER_OPEN strangle pair for (underlying, horizon_tag) if none is currently open."""
+        if ce_prem <= 0 or pe_prem <= 0 or ce_strike <= 0 or pe_strike <= 0:
+            return False
+        u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+        h_tag = str(horizon_tag).upper().strip()
+        exp_s = str(expiry_date)[:10]
+        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        from exchange_specs import current_lot_size
+        lot_sz = current_lot_size(u_norm)
+        u_label = "Bank Nifty" if u_norm == "BANKNIFTY" else "Nifty"
+
+        with self._get_connection() as conn:
+            existing = conn.execute(
+                "SELECT COUNT(*) FROM paper_horizon_legs WHERE UPPER(underlying) = ? AND UPPER(horizon_tag) = ? AND status = 'PAPER_OPEN'",
+                (u_norm, h_tag),
+            ).fetchone()[0]
+            if existing > 0:
+                return False
+            for otype, k_val, p_val, inst in (("CE", ce_strike, ce_prem, ce_inst), ("PE", pe_strike, pe_prem, pe_inst)):
+                name = f"[PAPER {h_tag}] {u_label} {int(k_val):,} {otype} ({exp_s})"
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO paper_horizon_legs
+                    (name, underlying, horizon_tag, execution_mode, expiry_date, strike_price, option_type,
+                     lot_size, lot_qty, entry_prem, prev_prem, curr_prem, status, exit_reason, entered_at, updated_at, closed_at, instrument_id)
+                    VALUES (?, ?, ?, 'PAPER', ?, ?, ?, ?, ?, ?, ?, ?, 'PAPER_OPEN', '', ?, ?, '', ?)
+                    """,
+                    (name, u_norm, h_tag, exp_s, float(k_val), otype, lot_sz, lot_sz, float(p_val), float(p_val), float(p_val), ts, ts, inst),
+                )
+            conn.commit()
+        return True
+
+    def mark_and_manage_paper_horizon_legs(
+        self,
+        quotes_by_inst: Optional[Dict[str, float]] = None,
+        spot_map: Optional[Dict[str, float]] = None,
+        now_str: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Marks open PAPER legs from live quotes and auto-exits at 50% decay, 2.0x stop, or expiry."""
+        q_map = quotes_by_inst or {}
+        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        today_s = ts[:10]
+        closed_events: List[Dict[str, Any]] = []
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT * FROM paper_horizon_legs WHERE status = 'PAPER_OPEN'").fetchall()
+            for r in rows:
+                leg = dict(r)
+                inst = str(leg.get("instrument_id") or "")
+                ep = float(leg["entry_prem"])
+                cp = float(leg["curr_prem"])
+                new_p = float(q_map[inst]) if inst and inst in q_map and float(q_map[inst]) > 0 else cp
+                exp_s = str(leg.get("expiry_date") or "")[:10]
+                exit_reason = ""
+                if exp_s and exp_s < today_s:
+                    exit_reason = "EXPIRED_SETTLED"
+                elif ep > 0 and new_p <= ep * 0.50:
+                    exit_reason = "HARVEST_50_DECAY"
+                elif ep > 0 and new_p >= ep * 2.00:
+                    exit_reason = "STOP_2X_CREDIT"
+                if exit_reason:
+                    conn.execute(
+                        "UPDATE paper_horizon_legs SET prev_prem = ?, curr_prem = ?, status = 'PAPER_CLOSED', exit_reason = ?, updated_at = ?, closed_at = ? WHERE name = ?",
+                        (cp, new_p, exit_reason, ts, ts, leg["name"]),
+                    )
+                    leg["curr_prem"] = new_p
+                    leg["status"] = "PAPER_CLOSED"
+                    leg["exit_reason"] = exit_reason
+                    closed_events.append(leg)
+                else:
+                    conn.execute(
+                        "UPDATE paper_horizon_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ?",
+                        (cp, new_p, ts, leg["name"]),
+                    )
+            conn.commit()
+        return closed_events
+
+    def record_horizon_feedback(
+        self,
+        horizon_tag: str,
+        underlying: str,
+        contained: bool,
+        decay_pct: float,
+        promotion_ready: bool = False,
+        reason: str = "",
+        now_str: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Updates per-horizon containment & decay learning stats and calibrates safety_multiplier."""
+        h_tag = str(horizon_tag).upper().strip()
+        u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM horizon_feedback_stats WHERE horizon_tag = ? AND underlying = ?",
+                (h_tag, u_norm),
+            ).fetchone()
+            if row:
+                d = dict(row)
+                n_prev = int(d["sample_count"])
+                wins_prev = int(d["containment_wins"])
+                avg_prev = float(d["avg_decay_pct"])
+                mult = float(d["safety_multiplier"])
+                n_new = n_prev + 1
+                wins_new = wins_prev + (1 if contained else 0)
+                win_rate = round((wins_new / n_new) * 100.0, 2)
+                avg_decay = round(((avg_prev * n_prev) + float(decay_pct)) / n_new, 2)
+                if not contained and win_rate < 60.0:
+                    mult = min(1.30, round(mult + 0.03, 3))
+                elif contained and win_rate >= 80.0 and avg_decay > 0:
+                    mult = max(0.90, round(mult - 0.02, 3))
+            else:
+                n_new = 1
+                wins_new = 1 if contained else 0
+                win_rate = 100.0 if contained else 0.0
+                avg_decay = round(float(decay_pct), 2)
+                mult = 1.0 if contained else 1.03
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO horizon_feedback_stats
+                (horizon_tag, underlying, sample_count, containment_wins, containment_win_rate,
+                 avg_decay_pct, safety_multiplier, promotion_ready, last_reason, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (h_tag, u_norm, n_new, wins_new, win_rate, avg_decay, mult, 1 if promotion_ready else 0, reason, ts),
+            )
+            conn.commit()
+        return {
+            "horizon_tag": h_tag,
+            "underlying": u_norm,
+            "sample_count": n_new,
+            "containment_win_rate": win_rate,
+            "avg_decay_pct": avg_decay,
+            "safety_multiplier": mult,
+            "promotion_ready": promotion_ready,
+        }
+
+    def get_horizon_feedback_stats(self) -> List[Dict[str, Any]]:
+        """Returns all per-horizon learning metrics."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM horizon_feedback_stats ORDER BY underlying, horizon_tag"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
 # Singleton helper instance
 portfolio = PortfolioManager()
 

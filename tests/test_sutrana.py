@@ -3102,6 +3102,67 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("111,000", md)
         self.assertIn("*(Live)*", md)
 
+    def test_81_enh14_phase2_paper_horizon_book_and_feedback_loop(self):
+        """ENH-14 Phase 2: Paper horizon book isolation, 50% decay exit, Table 2.3, and horizon feedback."""
+        import tempfile
+        from datetime import date, timedelta
+        from portfolio_manager import PortfolioManager
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+        from trading_automation_engine import CanonicalReportAssembler
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "enh14_p2.db"))
+            active_before = len(pm.get_options_legs())
+            w1_exp = (date.today() + timedelta(days=10)).strftime("%Y-%m-%d")
+
+            opened = pm.open_paper_horizon_strangle(
+                underlying="NIFTY",
+                horizon_tag="W1",
+                expiry_date=w1_exp,
+                ce_strike=26200.0,
+                ce_prem=100.0,
+                pe_strike=25300.0,
+                pe_prem=110.0,
+                ce_inst="NFO:NIFTY_W1_26200CE",
+                pe_inst="NFO:NIFTY_W1_25300PE",
+            )
+            self.assertTrue(opened)
+            # Duplicate open for same (underlying, horizon_tag) is skipped
+            self.assertFalse(pm.open_paper_horizon_strangle("NIFTY", "W1", w1_exp, 26200.0, 100.0, 25300.0, 110.0))
+            # Real active options book untouched
+            self.assertEqual(len(pm.get_options_legs()), active_before)
+
+            # Mark CE to 48.0 (<= 50% -> auto-harvest) and PE to 90.0 (stays open)
+            closed = pm.mark_and_manage_paper_horizon_legs(
+                quotes_by_inst={"NFO:NIFTY_W1_26200CE": 48.0, "NFO:NIFTY_W1_25300PE": 90.0},
+            )
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0]["exit_reason"], "HARVEST_50_DECAY")
+            open_paper = pm.get_paper_horizon_legs(status="PAPER_OPEN")
+            self.assertEqual(len(open_paper), 1)
+
+            # Record 5 contained winning intervals to verify SIGNAL_PROMOTION_READY
+            for _ in range(5):
+                st = pm.record_horizon_feedback("W1", "NIFTY", contained=True, decay_pct=18.5, promotion_ready=True, reason="Contained")
+            self.assertEqual(st["sample_count"], 5)
+            self.assertEqual(st["containment_win_rate"], 100.0)
+            self.assertLessEqual(st["safety_multiplier"], 1.0)
+
+            fb_eval = InterIntervalFeedbackLoop.evaluate_horizon_feedback(
+                paper_legs=open_paper,
+                horizon_stats=pm.get_horizon_feedback_stats(),
+                vix_val=17.2,
+                composite_score=10.0,
+                spot_map={"NIFTY": 25775.0},
+            )
+            self.assertEqual(len(fb_eval["promotion_signals"]), 1)
+            self.assertEqual(fb_eval["promotion_signals"][0]["trigger"], "SIGNAL_PROMOTION")
+
+            tbl = CanonicalReportAssembler.build_paper_horizon_table(open_paper, pm.get_horizon_feedback_stats())
+            self.assertIn("TABLE 2.3", tbl)
+            self.assertIn("🧪 `PAPER`", tbl)
+            self.assertIn("PROMOTE_READY", tbl)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
