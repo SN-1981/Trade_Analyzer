@@ -1074,6 +1074,71 @@ class CanonicalReportAssembler:
         return "\n".join(lines)
 
     @staticmethod
+    def _build_data_health_section(
+        data_source_label: str,
+        nifty_spot: float,
+        banknifty_spot: float,
+        macro_indicators: Optional[Dict[str, Any]],
+        portfolio_greeks: Optional[Dict[str, Any]],
+        options_legs: Optional[List[Dict[str, Any]]],
+    ) -> Tuple[str, bool]:
+        """V-32: Builds Data Health header and flags degraded feed to suppress ENTRY/EXIT directives."""
+        macro = macro_indicators or {}
+        src_upper = str(data_source_label or "UNKNOWN").upper()
+        is_stale = "STALE" in src_upper
+        spot_ok = float(nifty_spot or 0.0) > 0.0 and float(banknifty_spot or 0.0) > 0.0
+
+        raw_vix = str(macro.get("india_vix") or "").strip().replace("%", "")
+        vix_src = str(macro.get("vix_source") or "UNKNOWN").strip()
+        try:
+            vix_num = float(raw_vix) if raw_vix and raw_vix.upper() not in ("NO_DATA", "N/A", "MISSING_NO_DATA") else None
+        except ValueError:
+            vix_num = None
+        vix_ok = (vix_num is not None and vix_num > 0.0) and vix_src.upper() not in ("NO_DATA", "MISSING_NO_DATA")
+
+        pg_legs = (portfolio_greeks or {}).get("legs", []) if isinstance(portfolio_greeks, dict) else []
+        iv_fb_count = sum(1 for g in pg_legs if g.get("iv_source") in ("FALLBACK_VIX", "NO_DATA"))
+
+        contract_warnings = []
+        try:
+            from exchange_specs import is_valid_expiry, lot_size as spec_lot_size
+            for leg in (options_legs or []):
+                if str(leg.get("status", "ACTIVE")).upper() == "ARCHIVED":
+                    continue
+                und = str(leg.get("underlying") or ("BANKNIFTY" if "Bank" in str(leg.get("name", "")) else "NIFTY")).upper()
+                exp = str(leg.get("expiry_date") or "")[:10]
+                l_name = leg.get("name", und)
+                if exp and not is_valid_expiry(und, exp):
+                    contract_warnings.append(f"{l_name}: invalid {und} expiry {exp}")
+                if exp:
+                    try:
+                        exp_lot = spec_lot_size(und, exp)
+                        act_lot = int(leg.get("lot_size") or leg.get("lot_qty") or 0)
+                        if act_lot and act_lot != exp_lot:
+                            contract_warnings.append(f"{l_name}: lot_size={act_lot} (expected {exp_lot})")
+                    except (ValueError, KeyError, TypeError):
+                        pass
+        except ImportError:
+            pass
+
+        degraded = is_stale or (not spot_ok) or (not vix_ok)
+        staleness_badge = "⚠️ STALE" if is_stale else "✅ FRESH"
+        spot_badge = "✅ OK" if spot_ok else "❌ NO_DATA"
+        vix_disp = f"{vix_num:.2f}" if vix_num is not None else "NO_DATA"
+        warn_disp = "; ".join(contract_warnings) if contract_warnings else "None"
+
+        lines = [
+            "### DATA HEALTH & EXECUTION GUARD",
+            f"* **Feed Status:** `{data_source_label}` ({staleness_badge}) | **Spot Status:** `{spot_badge}`",
+            f"* **India VIX:** `{vix_disp}` (`vix_source={vix_src}`) | **IV Fallback/No-Data Legs:** `{iv_fb_count}`",
+            f"* **Contract / Lot Warnings:** {warn_disp}",
+        ]
+        if degraded:
+            lines.append("* **⚠️ EXECUTION GUARD:** ENTRY/EXIT directives suppressed — spot or VIX is missing (`NO_DATA`) or stale (`STALE_BRIDGE_CACHE`).")
+
+        return "\n".join(lines), degraded
+
+    @staticmethod
     def format_index_gap_strings(spot: float, ohlc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """V-45: Computes Open/PrevClose gap strings; returns 'n/a' when OHLC fields are missing/None."""
         o_dict = ohlc if isinstance(ohlc, dict) else {}
@@ -1186,7 +1251,48 @@ class CanonicalReportAssembler:
         """
         is_eod = any(m in timestamp_str for m in ("04:30", "08:45", "20:45", "16:30")) or "--eod" in sys.argv
         opt_table, opt_sum = cls.build_options_matrix_table(options_legs, is_eod_comprehensive=is_eod)
-        swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=stock_decisions, realized_swings=realized_swings)
+
+        # 0. Quantitative Option Greeks & Sensitivity Matrix (Delta, Gamma, Theta, Vega)
+        live_vix: Optional[float] = None
+        portfolio_greeks: Optional[Dict[str, Any]] = None
+        try:
+            from options_greeks import options_greeks_engine
+            raw_vix = str(macro_indicators.get("india_vix") or "").strip().replace("%", "")
+            try:
+                live_vix = float(raw_vix) if raw_vix and raw_vix.upper() not in ("NO_DATA", "N/A", "MISSING_NO_DATA") else None
+                if live_vix is not None and live_vix <= 0:
+                    live_vix = None
+            except ValueError:
+                live_vix = None
+            portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
+                options_legs=options_legs,
+                nifty_spot=nifty_spot,
+                banknifty_spot=banknifty_spot,
+                default_vix=live_vix
+            )
+            greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
+        except Exception as e:
+            greeks_table_md = f"*(Option Greeks calculation unavailable: {e})*\n"
+
+        # V-32: Data Health banner & ENTRY/EXIT suppression when feed is missing or stale
+        data_health_md, is_data_degraded = cls._build_data_health_section(
+            data_source_label=data_source_label,
+            nifty_spot=nifty_spot,
+            banknifty_spot=banknifty_spot,
+            macro_indicators=macro_indicators,
+            portfolio_greeks=portfolio_greeks,
+            options_legs=options_legs,
+        )
+        effective_stock_decisions = stock_decisions
+        if is_data_degraded and stock_decisions:
+            effective_stock_decisions = []
+            for _d in stock_decisions:
+                _dc = dict(_d)
+                if _dc.get("action_directive") in ("ENTRY", "EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"):
+                    _dc["action_directive"] = "HOLD_DEGRADED_DATA"
+                effective_stock_decisions.append(_dc)
+
+        swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=effective_stock_decisions, realized_swings=realized_swings)
         heavy_table, heavy_sum = cls.build_heavyweights_table(heavyweights)
 
         # 0. Quantitative Technical Directional Radar (RSI, Bollinger Bands, Heikin-Ashi, VWAP)
@@ -1199,24 +1305,6 @@ class CanonicalReportAssembler:
             tech_radar_md = technical_engine.render_markdown_radar(nifty_tech, banknifty_tech)
         except Exception as e:
             tech_radar_md = f"*(Technical Directional Radar calculation unavailable: {e})*\n"
-
-        # 0. Quantitative Option Greeks & Sensitivity Matrix (Delta, Gamma, Theta, Vega)
-        try:
-            from options_greeks import options_greeks_engine
-            raw_vix = str(macro_indicators.get("india_vix") or "").strip().replace("%", "")
-            try:
-                live_vix = float(raw_vix) if raw_vix and raw_vix not in ("NO_DATA", "N/A") else 0.0
-            except ValueError:
-                live_vix = 0.0
-            portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
-                options_legs=options_legs,
-                nifty_spot=nifty_spot,
-                banknifty_spot=banknifty_spot,
-                default_vix=live_vix
-            )
-            greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
-        except Exception as e:
-            greeks_table_md = f"*(Option Greeks calculation unavailable: {e})*\n"
 
         # 0. Term-Structure & 2-3 Month Rollover Transition Analysis
         _term_realized = []
@@ -1284,7 +1372,7 @@ class CanonicalReportAssembler:
             forward_strikes_md = ""
 
         # 0. Multi-Factor Stock Decision Table
-        stock_decisions_section = cls._build_stock_decisions_section(stock_decisions)
+        stock_decisions_section = cls._build_stock_decisions_section(effective_stock_decisions)
 
         # 1. Module 1: Decoupled Push Alert (<200 bytes) with clean sign formatting
         opt_net_val = opt_sum['total_net']
@@ -1343,6 +1431,10 @@ DATA SOURCE: {data_source_label}
 TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 ========================================================================================
 ```
+
+---
+
+{data_health_md}
 
 ---
 

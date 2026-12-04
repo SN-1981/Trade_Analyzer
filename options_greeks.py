@@ -107,16 +107,16 @@ class OptionGreeksEngine:
         r: float,
         market_price: float,
         opt_type: str,
-        default_vix: float = 15.5
+        default_vix: Optional[float] = None
     ) -> Tuple[float, str]:
         """
         V-06: Bracketed Implied Volatility solver (Newton-Raphson + bisection fallback on [0.01, 3.0]).
-        Returns (sigma, iv_source) where iv_source is 'SOLVED' or 'FALLBACK_VIX'.
+        Returns (sigma, iv_source) where iv_source is 'SOLVED', 'FALLBACK_VIX', or 'NO_DATA'.
         """
-        vix_val = float(default_vix) if (default_vix is not None and float(default_vix) > 0) else 15.5
-        default_sigma = max(0.08, min(0.60, vix_val / 100.0))
+        has_vix = default_vix is not None and float(default_vix) > 0
+        default_sigma = max(0.08, min(0.60, float(default_vix) / 100.0)) if has_vix else 0.15
         if market_price <= 0.5 or t_years <= 0.001 or spot <= 0.0 or strike <= 0.0:
-            return round(default_sigma, 4), "FALLBACK_VIX"
+            return (round(default_sigma, 4), "FALLBACK_VIX") if has_vix else (0.0, "NO_DATA")
 
         # 1. Fast Newton-Raphson pass (skip undiscounted intrinsic check; European Puts can trade < K - S)
         sigma = default_sigma
@@ -149,7 +149,7 @@ class OptionGreeksEngine:
                     hi = mid
             return round(0.5 * (lo + hi), 4), "SOLVED"
 
-        return round(default_sigma, 4), "FALLBACK_VIX"
+        return (round(default_sigma, 4), "FALLBACK_VIX") if has_vix else (0.0, "NO_DATA")
 
     @classmethod
     def calculate_implied_volatility(
@@ -160,7 +160,7 @@ class OptionGreeksEngine:
         r: float,
         market_price: float,
         opt_type: str,
-        default_vix: float = 15.5
+        default_vix: Optional[float] = None
     ) -> float:
         """Backward-compatible wrapper returning solved sigma."""
         sigma, _ = cls.calculate_implied_volatility_with_source(
@@ -178,7 +178,7 @@ class OptionGreeksEngine:
         current_prem: float,
         lot_qty: int,
         r: float = DEFAULT_RISK_FREE_RATE,
-        default_vix: float = 15.5,
+        default_vix: Optional[float] = None,
         is_short: bool = True,
         forward_price: Optional[float] = None,
         q: float = DEFAULT_DIVIDEND_YIELD,
@@ -193,10 +193,34 @@ class OptionGreeksEngine:
         opt_type = opt_type.upper()
         fwd = float(forward_price) if (forward_price and float(forward_price) > 0) else (spot * math.exp((r - q) * t_years))
 
-        # 1. Compute Implied Volatility with source tracking (V-06)
+        # 1. Compute Implied Volatility with source tracking (V-06 / V-32)
         iv, iv_source = cls.calculate_implied_volatility_with_source(
             spot, strike, t_years, r, current_prem, opt_type, default_vix=default_vix
         )
+        if iv <= 0.0 or iv_source == "NO_DATA":
+            return {
+                "spot_ref": spot,
+                "forward_ref": round(fwd, 2),
+                "pricing_model": "BLACK_76" if use_black76 else "SPOT_BSM",
+                "strike": strike,
+                "dte_days": round(dte_days, 1),
+                "opt_type": opt_type,
+                "iv_pct": None,
+                "iv_source": "NO_DATA",
+                "contract_delta": 0.0,
+                "contract_gamma": 0.0,
+                "contract_theta_daily": 0.0,
+                "contract_theta_15m": 0.0,
+                "contract_vega_1pct": 0.0,
+                "position_delta": 0.0,
+                "position_gamma": 0.0,
+                "position_theta_daily": 0.0,
+                "position_theta_15m": 0.0,
+                "position_vega": 0.0,
+                "gamma_risk": "NO_DATA",
+                "risk_badge": "⚪ NO_DATA",
+                "description": "Missing live quote and VIX; Greeks unavailable.",
+            }
 
         # 2. Compute d1, d2 (Black-76 off forward when enabled)
         sqrt_t = math.sqrt(t_years)
@@ -293,7 +317,7 @@ class OptionGreeksEngine:
         options_legs: List[Dict[str, Any]],
         nifty_spot: float,
         banknifty_spot: float,
-        default_vix: float = 15.5,
+        default_vix: Optional[float] = None,
         now_dt: Optional[datetime] = None,
         nifty_fut: Optional[float] = None,
         banknifty_fut: Optional[float] = None,

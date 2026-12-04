@@ -36,7 +36,9 @@ except ImportError:
                         os.environ[k] = v
 
 import time
+import math
 import glob
+from typing import Optional, Dict, Any, List, Tuple
 import shutil
 import smtplib
 import json
@@ -630,6 +632,104 @@ EMAIL_SCHEDULE = [
     "09:02 AM", "09:10 AM", "10:00 AM", "11:00 AM", "12:00 PM", "01:00 PM",
     "02:00 PM", "02:15 PM", "03:00 PM", "03:30 PM", "04:30 PM", "08:45 PM"
 ]
+
+def _wilson_ci_pct(hits: float, n: int, z: float = 1.95996) -> tuple:
+    """V-33: Computes percentage and 95% Wilson score interval [lo, hi] in percent."""
+    if n <= 0:
+        return 0.0, 0.0, 0.0
+    p = max(0.0, min(1.0, float(hits) / float(n)))
+    denom = 1.0 + (z * z) / n
+    center = (p + (z * z) / (2.0 * n)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n)) / denom
+    return round(p * 100.0, 1), round(max(0.0, center - half) * 100.0, 1), round(min(1.0, center + half) * 100.0, 1)
+
+
+def build_email_subject(
+    timestamp_str: str,
+    nifty_spot: float,
+    interval_num: int = 0,
+    prefix: str = "",
+    latest_eval: Optional[Dict[str, Any]] = None,
+    latest_forecast: Optional[Dict[str, Any]] = None,
+    rolling_metrics: Optional[Dict[str, Any]] = None,
+    pre_market_audit: Optional[Dict[str, Any]] = None,
+    tech_bundle: Optional[Dict[str, Any]] = None,
+    stock_decisions: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """V-33: Builds honest email subject (Recon: n/a when un-evaluated, Wilson CI, omit CSS when n < 30)."""
+    sub_parts = [f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
+
+    is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
+    is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
+    if not is_morning_recon and not is_after_hours and interval_num == 0:
+        if "PM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour >= 3 and hour != 12:
+                    is_after_hours = True
+            except Exception:
+                pass
+        elif "AM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour < 9:
+                    is_after_hours = True
+            except Exception:
+                pass
+
+    n_evals = int((rolling_metrics or {}).get("total_evals") or (rolling_metrics or {}).get("n") or 0)
+
+    if "09:10" in timestamp_str or pre_market_audit:
+        v_pct = pre_market_audit.get("velocity_pct", 0.0) if pre_market_audit else 0.0
+        badge = pre_market_audit.get("summary_badge", "EQUILIBRIUM LOCKED") if pre_market_audit else "EQUILIBRIUM LOCKED"
+        sub_parts.append(f"Pre-Open Lock: {v_pct:+.2f}% ({badge})")
+    elif is_morning_recon:
+        if latest_eval:
+            hit_badge = "HIT" if latest_eval.get("directional_hit") else "MISS"
+            css_score = latest_eval.get("composite_success_score")
+            if css_score is not None and n_evals >= 30:
+                sub_parts.append(f"Recon: {hit_badge} (CSS {float(css_score):.0f}%)")
+            else:
+                sub_parts.append(f"Recon: {hit_badge}")
+        else:
+            sub_parts.append("Recon: n/a")
+    elif is_after_hours:
+        if latest_forecast:
+            bias_short = latest_forecast.get("directional_bias", "").replace("_EQUILIBRIUM", "")
+            gap_val = latest_forecast.get("predicted_gap_pts", 0.0)
+            sub_parts.append(f"Next Open: {bias_short} ({gap_val:+.0f} pts)")
+    else:
+        n_tech = (tech_bundle.get("nifty") or tech_bundle.get("nifty_50") or {}) if tech_bundle else {}
+        n_dir = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
+        vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
+        vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
+        sub_parts.append(f"Trend: {n_dir} ({vwap_sp:+.2f}%)")
+
+    if rolling_metrics and n_evals > 0:
+        acc_val = rolling_metrics.get("directional_accuracy_7d")
+        if acc_val is None:
+            acc_val = rolling_metrics.get("composite_success_pct")
+        if acc_val is not None:
+            hits_est = round((float(acc_val) / 100.0) * n_evals)
+            pct, lo, hi = _wilson_ci_pct(hits_est, n_evals)
+            sub_parts.append(f"Hit: n={n_evals}, {pct:.0f}% [{lo:.0f}-{hi:.0f}]")
+
+    if stock_decisions:
+        entry_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
+        accum_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
+        exit_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
+        sig_list = []
+        if entry_cnt:
+            sig_list.append(f"{entry_cnt} Entry")
+        if accum_cnt:
+            sig_list.append(f"{accum_cnt} Accum")
+        if exit_cnt:
+            sig_list.append(f"{exit_cnt} Exit")
+        if sig_list:
+            sub_parts.append(", ".join(sig_list))
+
+    return " | ".join(sub_parts)
+
 
 def _is_valid_email_addr(addr: str) -> bool:
     """Basic structural check for an email address before opening SMTP."""
@@ -1932,59 +2032,18 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
     if should_email:
         prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not any(m in timestamp_str for m in EMAIL_SCHEDULE) else ""
-        sub_parts = [f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
-
-        # 3-Phase Dynamic Intelligence Detection
-        is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
-        is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
-        if not is_morning_recon and not is_after_hours and interval_num == 0:
-            if "PM" in timestamp_str:
-                try:
-                    hour = int(timestamp_str.split(":")[0])
-                    if hour >= 3 and hour != 12: is_after_hours = True
-                except Exception: pass
-            elif "AM" in timestamp_str:
-                try:
-                    hour = int(timestamp_str.split(":")[0])
-                    if hour < 9: is_after_hours = True
-                except Exception: pass
-
-        if "09:10" in timestamp_str or pre_market_audit:
-            v_pct = pre_market_audit.get("velocity_pct", 0.0) if pre_market_audit else 0.0
-            badge = pre_market_audit.get("summary_badge", "EQUILIBRIUM LOCKED") if pre_market_audit else "EQUILIBRIUM LOCKED"
-            sub_parts.append(f"Pre-Open Lock: {v_pct:+.2f}% ({badge})")
-        elif is_morning_recon:
-            if latest_eval:
-                hit_badge = "HIT" if latest_eval.get("directional_hit") else "MISS"
-                css_score = latest_eval.get("composite_success_score", 100.0)
-                sub_parts.append(f"Recon: {hit_badge} (CSS {css_score:.0f}%)")
-            else:
-                sub_parts.append("Recon: Pre-Open Discovery")
-        elif is_after_hours:
-            if latest_forecast:
-                bias_short = latest_forecast.get("directional_bias", "").replace("_EQUILIBRIUM", "")
-                gap_val = latest_forecast.get("predicted_gap_pts", 0.0)
-                sub_parts.append(f"Next Open: {bias_short} ({gap_val:+.0f} pts)")
-        else: # Intraday Session
-            n_tech = (tech_bundle.get("nifty") or tech_bundle.get("nifty_50") or {}) if "tech_bundle" in locals() and tech_bundle else {}
-            n_dir = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
-            vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
-            vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
-            sub_parts.append(f"Trend: {n_dir} ({vwap_sp:+.2f}%)")
-
-        if rolling_metrics and rolling_metrics.get("composite_success_pct") is not None:
-            sub_parts.append(f"Hit: {rolling_metrics['composite_success_pct']:.0f}%")
-        if stock_decisions:
-            entry_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
-            accum_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
-            exit_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
-            sig_list = []
-            if entry_cnt: sig_list.append(f"{entry_cnt} Entry")
-            if accum_cnt: sig_list.append(f"{accum_cnt} Accum")
-            if exit_cnt: sig_list.append(f"{exit_cnt} Exit")
-            if sig_list:
-                sub_parts.append(", ".join(sig_list))
-        sub = " | ".join(sub_parts)
+        sub = build_email_subject(
+            timestamp_str=timestamp_str,
+            nifty_spot=nifty_spot,
+            interval_num=interval_num,
+            prefix=prefix,
+            latest_eval=latest_eval,
+            latest_forecast=latest_forecast,
+            rolling_metrics=rolling_metrics,
+            pre_market_audit=pre_market_audit,
+            tech_bundle=tech_bundle if "tech_bundle" in locals() else None,
+            stock_decisions=stock_decisions,
+        )
         log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
         send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html])
 
