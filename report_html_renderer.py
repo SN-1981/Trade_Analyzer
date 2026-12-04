@@ -42,6 +42,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }}
     table {{ border-collapse: collapse; }}
     a {{ color: #2563eb; text-decoration: none; }}
+    details.desk-commentary-box summary .label-collapse {{ display: none; }}
+    details.desk-commentary-box[open] summary .label-expand {{ display: none; }}
+    details.desk-commentary-box[open] summary .label-collapse {{ display: inline; }}
     
     /* Email Dark-Mode Neutral Shield: Ensure inner container retains light contrast */
     @media (prefers-color-scheme: dark) {{
@@ -631,9 +634,9 @@ def convert_report_markdown_to_html(
         panel_content = "\n".join(formatted_lines)
         if "STRATEGIC DESK COMMENTARY" in sec_title.upper():
             panel_html = f"""
-  <details style="background-color:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #2563eb; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+  <details class="desk-commentary-box" style="background-color:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #2563eb; border-radius:8px; margin-bottom:20px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
     <summary style="cursor:pointer; background-color:#f8fafc; padding:11px 16px; font-size:13px; font-weight:700; color:#0f172a; list-style:none;">
-      &#128202; {sec_title} <span style="font-size:11px; color:#2563eb; font-weight:600; margin-left:8px;">(Click to expand)</span>
+      &#128202; {sec_title} <span class="label-expand" style="font-size:11px; color:#2563eb; font-weight:600; margin-left:8px;">(&#9654; Click to expand)</span><span class="label-collapse" style="font-size:11px; color:#64748b; font-weight:600; margin-left:8px;">(&#9660; Click to collapse)</span>
     </summary>
     <div style="padding:14px 16px; color:#1e293b; font-size:13px; line-height:1.6; border-top:1px solid #e2e8f0;">
       {panel_content}
