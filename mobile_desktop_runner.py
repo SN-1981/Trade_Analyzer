@@ -369,6 +369,16 @@ def refresh_mcp_bridge() -> bool:
         india_vix = float(_raw_kite_vix) if _raw_kite_vix is not None and float(_raw_kite_vix) > 0 else None
         nifty_ohlc = None
         bnifty_ohlc = None
+        if remote_quotes:
+            try:
+                from kite_mcp_server import query_kite_index_ohlc_mcp
+                _k_ohlc = query_kite_index_ohlc_mcp(["NSE:NIFTY 50", "NSE:NIFTY BANK"], timeout=12)
+                if _k_ohlc.get("nifty_ohlc"):
+                    nifty_ohlc = _k_ohlc["nifty_ohlc"]
+                if _k_ohlc.get("banknifty_ohlc"):
+                    bnifty_ohlc = _k_ohlc["banknifty_ohlc"]
+            except Exception:
+                pass
         gift_nifty = existing_data.get("gift_nifty") if _section_is_same_day("gift_nifty") else None
 
         stocks_ltp = {}

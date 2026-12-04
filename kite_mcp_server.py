@@ -659,6 +659,47 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     return out
 
 
+def query_kite_index_ohlc_mcp(instruments: Optional[List[str]] = None, timeout: int = 12) -> Dict[str, Any]:
+    """
+    ENH-12: Queries Kite Remote MCP `mode='quote'` for index OHLC (`open`, `high`, `low`,
+    `previousClose` from `ohlc.close`, and `last_price`) so `From Open` and `vs Prev Close`
+    populate reliably even when NSE CM-Market / allIndices HTTP is unreachable.
+    """
+    targets = instruments or ["NSE:NIFTY 50", "NSE:NIFTY BANK"]
+    data_obj = _query_kite_remote_mcp_raw("quote", targets, timeout=max(timeout, 12))
+    out: Dict[str, Any] = {}
+    for inst, quote in (data_obj or {}).items():
+        if not isinstance(quote, dict):
+            continue
+        lp = quote.get("last_price")
+        ohlc_raw = quote.get("ohlc") if isinstance(quote.get("ohlc"), dict) else {}
+        if lp is None and not ohlc_raw:
+            continue
+        try:
+            f_lp = float(lp) if lp is not None else float(ohlc_raw.get("close") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if f_lp <= 0:
+            continue
+        parsed = parse_index_ohlc(
+            {
+                "open": ohlc_raw.get("open"),
+                "high": ohlc_raw.get("high"),
+                "low": ohlc_raw.get("low"),
+                "previousClose": ohlc_raw.get("close"),
+            },
+            f_lp,
+        )
+        key_u = str(inst).upper()
+        if "NIFTY 50" in key_u:
+            out["nifty_50"] = f_lp
+            out["nifty_ohlc"] = parsed
+        elif "NIFTY BANK" in key_u:
+            out["bank_nifty"] = f_lp
+            out["banknifty_ohlc"] = parsed
+    return out
+
+
 def fetch_nifty_option_chain_with_oi(
     spot_price: float,
     expiry: Optional[str] = None,

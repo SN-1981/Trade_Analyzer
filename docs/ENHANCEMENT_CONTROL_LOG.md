@@ -32,6 +32,7 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 | ENH-09 | Activate walk-forward OLS regression once 5+ clean eval pairs | forecast_engine.py `estimate_coefficients_from_history` body was empty after return | forecast_engine.py, mobile_desktop_runner.py, portfolio_manager.py, report_html_renderer.py | COMPLETE | YES | YES | YES (test_33) | YES | YES | AUDITED |
 | ENH-10 | Live India VIX ingestion (Kite Remote MCP / CM-Market / NSE allIndices) & `LIVE_MCP` / `MISSING_NO_DATA` auditability | Live run `2026-12-04`: `[VIX_MISSING_WARN]` fired because bridge never queried `"NSE:INDIA VIX"` or `"INDIA VIX"` | kite_mcp_server.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_76) | YES | YES | AUDITED |
 | ENH-11 | VIX-blended forecast bands, multi-horizon strike sigma, and macro strangle width scaling | VIX usage audit `2026-12-04`: `vix_iv` unused in `expected_move` and `evaluate_macro_regime` unwired | forecast_engine.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_77) | YES | YES | AUDITED |
+| ENH-12 | Primary Kite Remote MCP `quote` index OHLC extraction (`nifty_ohlc`, `banknifty_ohlc`) | Live run `2026-12-04`: `From Open: n/a` and `n/a vs Prev Close` when NSE CM-Market/HTTP failed because Kite only queried `ltp` | kite_mcp_server.py, mobile_desktop_runner.py, tests/test_sutrana.py | COMPLETE | YES | YES | YES (test_78) | YES | YES | AUDITED |
 
 ### ENH-05: Fix Forecast Ledger Pollution & prev_close Reconstruction
 **Acceptance Criteria:**
@@ -95,3 +96,7 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 - `options_greeks.py` (`default_vix` fallback IV) and `forecast_engine.py` (`build_forward_horizon_analysis` strike Greeks + `0.65 * realized_sigma + 0.35 * (vix_iv / sqrt(252))` expected move).
 - `forecast_engine.py` (`generate_overnight_gap_forecast`) blends `0.65 * DEFAULT_SIGMA + 0.35 * vix_sigma_pts` into `half_band` (`vix_used`, `effective_sigma_pts`).
 - `mobile_desktop_runner.py` wires `DerivativesEngine.evaluate_macro_regime(india_vix=live_vix_val)` into `effective_width_scale` for strangle profit-harvest and defensive rolls.
+
+### ENH-12: Kite Remote MCP Index OHLC Extraction (2026-12-04)
+- **Root Cause:** `query_kite_remote_mcp()` only used `mode="ltp"`, leaving `nifty_ohlc` and `banknifty_ohlc` as `None` whenever secondary NSE CM-Market MCP / `allIndices` HTTP failed, which caused `From Open: n/a` and `n/a vs Prev Close`.
+- **Fix:** Added `query_kite_index_ohlc_mcp()` in `kite_mcp_server.py` (`mode="quote"`) to extract `open`, `high`, `low`, and `previousClose` (`ohlc.close`), and wired it into `refresh_mcp_bridge()` in `mobile_desktop_runner.py` ahead of NSE HTTP fallbacks. Verified via `test_78_kite_index_ohlc_extraction_and_gap_strings`.
