@@ -134,6 +134,160 @@ def fetch_stock_ltp(ticker: str) -> Optional[float]:
         return None
 
 
+def _bridge_fetch_secondary_indices_and_stocks(
+    nifty: Optional[float],
+    bnifty: Optional[float],
+    nifty_ohlc: Optional[Dict[str, Any]],
+    bnifty_ohlc: Optional[Dict[str, Any]],
+    gift_nifty: Optional[float],
+    stock_tickers: set,
+    stocks_ltp: Dict[str, float],
+    stocks_ltp_fresh: bool,
+    remote_quotes: Dict[str, Any],
+    opt_sym_map: Dict[str, Any],
+    options_data: Dict[str, Any],
+) -> tuple:
+    """V-28: Secondary NSE CM-Market, Bhavcopy, NSE allIndices HTTP, and BSM option fallbacks."""
+    if nifty is None or bnifty is None or gift_nifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+        try:
+            from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
+            if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+                cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
+                if cmmkt_res.get("nifty_50") is not None:
+                    if nifty is None:
+                        nifty = float(cmmkt_res["nifty_50"])
+                    if nifty_ohlc is None:
+                        nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+                if cmmkt_res.get("bank_nifty") is not None:
+                    if bnifty is None:
+                        bnifty = float(cmmkt_res["bank_nifty"])
+                    if bnifty_ohlc is None:
+                        bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
+                if cmmkt_res.get("gift_nifty") is not None:
+                    gift_nifty = float(cmmkt_res["gift_nifty"])
+            if gift_nifty is None:
+                gift_nifty = query_nse_gift_nifty_mcp(timeout=5)
+        except (ImportError, OSError, ValueError, TypeError, KeyError):
+            pass
+
+    missing_stocks = [t for t in sorted(stock_tickers) if t not in stocks_ltp or f"NSE:{t}" not in remote_quotes]
+    if missing_stocks:
+        try:
+            from kite_mcp_server import query_nse_bhavcopy_mcp
+            bhav_quotes = query_nse_bhavcopy_mcp(missing_stocks, timeout=8)
+            for sym, close_px in bhav_quotes.items():
+                if sym not in remote_quotes and close_px > 0:
+                    stocks_ltp[sym] = close_px
+                    stocks_ltp_fresh = True
+        except (ImportError, OSError, ValueError, TypeError):
+            pass
+
+    if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
+        cookie_jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+        try:
+            with opener.open(urllib.request.Request("https://www.nseindia.com", headers=_NSE_HEADERS), timeout=5) as _:
+                pass
+        except (OSError, urllib.error.URLError):
+            pass
+        try:
+            req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_NSE_HEADERS)
+            with opener.open(req_all, timeout=8) as resp_all:
+                data_all = json.loads(resp_all.read().decode("utf-8"))
+            from kite_mcp_server import parse_index_ohlc
+            for item in data_all.get("data", []):
+                idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
+                raw_val = item.get("last", item.get("lastPrice"))
+                if raw_val is not None:
+                    try:
+                        f_val = float(str(raw_val).replace(",", "").strip())
+                        if idx_name in ("NIFTY 50", "NIFTY50"):
+                            if nifty is None:
+                                nifty = f_val
+                            if nifty_ohlc is None:
+                                nifty_ohlc = parse_index_ohlc(item, f_val)
+                        elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY"):
+                            if bnifty is None:
+                                bnifty = f_val
+                            if bnifty_ohlc is None:
+                                bnifty_ohlc = parse_index_ohlc(item, f_val)
+                    except ValueError:
+                        pass
+        except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+            pass
+
+    if nifty is not None and bnifty is not None:
+        try:
+            from options_greeks import OptionGreeksEngine
+            for sym, leg in opt_sym_map.items():
+                leg_name = leg.get("name")
+                if leg_name not in options_data:
+                    u_spot = bnifty if "BANK" in str(leg.get("underlying", "")).upper() else nifty
+                    strike = float(leg.get("strike_price", 0.0))
+                    opt_t = str(leg.get("option_type", "CE")).upper()
+                    exp_str = str(leg.get("expiry_date") or "")[:10]
+                    try:
+                        days_to_exp = max(0.5, (datetime.strptime(exp_str, "%Y-%m-%d").date() - get_ist_now().date()).days)
+                    except ValueError:
+                        days_to_exp = 5.0
+                    bs_prem = round(OptionGreeksEngine.black_scholes_price(
+                        spot=u_spot, strike=strike, t_years=days_to_exp / 365.0, r=0.07, sigma=0.14, opt_type=opt_t,
+                    ), 2)
+                    options_data[leg_name] = {
+                        "curr_prem": max(0.5, bs_prem),
+                        "prev_prem": float(leg.get("curr_prem", max(0.5, bs_prem))),
+                        "instrument": sym,
+                        "source": "BLACK_SCHOLES_THEORETICAL",
+                    }
+        except (ImportError, ValueError, TypeError, ZeroDivisionError) as _bse:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
+
+    return nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh
+
+
+def _bridge_fetch_derivatives_and_chain(
+    nifty: float,
+    stock_tickers: set,
+    stocks_ltp: Dict[str, float],
+    existing_data: Dict[str, Any],
+    same_day_fn,
+) -> tuple:
+    """V-28: Fetches live NIFTY option chain OI matrix and stock F&O futures derivatives."""
+    option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
+    fresh_chain = []
+    try:
+        from kite_mcp_server import fetch_nifty_option_chain_with_oi
+        fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
+        if fresh_chain:
+            prev_oi_map = {
+                (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                for r in (option_chain_rows or []) if isinstance(r, dict)
+            }
+            for row in fresh_chain:
+                key = (float(row["strike"]), str(row["option_type"]).upper())
+                if key in prev_oi_map and prev_oi_map[key] > 0:
+                    row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
+            option_chain_rows = fresh_chain
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
+
+    stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
+    fresh_sderiv = {}
+    try:
+        from kite_mcp_server import fetch_stock_futures_derivatives
+        fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10)
+        if fresh_sderiv:
+            prev_sd = stock_deriv_map or {}
+            for t_sym, sd_row in fresh_sderiv.items():
+                if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
+                    sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
+            stock_deriv_map = fresh_sderiv
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+
+    return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv
+
+
 def refresh_mcp_bridge() -> bool:
     """
     Phase D6 / Enhancement: Pre-fetches live Nifty 50, Bank Nifty, all active equities,
@@ -229,108 +383,15 @@ def refresh_mcp_bridge() -> bool:
                     "source": "KITE_REMOTE_MCP"
                 }
 
-        # 3. Secondary Fallback for Indices & Stocks via Official NSE MCP Servers + HTTP
-        if nifty is None or bnifty is None or gift_nifty is None or nifty_ohlc is None or bnifty_ohlc is None:
-            try:
-                from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
-                if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
-                    cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
-                    if cmmkt_res.get("nifty_50") is not None:
-                        if nifty is None:
-                            nifty = float(cmmkt_res["nifty_50"])
-                        if nifty_ohlc is None:
-                            nifty_ohlc = cmmkt_res.get("nifty_ohlc")
-                    if cmmkt_res.get("bank_nifty") is not None:
-                        if bnifty is None:
-                            bnifty = float(cmmkt_res["bank_nifty"])
-                        if bnifty_ohlc is None:
-                            bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
-                    if cmmkt_res.get("gift_nifty") is not None:
-                        gift_nifty = float(cmmkt_res["gift_nifty"])
-                if gift_nifty is None:
-                    gift_nifty = query_nse_gift_nifty_mcp(timeout=5)
-            except Exception:
-                pass
-
-        missing_stocks = [t for t in sorted(stock_tickers) if t not in stocks_ltp or f"NSE:{t}" not in remote_quotes]
-        if missing_stocks:
-            try:
-                from kite_mcp_server import query_nse_bhavcopy_mcp
-                bhav_quotes = query_nse_bhavcopy_mcp(missing_stocks, timeout=8)
-                for sym, close_px in bhav_quotes.items():
-                    if sym not in remote_quotes and close_px > 0:
-                        stocks_ltp[sym] = close_px
-                        stocks_ltp_fresh = True
-            except Exception:
-                pass
-
-        if nifty is None or bnifty is None or nifty_ohlc is None or bnifty_ohlc is None:
-            cookie_jar = http.cookiejar.CookieJar()
-            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
-            req_home = urllib.request.Request("https://www.nseindia.com", headers=_NSE_HEADERS)
-            try:
-                with opener.open(req_home, timeout=5) as _:
-                    pass
-            except Exception:
-                pass
-
-            try:
-                req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_NSE_HEADERS)
-                with opener.open(req_all, timeout=8) as resp_all:
-                    data_all = json.loads(resp_all.read().decode("utf-8"))
-                from kite_mcp_server import parse_index_ohlc
-                for item in data_all.get("data", []):
-                    idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
-                    raw_val = item.get("last", item.get("lastPrice"))
-                    if raw_val is not None:
-                        try:
-                            f_val = float(str(raw_val).replace(",", "").strip())
-                            if idx_name in ("NIFTY 50", "NIFTY50"):
-                                if nifty is None:
-                                    nifty = f_val
-                                if nifty_ohlc is None:
-                                    nifty_ohlc = parse_index_ohlc(item, f_val)
-                            elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY"):
-                                if bnifty is None:
-                                    bnifty = f_val
-                                if bnifty_ohlc is None:
-                                    bnifty_ohlc = parse_index_ohlc(item, f_val)
-                        except ValueError:
-                            pass
-            except Exception:
-                pass
-
-        # 4. Secondary Fallback for Options via Black-Scholes Greeks Engine
-        if nifty is not None and bnifty is not None:
-            try:
-                from options_greeks import OptionGreeksEngine
-                for sym, leg in opt_sym_map.items():
-                    leg_name = leg.get("name")
-                    if leg_name not in options_data:
-                        u_spot = bnifty if "BANK" in str(leg.get("underlying", "")).upper() else nifty
-                        strike = float(leg.get("strike_price", 0.0))
-                        opt_t = str(leg.get("option_type", "CE")).upper()
-                        exp_str = str(leg.get("expiry_date") or "")[:10]
-                        try:
-                            days_to_exp = max(0.5, (datetime.strptime(exp_str, "%Y-%m-%d").date() - get_ist_now().date()).days)
-                        except Exception:
-                            days_to_exp = 5.0
-                        t_years = days_to_exp / 365.0
-                        bs_prem = round(OptionGreeksEngine.black_scholes_price(
-                            spot=u_spot, strike=strike, t_years=t_years, r=0.07, sigma=0.14, opt_type=opt_t
-                        ), 2)
-                        options_data[leg_name] = {
-                            "curr_prem": max(0.5, bs_prem),
-                            "prev_prem": float(leg.get("curr_prem", max(0.5, bs_prem))),
-                            "instrument": sym,
-                            "source": "BLACK_SCHOLES_THEORETICAL"
-                        }
-            except Exception as _bse:
-                log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
+        # 3-4. Secondary NSE & BSM fallbacks
+        nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh = _bridge_fetch_secondary_indices_and_stocks(
+            nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty,
+            stock_tickers, stocks_ltp, stocks_ltp_fresh, remote_quotes,
+            opt_sym_map, options_data,
+        )
 
         used_stale_fallback = False
         if nifty is None or bnifty is None:
-            # Final fallback to existing bridge values if available
             if nifty is None and existing_data.get("nifty_50") is not None:
                 nifty = existing_data.get("nifty_50")
                 used_stale_fallback = True
@@ -341,41 +402,10 @@ def refresh_mcp_bridge() -> bool:
         if nifty is None or bnifty is None:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
 
-        # 5. Live NIFTY Option Chain OI Matrix via Kite Remote MCP
-        option_chain_rows = existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else []
-        fresh_chain = []
-        try:
-            from kite_mcp_server import fetch_nifty_option_chain_with_oi
-            fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
-            if fresh_chain:
-                prev_oi_map = {
-                    (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                    for r in (option_chain_rows or [])
-                    if isinstance(r, dict)
-                }
-                for row in fresh_chain:
-                    key = (float(row["strike"]), str(row["option_type"]).upper())
-                    if key in prev_oi_map and prev_oi_map[key] > 0:
-                        # Interval-over-interval OI delta; keeps intraday buildup/unwinding direction honest
-                        row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
-                option_chain_rows = fresh_chain
-        except Exception as _oce:
-            log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
-
-        # 5B. Live Stock-Specific F&O Futures Derivatives (Basis, CoC, OI Delta)
-        stock_deriv_map = existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {}
-        fresh_sderiv = {}
-        try:
-            from kite_mcp_server import fetch_stock_futures_derivatives
-            fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10)
-            if fresh_sderiv:
-                prev_sd = stock_deriv_map or {}
-                for t_sym, sd_row in fresh_sderiv.items():
-                    if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
-                        sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
-                stock_deriv_map = fresh_sderiv
-        except Exception as _sde:
-            log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+        # 5-5B. Option chain & stock derivatives
+        option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _bridge_fetch_derivatives_and_chain(
+            nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day,
+        )
 
         latency = round(time.time() - t0, 3)
         options_data_fresh = bool(options_data)
@@ -1057,17 +1087,18 @@ def start_local_dashboard():
     except Exception as e:
         log_telemetry("DASHBOARD", f"Port {PORT} notice: {e}", level="WARN")
 
-def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
-    """
-    Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
-    writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
-    """
-    # 0. Live Market Data Ingestion with Just-in-Time (JIT) Live Tick Pull (0-second latency)
+def _run_phase_ingest(
+    interval_num: int,
+    timestamp_str: str,
+    nifty_spot: Optional[float],
+    banknifty_spot: Optional[float],
+) -> Dict[str, Any]:
+    """V-28 (Phase 1: Ingest): JIT MCP refresh, spot resolution, staleness label, and 09:20/ITM repair."""
     if nifty_spot is None or banknifty_spot is None:
         log_telemetry("MCP_JIT", f"Triggering Just-in-Time (JIT) live tick ingest at interval execution time {timestamp_str}...")
         try:
             refresh_mcp_bridge()
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError) as e:
             log_telemetry("MCP_JIT", f"JIT refresh non-blocking warning: {e}", level="WARN")
 
     mcp_data = get_spot_indices_impl(logger=log_telemetry)
@@ -1076,7 +1107,6 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     if banknifty_spot is None:
         banknifty_spot = mcp_data.get("bank_nifty")
 
-    # Dynamic fallback: check bridge snapshot if feed returned None
     if nifty_spot is None or banknifty_spot is None:
         bridge_snap = read_mcp_bridge_data(max_age_sec=86400 * 30) or {}
         if nifty_spot is None:
@@ -1084,46 +1114,23 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         if banknifty_spot is None:
             banknifty_spot = float(bridge_snap.get("bank_nifty") or 0.0)
 
-    # FIX C1 — Detect stale / settlement-baseline data and label it honestly
     mcp_status = mcp_data.get("status", "")
-    data_is_stale = (mcp_status == "GROUNDED_SETTLEMENT_BASELINE")
     mcp_source_label = mcp_data.get("source", "NSE LIVE SETTLEMENT & REAL-TIME BENCHMARK TELEMETRY")
     mcp_timestamp = mcp_data.get("timestamp", timestamp_str)
-    if data_is_stale:
+    if mcp_status == "GROUNDED_SETTLEMENT_BASELINE":
         data_source_label = f"{mcp_source_label} [STALE - prior close]"
         log_telemetry("DATA_STALENESS", f"MCP status={mcp_status!r} — data is prior-close settlement baseline.", level="WARN")
     else:
         data_source_label = mcp_source_label
 
     log_telemetry("EXECUTION_START", f"Interval #{interval_num}/25 ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
-    is_trading_day, session_desc = evaluate_market_calendar(get_ist_now())
+    is_trading_day, _ = evaluate_market_calendar(get_ist_now())
 
-    # 1. Dynamic Portfolio State from SQLite Engine (portfolio.db)
     options_legs = portfolio.get_options_legs()
     heavyweights = portfolio.get_heavyweights()
     swing_assets = portfolio.get_swing_assets()
-
-    # Phase E: Automated 09:15 AM Strangle Entry (or ITM sanity repair if an open leg is already ITM)
     today_str = get_ist_now().strftime("%Y-%m-%d")
-    # TODO-P31: Check entered_at (not updated_at, which changes on every 09:02/09:10/09:15 MTM tick)
     has_fresh_today_legs = any(str(leg.get("entered_at", ""))[:10] == today_str for leg in options_legs)
-
-    # Only trigger early repair here if an existing leg is strictly ITM (e.g. legacy 63,000 CE when spot is 64,787);
-    # normal defensive rolls are handled in Step 3b with Delta + 50% buffer + 45m cooldown + single-wing isolation.
-    nifty_needs_roll = any(
-        leg.get("strike_price", 0) > 0 and leg.get("underlying") == "NIFTY" and (
-            (leg.get("option_type") == "CE" and nifty_spot >= float(leg.get("strike_price", 0)))
-            or (leg.get("option_type") == "PE" and nifty_spot <= float(leg.get("strike_price", 0)))
-        )
-        for leg in options_legs
-    )
-    bn_needs_roll = any(
-        leg.get("strike_price", 0) > 0 and "BANK" in leg.get("underlying", "") and (
-            (leg.get("option_type") == "CE" and banknifty_spot >= float(leg.get("strike_price", 0)))
-            or (leg.get("option_type") == "PE" and banknifty_spot <= float(leg.get("strike_price", 0)))
-        )
-        for leg in options_legs
-    )
 
     if "--rebalance-options" in sys.argv:
         log_telemetry("OPTIONS_CALIBRATION", f"Manual forced rebalance: re-centering all options around live spot (Nifty: ₹{nifty_spot:,.2f}, Bank Nifty: ₹{banknifty_spot:,.2f})...")
@@ -1135,39 +1142,106 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             log_telemetry("OPTIONS_CALIBRATION", f"Post-open calibration (≥09:20 IST): centering options strangle around live spot (Nifty: ₹{nifty_spot:,.2f}, Bank Nifty: ₹{banknifty_spot:,.2f})...")
             options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot)
         else:
-            if nifty_needs_roll:
+            for und_key, und_spot in (("NIFTY", nifty_spot), ("BANKNIFTY", banknifty_spot)):
                 for _ot in ("CE", "PE"):
                     _itm = any(
-                        l.get("underlying") == "NIFTY" and l.get("option_type") == _ot and l.get("strike_price", 0) > 0
-                        and ((_ot == "CE" and nifty_spot >= float(l["strike_price"])) or (_ot == "PE" and nifty_spot <= float(l["strike_price"])))
+                        (l.get("underlying") == "NIFTY" if und_key == "NIFTY" else "BANK" in l.get("underlying", ""))
+                        and l.get("option_type") == _ot and l.get("strike_price", 0) > 0
+                        and ((_ot == "CE" and und_spot >= float(l["strike_price"])) or (_ot == "PE" and und_spot <= float(l["strike_price"])))
                         for l in options_legs
                     )
                     if _itm:
-                        _ok, _why = portfolio.can_roll_wing("NIFTY", _ot, hard_stop_breached=True)
+                        _ok, _ = portfolio.can_roll_wing(und_key, _ot, hard_stop_breached=True)
                         if _ok:
-                            log_telemetry("OPTIONS_CALIBRATION", f"Nifty {_ot} ITM repair: rolling ONLY Nifty {_ot} around spot ₹{nifty_spot:,.2f}...")
-                            options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="NIFTY", option_types=[_ot])
-            if bn_needs_roll:
-                for _ot in ("CE", "PE"):
-                    _itm = any(
-                        "BANK" in l.get("underlying", "") and l.get("option_type") == _ot and l.get("strike_price", 0) > 0
-                        and ((_ot == "CE" and banknifty_spot >= float(l["strike_price"])) or (_ot == "PE" and banknifty_spot <= float(l["strike_price"])))
-                        for l in options_legs
-                    )
-                    if _itm:
-                        _ok, _why = portfolio.can_roll_wing("BANKNIFTY", _ot, hard_stop_breached=True)
-                        if _ok:
-                            log_telemetry("OPTIONS_CALIBRATION", f"Bank Nifty {_ot} ITM repair: rolling ONLY Bank Nifty {_ot} around spot ₹{banknifty_spot:,.2f}...")
-                            options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying="BANKNIFTY", option_types=[_ot])
+                            log_telemetry("OPTIONS_CALIBRATION", f"{und_key} {_ot} ITM repair: rolling ONLY {und_key} {_ot} around spot ₹{und_spot:,.2f}...")
+                            options_legs = portfolio.rebalance_or_roll_strangle(nifty_spot, banknifty_spot, underlying=und_key, option_types=[_ot])
 
-    # Phase D: Mark stocks to market using Live MCP Feed / NSE quote API
+    return {
+        "nifty_spot": nifty_spot,
+        "banknifty_spot": banknifty_spot,
+        "mcp_data": mcp_data,
+        "data_source_label": data_source_label,
+        "mcp_timestamp": mcp_timestamp,
+        "is_trading_day": is_trading_day,
+        "options_legs": options_legs,
+        "heavyweights": heavyweights,
+        "swing_assets": swing_assets,
+        "today_str": today_str,
+    }
+
+
+def _run_phase_distribute(
+    timestamp_str: str,
+    interval_num: int,
+    nifty_spot: float,
+    banknifty_spot: float,
+    options_legs: List[Dict[str, Any]],
+    swing_assets: List[Dict[str, Any]],
+    heavyweights: List[Dict[str, Any]],
+    data_source_label: str,
+    current_date_str: str,
+    push_alert: str,
+    report_md: str,
+    html_content: str,
+    out_md: str,
+    out_html: str,
+    latest_eval: Optional[Dict[str, Any]],
+    latest_forecast: Optional[Dict[str, Any]],
+    rolling_metrics: Optional[Dict[str, Any]],
+    pre_market_audit: Optional[Dict[str, Any]],
+    tech_bundle: Optional[Dict[str, Any]],
+    stock_decisions: Optional[List[Dict[str, Any]]],
+):
+    """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
+    dispatch_native_alert(push_alert)
+    log_telemetry("PUSH_ALERT", push_alert)
+    try:
+        _ev_alerts = evaluate_event_alerts(
+            nifty_spot=nifty_spot,
+            banknifty_spot=banknifty_spot,
+            options_legs=options_legs,
+            swing_assets=swing_assets,
+            heavyweights=heavyweights,
+            data_source_label=data_source_label,
+            today_iso=current_date_str,
+        )
+        for _ev in _ev_alerts:
+            log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
+            dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
+    except (OSError, ValueError, TypeError, KeyError) as _ev_exc:
+        log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
+
+    force_test_flag = any(arg in sys.argv for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
+    no_email_flag = "--no-email" in sys.argv
+    email_every = os.getenv("EMAIL_EVERY_INTERVAL", "false").lower() in ("true", "1", "yes")
+    if not no_email_flag and (force_test_flag or email_every or is_email_milestone(timestamp_str)):
+        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
+        sub = build_email_subject(
+            timestamp_str=timestamp_str,
+            nifty_spot=nifty_spot,
+            interval_num=interval_num,
+            prefix=prefix,
+            latest_eval=latest_eval,
+            latest_forecast=latest_forecast,
+            rolling_metrics=rolling_metrics,
+            pre_market_audit=pre_market_audit,
+            tech_bundle=tech_bundle,
+            stock_decisions=stock_decisions,
+        )
+        log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
+        send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html])
+
+
+def _run_phase_mark_stocks(
+    heavyweights: List[Dict[str, Any]],
+    swing_assets: List[Dict[str, Any]],
+    mcp_data: Dict[str, Any],
+    is_trading_day: bool,
+) -> tuple:
+    """V-28 (Phase 2A: Mark Stocks): Updates stock spots and settles breached swings."""
     _all_tickers = set()
-    for hw in heavyweights:
-        ticker = hw.get("ticker") or hw.get("symbol") or hw.get("name")
-        if ticker:
-            _all_tickers.add(str(ticker).upper())
-    for sw in swing_assets:
-        ticker = sw.get("ticker") or sw.get("symbol") or sw.get("name")
+    for asset in list(heavyweights) + list(swing_assets):
+        ticker = asset.get("ticker") or asset.get("symbol") or asset.get("name")
         if ticker:
             _all_tickers.add(str(ticker).upper())
 
@@ -1180,11 +1254,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             try:
                 portfolio.update_spot(_ticker, _ltp)
                 log_telemetry("MARK_TO_MARKET", f"{_ticker} → ₹{_ltp:,.2f} (Source: {'MCP' if _ticker in mcp_stocks else 'NSE_HTTP'})", level="INFO")
-            except Exception as _e:
+            except (OSError, ValueError, RuntimeError) as _e:
                 log_telemetry("MARK_TO_MARKET", f"update_spot({_ticker}) failed: {_e}", level="WARN")
 
-    # Stage-2 Swing Exit Settlement (>= 09:15 AM on trading days, never --test):
-    # Closes PRE_REMOVAL_WARNING swings that breached Safe Floor into swing_realized_trades.
     _ist_mtm = get_ist_now()
     if "--test" not in sys.argv and is_trading_day and (_ist_mtm.hour * 60 + _ist_mtm.minute) >= (9 * 60 + 15):
         try:
@@ -1195,24 +1267,22 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                 log_telemetry(
                     "SWING_EXIT_SETTLED",
                     f"Closed {_sw['ticker']} ({_sw['close_reason']}) | Entry ₹{_sw['entry_price']:,.2f} → Exit ₹{_sw['exit_price']:,.2f} | Net ₹{_sw['net_pnl']:+,.2f}",
-                    level="WARN"
+                    level="WARN",
                 )
-        except Exception as _swe:
+        except (OSError, ValueError, RuntimeError, KeyError) as _swe:
             log_telemetry("SWING_EXIT_SETTLED", f"Swing exit settlement notice: {_swe}", level="WARN")
 
-    # Phase D: Update option legs using Live Kite Option Quotes (if available in MCP data)
-    # Phase D: Update option legs using Live Kite Option Quotes or Dynamic Fallback
-    #
-    # SESSION GUARD: NSE options are NOT traded during pre-open (09:02–09:14 AM).
-    # Kite returns indicative/pre-open prices and BSM would use pre-open spot —
-    # neither is an authentic, exchange-cleared option price.
-    # We only mark options to market from 09:15 AM onwards (continuous session).
-    # Before that, prev_prem/curr_prem remain at the prior session's official close.
-    _ist_now = get_ist_now()
-    _now_hhmm = _ist_now.hour * 60 + _ist_now.minute  # minutes since midnight IST
-    _OPTIONS_SESSION_OPEN_MINS = 9 * 60 + 15           # 09:15 AM IST
-    _options_market_live = (_now_hhmm >= _OPTIONS_SESSION_OPEN_MINS)
+    return portfolio.get_heavyweights(), portfolio.get_swing_assets()
 
+
+def _run_phase_mark_options(
+    nifty_spot: float,
+    banknifty_spot: float,
+    mcp_data: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """V-28 (Phase 2B: Mark Options & Expiry): Marks active option legs and settles expiring contracts."""
+    _ist_now = get_ist_now()
+    _now_hhmm = _ist_now.hour * 60 + _ist_now.minute
     mcp_options = mcp_data.get("options_data", {})
     import sqlite3 as _sqlite3
     _db_path = getattr(portfolio, "db_path", None) or os.path.join(
@@ -1223,51 +1293,34 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     except ImportError:
         OptionGreeksEngine = None
 
-    if not _options_market_live:
-        # Pre-open: do NOT update curr_prem — log and preserve prior-close settlement values
+    if _now_hhmm < (9 * 60 + 15):
         log_telemetry(
             "OPTIONS_LIVE_QUOTE",
-            f"Pre-open session ({_ist_now.strftime('%H:%M')} IST < 09:15). "
-            "Options MTM skipped — displaying prior-session official close premiums. "
-            "Live mark-to-market begins at 09:15 AM.",
-            level="INFO"
+            f"Pre-open session ({_ist_now.strftime('%H:%M')} IST < 09:15). Options MTM skipped — displaying prior-session official close premiums. Live mark-to-market begins at 09:15 AM.",
+            level="INFO",
         )
     else:
         try:
             with _sqlite3.connect(_db_path) as _conn:
                 _conn.row_factory = _sqlite3.Row
                 _now_str = _ist_now.strftime("%Y-%m-%d %H:%M:%S")
-                cur = _conn.cursor()
-                cur.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'")
-                active_rows = [dict(r) for r in cur.fetchall()]
-
-                missing_legs = []
-                updated_count = 0
-
+                active_rows = [dict(r) for r in _conn.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'").fetchall()]
+                missing_legs, updated_count = [], 0
                 for leg in active_rows:
-                    l_name = leg.get("name", "")
-                    l_inst = leg.get("instrument_id", "")
-                    found_quote = None
-
-                    # 1. Match from mcp_options by exact name or instrument_id
-                    for m_k, m_v in mcp_options.items():
-                        if m_k == l_name or (isinstance(m_v, dict) and m_v.get("instrument") and m_v.get("instrument") == l_inst):
-                            found_quote = m_v
-                            break
-
+                    l_name, l_inst = leg.get("name", ""), leg.get("instrument_id", "")
+                    found_quote = next(
+                        (m_v for m_k, m_v in mcp_options.items() if m_k == l_name or (isinstance(m_v, dict) and m_v.get("instrument") == l_inst)),
+                        None,
+                    )
                     if found_quote is not None:
                         c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
                         p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
                         if c_prem is not None:
-                            _conn.execute(
-                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                                (float(p_prem), float(c_prem), _now_str, l_name)
-                            )
+                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (float(p_prem), float(c_prem), _now_str, l_name))
                             updated_count += 1
                     else:
                         missing_legs.append(leg)
 
-                # 2. For legs missing in mcp_options, query Kite Remote MCP directly or compute BSM price
                 bsm_fallback_legs = []
                 if missing_legs:
                     inst_list = [leg.get("instrument_id") for leg in missing_legs if leg.get("instrument_id")]
@@ -1275,90 +1328,77 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                     if inst_list:
                         try:
                             direct_quotes = query_kite_remote_mcp(inst_list, timeout=6)
-                        except Exception:
+                        except (OSError, ValueError, RuntimeError):
                             direct_quotes = {}
-
                     for leg in missing_legs:
-                        l_name = leg.get("name", "")
-                        l_inst = leg.get("instrument_id", "")
+                        l_name, l_inst = leg.get("name", ""), leg.get("instrument_id", "")
                         c_prem = direct_quotes.get(l_inst) if l_inst else None
-
                         if c_prem is not None:
                             p_prem = float(leg.get("curr_prem") or c_prem)
-                            _conn.execute(
-                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                                (p_prem, float(c_prem), _now_str, l_name)
-                            )
+                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (p_prem, float(c_prem), _now_str, l_name))
                             updated_count += 1
                         elif OptionGreeksEngine is not None:
-                            # Dynamic Black-Scholes-Merton (BSM) pricing fallback (loudly flagged)
                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
-                            stk = float(leg.get("strike_price", 0.0))
-                            opt_t = str(leg.get("option_type", "CE")).upper()
+                            stk, opt_t = float(leg.get("strike_price", 0.0)), str(leg.get("option_type", "CE")).upper()
                             exp_s = str(leg.get("expiry_date") or "")[:10]
                             try:
                                 days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - _ist_now.date()).days)
-                            except Exception:
+                            except ValueError:
                                 days = 5.0
                             bs_prem = round(OptionGreeksEngine.black_scholes_price(u_spot, stk, days / 365.0, 0.07, 0.14, opt_t), 2)
                             p_prem = float(leg.get("curr_prem") or bs_prem)
-                            _conn.execute(
-                                "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'",
-                                (p_prem, float(bs_prem), _now_str, l_name)
-                            )
+                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (p_prem, float(bs_prem), _now_str, l_name))
                             updated_count += 1
                             bsm_fallback_legs.append(l_name)
-
                 _conn.commit()
                 if bsm_fallback_legs:
-                    log_telemetry(
-                        "BSM_FALLBACK_WARNING",
-                        f"Live Kite quote failed for {len(bsm_fallback_legs)} leg(s) ({', '.join(bsm_fallback_legs)}) — using Black-Scholes-Merton (BSM) theoretical estimate.",
-                        level="WARN",
-                    )
+                    log_telemetry("BSM_FALLBACK_WARNING", f"Live Kite quote failed for {len(bsm_fallback_legs)} leg(s) ({', '.join(bsm_fallback_legs)}) — using Black-Scholes-Merton (BSM) theoretical estimate.", level="WARN")
                 log_telemetry("OPTIONS_LIVE_QUOTE", f"Updated {updated_count} active option legs ({len(bsm_fallback_legs)} via BSM fallback).", level="INFO")
-        except Exception as _oe:
+        except (OSError, ValueError, TypeError, _sqlite3.Error) as _oe:
             log_telemetry("OPTIONS_LIVE_QUOTE", f"Could not update option premiums: {_oe}", level="WARN")
 
-    # Re-fetch options legs after mark-to-market so report reflects updated values
     options_legs = portfolio.get_options_legs()
-
-    # Phase D2: Expiry-Day Callout (15:00 PM) & Terminal Settlement (>= 15:15 PM or past expiry)
     _today_iso = _ist_now.strftime("%Y-%m-%d")
-    _expiring_now = [
-        l for l in options_legs
-        if str(l.get("expiry_date") or "")[:10] < _today_iso
-        or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= (15 * 60 + 15))
-    ]
+    _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= (15 * 60 + 15))]
     if _expiring_now:
         try:
             _settled = portfolio.settle_expiring_options(
-                nifty_spot=nifty_spot,
-                banknifty_spot=banknifty_spot,
-                session_date=_today_iso,
+                nifty_spot=nifty_spot, banknifty_spot=banknifty_spot, session_date=_today_iso,
                 is_post_close=(_now_hhmm >= (15 * 60 + 30) or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
             )
             for _s in _settled:
-                log_telemetry(
-                    "EXPIRY_SETTLEMENT",
-                    f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})",
-                    level="SUCCESS"
-                )
+                log_telemetry("EXPIRY_SETTLEMENT", f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})", level="SUCCESS")
             if _settled:
                 options_legs = portfolio.get_options_legs()
-        except Exception as _se:
+        except (OSError, ValueError, RuntimeError, KeyError) as _se:
             log_telemetry("EXPIRY_SETTLEMENT", f"Expiry settlement notice: {_se}", level="WARN")
     elif (15 * 60) <= _now_hhmm < (15 * 60 + 15):
         _due_today = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] == _today_iso]
         if _due_today:
-            log_telemetry(
-                "EXPIRY_TREND",
-                f"15:00 PM Expiry Watch: {len(_due_today)} leg(s) trending toward 15:15–15:30 PM settlement ({', '.join(l['name'] for l in _due_today)}).",
-                level="INFO"
-            )
+            log_telemetry("EXPIRY_TREND", f"15:00 PM Expiry Watch: {len(_due_today)} leg(s) trending toward 15:15–15:30 PM settlement ({', '.join(l['name'] for l in _due_today)}).", level="INFO")
+    return options_legs
 
-    heavyweights = portfolio.get_heavyweights()
-    swing_assets = portfolio.get_swing_assets()
+
+def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
+    """
+    Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
+    writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
+    """
+    # 0-1. Ingest phase
+    _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
+    nifty_spot = _ing["nifty_spot"]
+    banknifty_spot = _ing["banknifty_spot"]
+    mcp_data = _ing["mcp_data"]
+    data_source_label = _ing["data_source_label"]
+    mcp_timestamp = _ing["mcp_timestamp"]
+    is_trading_day = _ing["is_trading_day"]
+    options_legs = _ing["options_legs"]
+    heavyweights = _ing["heavyweights"]
+    swing_assets = _ing["swing_assets"]
+
+    # 2. Mark phase (stocks + options + expiry settlement)
+    heavyweights, swing_assets = _run_phase_mark_stocks(heavyweights, swing_assets, mcp_data, is_trading_day)
+    options_legs = _run_phase_mark_options(nifty_spot, banknifty_spot, mcp_data)
 
     live_vix = mcp_data.get("india_vix") or "NO_DATA"
     macro = {
@@ -2163,54 +2203,29 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     with open("current_interval.html", "w", encoding="utf-8") as f:
         f.write(html_content)
 
-    # Native alert & V-40 immediate event alerts (deduplicated)
-    dispatch_native_alert(push_alert)
-    log_telemetry("PUSH_ALERT", push_alert)
-    try:
-        _ev_alerts = evaluate_event_alerts(
-            nifty_spot=nifty_spot,
-            banknifty_spot=banknifty_spot,
-            options_legs=options_legs,
-            swing_assets=swing_assets,
-            heavyweights=heavyweights,
-            data_source_label=data_source_label,
-            today_iso=current_date_str,
-        )
-        for _ev in _ev_alerts:
-            log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
-            dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
-    except Exception as _ev_exc:
-        log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
-
-    # Email on milestones & diagnostic test execution
-    force_test_flag = any(arg in sys.argv for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
-    no_email_flag = "--no-email" in sys.argv
-    email_every = os.getenv("EMAIL_EVERY_INTERVAL", "false").lower() in ("true", "1", "yes")
-
-    should_email = (
-        not no_email_flag and (
-            force_test_flag
-            or email_every
-            or is_email_milestone(timestamp_str)
-        )
+    # 5. Distribute phase (native push, V-40 event alerts, milestone email)
+    _run_phase_distribute(
+        timestamp_str=timestamp_str,
+        interval_num=interval_num,
+        nifty_spot=nifty_spot,
+        banknifty_spot=banknifty_spot,
+        options_legs=options_legs,
+        swing_assets=swing_assets,
+        heavyweights=heavyweights,
+        data_source_label=data_source_label,
+        current_date_str=current_date_str,
+        push_alert=push_alert,
+        report_md=report_md,
+        html_content=html_content,
+        out_md=out_md,
+        out_html=out_html,
+        latest_eval=latest_eval,
+        latest_forecast=latest_forecast,
+        rolling_metrics=rolling_metrics,
+        pre_market_audit=pre_market_audit,
+        tech_bundle=tech_bundle if "tech_bundle" in locals() else None,
+        stock_decisions=stock_decisions,
     )
-
-    if should_email:
-        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
-        sub = build_email_subject(
-            timestamp_str=timestamp_str,
-            nifty_spot=nifty_spot,
-            interval_num=interval_num,
-            prefix=prefix,
-            latest_eval=latest_eval,
-            latest_forecast=latest_forecast,
-            rolling_metrics=rolling_metrics,
-            pre_market_audit=pre_market_audit,
-            tech_bundle=tech_bundle if "tech_bundle" in locals() else None,
-            stock_decisions=stock_decisions,
-        )
-        log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
-        send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html])
 
 def convert_all_markdown_reports():
     """Scans reports/ directory and converts any unconverted *.md reports to styled *.html files."""

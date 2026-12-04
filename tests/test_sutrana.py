@@ -2715,6 +2715,57 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 pm._maybe_sync_firebase()
                 mock_fb.assert_not_called()
 
+    def test_74_v28_characterization_before_split(self):
+        """V-28: Characterization tests for compute_feedback, assemble_report, and get_spot_indices_impl."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+        from trading_automation_engine import CanonicalReportAssembler
+        from kite_mcp_server import get_spot_indices_impl
+
+        # 1. compute_feedback characterization
+        prior_st = {
+            "timestamp": "10:00 AM",
+            "nifty_spot": 25600.0,
+            "banknifty_spot": 63200.0,
+            "options_net": 1000.0,
+            "swings_net": 5000.0,
+            "options_legs": [{"name": "Nifty 26,000 CE", "curr_prem": 50.0, "entry_prem": 60.0, "lot_qty": 65}],
+        }
+        curr_legs = [{"name": "Nifty 26,000 CE", "underlying": "NIFTY", "option_type": "CE", "strike_price": 26000.0, "curr_prem": 45.0, "entry_prem": 60.0, "lot_qty": 65, "status": "ACTIVE"}]
+        fb = InterIntervalFeedbackLoop.compute_feedback(
+            curr_timestamp="10:15 AM",
+            curr_nifty=25650.0,
+            curr_bnifty=63275.0,
+            curr_opt_net=1200.0,
+            curr_swings_net=5200.0,
+            options_legs=curr_legs,
+            heavyweights=[],
+            swing_assets=[],
+            prior_state=prior_st,
+        )
+        for key in ("delta_nifty", "avg_interval_decay_pct", "decay_verdict", "options_directives", "summary"):
+            self.assertIn(key, fb)
+
+        # 2. assemble_report characterization
+        rep, push = CanonicalReportAssembler.assemble_report(
+            timestamp_str="10:15 AM",
+            interval_num=5,
+            nifty_spot=25650.0,
+            banknifty_spot=63275.0,
+            options_legs=curr_legs,
+            heavyweights=[],
+            swing_assets=[],
+            macro_indicators={"india_vix": "14.5", "vix_source": "LIVE_MCP"},
+            data_source_label="MCP_BRIDGE",
+        )
+        self.assertLessEqual(len(push.encode("utf-8")), 200)
+        for sec in ("DATA HEALTH & EXECUTION GUARD", "FLASH ALERT", "MARKET RADAR", "OPTIONS ENGINE", "COMBINED PORTFOLIO", "Disclaimer:"):
+            self.assertIn(sec, rep)
+
+        # 3. get_spot_indices_impl characterization
+        spot_res = get_spot_indices_impl()
+        self.assertIsInstance(spot_res, dict)
+        self.assertIn("source", spot_res)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

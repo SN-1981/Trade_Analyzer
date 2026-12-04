@@ -22,11 +22,11 @@ Automated Nifty & Bank Nifty trading analysis engine with closed-loop forecastin
 - `rollover_transition_analyzer.py` — Term structure, PCR, carry
 - `report_html_renderer.py` — Markdown → HTML email & intelligence banner
 - `portfolio_manager.py` — SQLite book, expiry auto-settlement (`EXPIRED_SETTLED`), realized trades ledger
-- `tests/test_sutrana.py` — 73 unit tests
+- `tests/test_sutrana.py` — 74 unit tests
 - `adr/` & `docs/` — Architecture Decision Records (`ADR-001`, `ADR-002`), [ARCHITECTURE_HLD.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ARCHITECTURE_HLD.md), [STRATEGY_AND_LLD.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/STRATEGY_AND_LLD.md), & implementation plans
 
 ## Status
-- Phases A–U & ENH-01..ENH-09 + TODO-P7..P19, P24–P31 + Phase 1B (`V-02`, `V-44..V-46`) + Phase 2 (`V-34`, `V-37`, `V-38`, `V-43`) + Phase 3 (`V-32`, `V-33`) + Phase 4 (`V-04/V-05`) + Phase 5 (`V-20..V-23`) + Phase 6 (`V-35`, `V-36`, `V-39`) + Phase 7 (`V-40..V-42`): COMPLETE (**73/73 unit tests passing**; `pytest` `test_exchange_specs.py` runs in CI)
+- Phases A–U & ENH-01..ENH-09 + TODO-P7..P19, P24–P31 + Phases 1B–7 (`V-02..V-26`, `V-29..V-46`) + Phase 8 partial (`V-27/V-28` modular splits): **74/74 unit tests passing** (`pytest` `test_exchange_specs.py` runs in CI)
 - Live Kite Option Chain OI (`ATM ± 8`), live PCR/Max Pain, and Call Unwinding alerts: Active
 - Stock-Specific F&O Futures Derivatives (`STOCK_FNO` basis, CoC %, OI delta for all F&O stocks): Active
 - Forward Multi-Horizon Strike Forecast (`WK1`/`WK2`/`M1`), `M2/M3` Institutional OI Walls, & Closed-Loop Containment Learning: Active
