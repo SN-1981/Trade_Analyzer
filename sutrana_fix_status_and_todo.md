@@ -1,5 +1,5 @@
 # SuTrAna — Fix Status & Architecture Roadmap
-**Updated:** 03-Dec-2026, independently re-verified at commit `47b516f` (see **Sections 10.9–10.12** (and 10.9a, the delta at `47b516f`) at the end: verified status of every item, new Reporting & Notification backlog V-32..V-43, the execution order, and the **10.12 work order (checklist)**; sections 1–9 are historical status)  
+**Updated:** 04-Dec-2026, independently re-verified at commit `b82c76b` (see **Sections 10.13–10.15** at the end: verified status at `b82c76b`, new findings V-47..V-53 from the multi-horizon book (ENH-14), and the revised work order; the enhancement plan is `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`; earlier sections are history)  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
 **Target Recipient:** Configured via `TARGET_EMAIL` in `.env`
@@ -680,3 +680,56 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 #### Phase 9: live-data checks (V-17, V-02 data) — you run these
 - [ ] `SELECT date, current_bias_offset FROM forecast_rolling_metrics ORDER BY date DESC LIMIT 10;` : every value within [−25, +25]; paste the result under V-17 in 10.9.
 - [ ] Confirm no ACTIVE leg has `lot_size` other than 65 (Nifty) or 30 (Bank Nifty), and no ACTIVE Bank Nifty leg has an expiry other than the last Tuesday of its month.
+
+
+### 10.13 Independent Verification at commit `b82c76b` (04-Dec-2026, 13:31)
+
+**Method:** fresh clone; **103 of 103 tests pass** and the tree is clean afterwards; each claimed fix re-tested with an independent script (fake SMTP, HTML injection, data-feed-down scenarios, tax and slab arithmetic, significance-gate and Wilson checks). Legend: ✅ verified, ⚠️ partial, ❌ open or claim not supported, ➖ needs your live `portfolio.db` or is not audited. This section supersedes the self-reported statuses in 10.8 and earlier checklists where they differ.
+
+| ID | Status | Evidence and what remains |
+|---|---|---|
+| **V-01** | ⚠️ (yours) | `portfolio_backup_20261120_080916.db` is still tracked and in history; the personal email is still in `env_config_template.txt` and in 3 commits. |
+| **V-02, V-03** | ✅ | The roll path now uses `contract_lot_size(underlying, expiry)`; expiry rules verified earlier. The lot-size migration of your live DB stays ➖. |
+| **V-04** | ✅ | Equity costs wired (`trading_automation_engine.py:364, 977`); STT is excluded from capital-gains deductions via `non_stt_costs`. |
+| **V-05** | ⚠️ | Slab regime implemented (₹30L taxable = ₹4,99,200 incl. cess: matches my hand calculation); F&O aggregate and equity tax wired for session and swing totals. **Remaining:** stored per-trade tax is still `max(0, gross × rate)` per trade (`kite_mcp_server.py:1414, 1436`; `portfolio_manager.py:1199, 1559`), so stored rows have no cross-trade set-off; `compute_slab_tax` has no rebate, income-banded surcharge or standard deduction (surcharge is a flat config). Confirm FY 2026-27 rules with your CA. |
+| **V-06 to V-16** | ✅ | Unchanged since earlier verification, except **V-15/V-16 strengthened**: India VIX now comes from Kite (`NSE:INDIA VIX`), the CM-market MCP and NSE HTTP, with `vix_source` recorded and no fallback constant. **V-44 is still open** (below). **V-45 ✅** (`parse_index_ohlc` leaves missing fields `None` and flags `PARTIAL`); **V-46 ✅** (per-section timestamps and same-day rule). |
+| **V-17** | ➖ | Needs your DB query (Phase 9). |
+| **V-18, V-33** | ✅ | Subject shows `Recon: n/a` with no evaluation; no `100%` default. |
+| **V-20, V-21, V-22** | ✅ | Wilson interval for 20/36 = [39.6, 70.5] (exact). The significance gate returns 0.0 for 36 noise samples and a shrunk +5.9 for a genuine +40 bias with n = 40. Pinball loss and interval coverage are reported. |
+| **V-23** | ❌ | **The "multi-year Nifty walk-forward backtest" is simulated data.** `run_historical_walkforward_backtest` generates a random GARCH-style series from seed 42 (with a built-in +0.02% daily drift) when no `daily_bars` are passed, and `docs/backtests/nifty_walkforward_backtest.md` is titled as a Nifty backtest. Its 56.75% hit rate and skill score of −0.003 (no better than naive) say nothing about the market. See V-50. |
+| **V-24** | ✅ | Model-audit line per commentary. |
+| **V-25, V-26, V-29, V-30** | ✅ | Tests isolated and clean; CI present; `shell=True` gone; junk files gone. |
+| **V-27** | ⚠️ | `print()` 111 → 94; `except Exception` 125 → 110; `logging` still used in 3 modules. |
+| **V-28** | ⚠️ | `run_interval` is **1,046 lines by AST measure** (the agent log says 847); next largest 253. Target ≤150. |
+| **V-31** | ⚠️ (yours) | Email still in the template and history (see V-01). |
+| **V-32** | ✅ | Four feed scenarios tested: healthy, VIX missing, stale cache, spot 0. The guard suppresses ENTRY/EXIT in the three degraded cases; the contract check flags an invalid Bank Nifty expiry and a wrong lot size. |
+| **V-34** | ✅ | `<script>`, `onerror=` and `javascript:` payloads are neutralised in both renderers; a content-security policy is set on the report and dashboard pages. |
+| **V-36, V-38, V-39** | ✅ | `execute_0845pm_analysis.py` deleted; engine honours `TARGET_EMAIL`; `09:20 AM` is in the schedule with HH:MM normalisation. |
+| **V-37** | ✅ | With a fake SMTP: success sets `Date` and `Message-ID`; a context from `ssl.create_default_context()` is used; two transient failures then success = 3 attempts, delivered; permanent failure writes `outbox/*.eml`; the next send drains the outbox; authentication errors are not retried; comma-separated recipients work; a blank recipient is skipped before login. |
+| **V-40, V-41, V-42** | ✅ | Event alerts with deduplication state (`alert_state.json`, gitignored); ntfy/Telegram/Pushover channels (off by default); macOS text passed via `argv`; Firebase mirror still dormant. Keep the Telegram token out of exception logs (it is part of the request URL). |
+| **V-35, V-43** | ➖ | Footer and the full email test set were not audited in this pass. |
+| **V-44** | ⚠️ | `portfolio_manager.py:1651-1659`: the put-roll path still starts from a hardcoded `45.0` / `140.0` and then tests `new_prem == 45.0 or == 140.0` to detect "no quote". A genuine live quote of exactly 45.0 or 140.0 is therefore replaced by a Black-Scholes value at a fixed 14% IV. Use `None` as the "no quote" signal. |
+
+### 10.14 New findings in the multi-horizon book (ENH-14, V-47 to V-53)
+
+The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION=false`, calendar roll `false`). The problems are in how the new "learning" and promotion logic measures evidence, so fix these **before anyone enables auto-promotion**.
+
+| ID | Pri | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|---|
+| **V-47** | P1 | `portfolio_manager.py` `record_horizon_feedback`; `interval_feedback_loop.py` `evaluate_horizon_feedback` | `sample_count` goes up by 1 **every 15-minute interval** per horizon and underlying, using an instantaneous "spot is between the strikes right now" snapshot. So `n ≥ 5` is reached in about 75 minutes from a single paper position: the samples are not independent trades. The promotion gate (`n ≥ 5`, containment ≥ 70%, decay > 0) passes by luck 18.8% of the time even if the true containment is 50%, and a ±1.28σ strangle is contained about 80% of the time by construction, so "70%" is no edge. Win rate and decay % also ignore tail losses, which is exactly where short strangles lose. | Record one observation per **closed paper trade** (50% harvest, 2× stop or expiry), with realized P&L in ₹ per lot and as a multiple of premium. Require n ≥ 30 closed trades per horizon and underlying, a Wilson **lower bound** above the baseline containment for that strike width, positive expectancy, and a tail check (worst-5 average, max loss). | A test with 5 snapshots of one open leg yields `sample_count == 0`; promotion needs ≥ 30 closed trades |
+| **V-48** | P1 | `record_horizon_feedback` (`safety_multiplier` update) | The multiplier moves +0.03 / −0.02 per 15-minute snapshot and reaches its 1.30 cap after 10 uncontained snapshots (about 2.5 hours). It learns from noise within a single session. | Update once per closed trade, with shrinkage toward 1.0 and a maximum change per day. | Multiplier is unchanged by intraday snapshots |
+| **V-49** | P1 | `portfolio_manager.py` `promote_paper_horizon_to_active` (~2500) | (a) With no live quote it falls back to the paper leg's last marked premium, although the design requires a live quote. (b) `INSERT OR REPLACE INTO options_legs` with `name` as primary key overwrites an existing ACTIVE leg of the same name. (c) Margin per lot (₹150,000 / ₹90,000) and the capital cap (default ₹10,00,000) are hardcoded. (d) The bid-ask spread gate (≤ 2.5%) from the design is not implemented. (e) `vol_opp` is `VIX ≥ 16.5 OR |composite| ≤ 30`, so gate 2 is almost always true. | Require a live quote and spread check or refuse; use `INSERT` with a collision check; read margin from the broker margin endpoint and the cap from config with no default; make the gates conjunctive and regime-aware. | Tests: no quote means no promotion; a same-name active leg is never overwritten |
+| **V-50** | P2 | `forecast_engine.py` `run_historical_walkforward_backtest`; `docs/backtests/` | See V-23: simulated data presented as a Nifty backtest. | Require real `daily_bars` (the repo already seeds index history from the bhavcopy MCP in ENH-07; extend it to 3 to 5 years); label generated runs `SYNTHETIC SMOKE TEST` and write them only with `--synthetic`; retitle or delete the current doc. | The doc states its data source and date range |
+| **V-51** | P2 | `forecast_engine.py:489-494` (live), `:696` (backtest) | A day counts as a directional **hit** when both the realized and predicted gap are near zero (|real| ≤ 30 and |pred| ≤ 35), even with no directional call. This inflates directional accuracy. | Report two numbers: directional accuracy on days with |realized| above a threshold, and the flat-day rate; always show the base rate (share of up days). | Reports show hit rate next to the base rate |
+| **V-52** | P3 | `portfolio_manager.py:1484, 1673, 2523` | Three more `INSERT OR REPLACE INTO options_legs` statements on a `name` primary key; re-entering the same strike on the same day replaces the earlier row and its history. | Make the key `(name, entered_at)` or add an id column; use explicit upserts. | Re-entering a strike keeps both rows |
+| **V-53** | P3 | `mobile_desktop_runner.py` (import time) | Importing the module creates a database snapshot and seeds rows as a side effect. | Move to `main()`. | `import mobile_desktop_runner` touches no files |
+
+### 10.15 Revised work order (replaces the open parts of 10.12)
+
+1. **Phase 1 (yours): V-01 remainder and V-31.** One more `git filter-repo` pass for `portfolio_backup_20261120_080916.db` and the personal email; force-push; ask GitHub Support to purge cached objects.
+2. **Phase 1C: make the new multi-horizon learning honest (V-47, V-48, V-49, V-52, V-44).** Before any live capital is allocated from paper results.
+3. **Phase 1D: measurement honesty (V-50, V-51, V-23).** Real history for the backtest, labelled synthetic runs, hit rate shown against the base rate.
+4. **Phase 4 remainder: V-05 stored per-trade tax** (set-off across trades; rebate and surcharge bands) and **V-35, V-43 audit**.
+5. **Phase 8 remainder: V-27, V-28, V-53** (`run_interval` to ≤ 150 lines; `print` and `except Exception`; import-time side effects).
+6. **Phase 9 (yours): live-data checks** (V-17, V-02 data).
+7. **Enhancements:** follow `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md` (work packages WP-A to WP-H). Do not start WP-C (forecast redesign) until WP-A (data foundation) and Phase 1D are done.
