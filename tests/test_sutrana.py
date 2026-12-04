@@ -1244,7 +1244,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         }
         res = ForecastEngine.build_forward_horizon_analysis(25900.0, horizons, hurst_h=0.5, daily_sigma=0.008)
         self.assertTrue(res["available"])
-        self.assertEqual(len(res["strike_forecasts"]), 1)
+        self.assertEqual(len(res["strike_forecasts"]), 2)
+        self.assertEqual({sf["horizon_label"] for sf in res["strike_forecasts"]}, {"WK1_NEXT", "M2_FAR"})
         self.assertEqual(len(res["far_walls"]), 1)
         self.assertEqual(res["far_walls"][0]["call_wall_strike"], 27000.0)
         self.assertEqual(res["far_walls"][0]["put_wall_strike"], 25000.0)
@@ -3220,6 +3221,58 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(len(pm.get_paper_horizon_legs(status="PROMOTED_ACTIVE", underlying="BANKNIFTY", horizon_tag="M2")), 2)
             active_m2 = [l for l in pm.get_options_legs() if l.get("horizon_tag") == "M2" and l.get("underlying") == "BANKNIFTY"]
             self.assertEqual(len(active_m2), 2)
+
+    def test_83_enh14_live_paper_bootstrap_m2_and_quote_marking(self):
+        """ENH-14 live wiring: M2_FAR generates strikes + instrument IDs, M3_FAR stays MONITOR_ONLY, and bridge marks paper_quotes."""
+        import tempfile
+        from unittest.mock import patch
+        from forecast_engine import ForecastEngine
+        from portfolio_manager import PortfolioManager
+        import mobile_desktop_runner as mdr
+
+        def _mk_chain(spot, step, inst_prefix):
+            rows = []
+            for offset in (-8, -4, 4, 8):
+                k = spot + offset * step
+                rows.append({"strike": k, "option_type": "CE", "oi": 100000 + abs(offset) * 5000, "ltp": max(20.0, 220.0 - offset * 15.0), "instrument": f"{inst_prefix}{int(k)}CE"})
+                rows.append({"strike": k, "option_type": "PE", "oi": 110000 + abs(offset) * 5000, "ltp": max(20.0, 220.0 + offset * 15.0), "instrument": f"{inst_prefix}{int(k)}PE"})
+            return rows
+
+        horizons = {
+            "WK1_NEXT": {"expiry": "2026-12-15", "dte": 11, "chain": _mk_chain(25800.0, 50.0, "NFO:NIFTY_W1_")},
+            "M2_FAR": {"expiry": "2027-01-25", "dte": 52, "chain": _mk_chain(25800.0, 50.0, "NFO:NIFTY_M2_")},
+            "M3_FAR": {"expiry": "2027-03-30", "dte": 116, "chain": _mk_chain(25800.0, 50.0, "NFO:NIFTY_M3_")},
+        }
+        res = ForecastEngine.build_forward_horizon_analysis(25800.0, horizons, india_vix=14.0, underlying="NIFTY")
+        labels = {sf["horizon_label"] for sf in res["strike_forecasts"]}
+        self.assertIn("WK1_NEXT", labels)
+        self.assertIn("M2_FAR", labels)
+        self.assertNotIn("M3_FAR", labels)  # M3_FAR remains MONITOR_ONLY
+        for sf in res["strike_forecasts"]:
+            self.assertTrue(sf["ce_instrument"].startswith("NFO:"))
+            self.assertTrue(sf["pe_instrument"].startswith("NFO:"))
+
+        # Verify refresh_mcp_bridge queries & persists paper_quotes for PAPER_OPEN legs
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "enh14_live.db"))
+            pm.open_paper_horizon_strangle(
+                "NIFTY", "W1", "2026-12-15", 26200.0, 120.0, 25400.0, 115.0,
+                ce_inst="NFO:NIFTY_W1_26200CE", pe_inst="NFO:NIFTY_W1_25400PE",
+            )
+            bridge_p = os.path.join(td, "mcp_live_feed.json")
+            with patch.object(mdr, "portfolio", pm), \
+                 patch.object(mdr, "MCP_BRIDGE_PATH", bridge_p), \
+                 patch.object(mdr, "query_kite_remote_mcp", return_value={"NSE:NIFTY 50": 25800.0, "NSE:NIFTY BANK": 64300.0, "NFO:NIFTY_W1_26200CE": 95.0, "NFO:NIFTY_W1_25400PE": 102.0}), \
+                 patch("kite_mcp_server.query_kite_index_ohlc_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_nse_cmmkt_mcp", return_value={}), \
+                 patch("kite_mcp_server.query_nse_gift_nifty_mcp", return_value=None), \
+                 patch.object(mdr, "_bridge_fetch_derivatives_and_chain", return_value=([], False, {}, False, [], False, {})):
+                ok = mdr.refresh_mcp_bridge()
+            self.assertTrue(ok)
+            with open(bridge_p, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved["paper_quotes"]["NFO:NIFTY_W1_26200CE"], 95.0)
+            self.assertEqual(saved["paper_quotes"]["NFO:NIFTY_W1_25400PE"], 102.0)
 
 
 if __name__ == "__main__":
