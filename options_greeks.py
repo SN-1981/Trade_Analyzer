@@ -227,6 +227,10 @@ class OptionGreeksEngine:
                 "position_theta_daily": 0.0,
                 "position_theta_15m": 0.0,
                 "position_vega": 0.0,
+                "sigma_distance": None,
+                "prob_itm_expiry": None,
+                "prob_touch": None,
+                "expected_move_pts": None,
                 "gamma_risk": "NO_DATA",
                 "risk_badge": "⚪ NO_DATA",
                 "description": "Missing live quote and VIX; Greeks unavailable.",
@@ -267,6 +271,10 @@ class OptionGreeksEngine:
 
         contract_theta_daily = annual_theta / 365.0
         contract_theta_15m = contract_theta_daily / 25.0
+        prob_itm_expiry = cdf_d2 if opt_type == "CE" else cls.norm_cdf(-d2)
+        prob_touch = min(1.0, 2.0 * prob_itm_expiry)
+        sigma_distance = abs(math.log(strike / fwd)) / (iv * sqrt_t) if (fwd > 0 and strike > 0 and iv > 0 and sqrt_t > 0) else 0.0
+        expected_move_pts = spot * iv * sqrt_t
 
         # 4. Position Greeks (Scaled by Lot Quantity & Short / Long Stance)
         # Note: A short seller receives theta as positive cash inflow (+), but holds short delta and negative gamma!
@@ -316,6 +324,10 @@ class OptionGreeksEngine:
             "pos_theta_daily": pos_theta_daily,
             "pos_theta_15m": pos_theta_15m,
             "pos_vega": pos_vega,
+            "sigma_distance": round(sigma_distance, 2),
+            "prob_itm_expiry": round(prob_itm_expiry, 4),
+            "prob_touch": round(prob_touch, 4),
+            "expected_move_pts": round(expected_move_pts, 2),
             "gamma_risk": gamma_risk,
             "risk_badge": risk_badge,
             "desc": desc
@@ -407,6 +419,10 @@ class OptionGreeksEngine:
             leg_greeks["name"] = name
             leg_greeks["underlying"] = underlying
             leg_greeks["lot_qty"] = lot_qty
+            _ent_p = float(leg.get("entry_prem") or curr_p or 0.0)
+            _margin_inr = float(leg.get("margin_inr") or 0.0)
+            leg_greeks["breakeven_distance_pts"] = round(abs(strike - spot) + _ent_p, 2)
+            leg_greeks["premium_per_margin_pct"] = round((_ent_p * lot_qty / _margin_inr) * 100.0, 2) if _margin_inr > 0 else None
             evaluated_legs.append(leg_greeks)
 
             total_pos_delta += leg_greeks["pos_delta"]
@@ -470,7 +486,7 @@ class OptionGreeksEngine:
         Renders the Option Greeks & Sensitivity Matrix table for Section 2 of reports.
         """
         headers = [
-            "Contract", "Strike", "Spot Ref", "IV (%)", "Delta (Δ)", 
+            "Contract", "Strike", "Spot Ref", "IV (%)", "σ-Dist", "P(ITM)", "P(Touch)", "Delta (Δ)",
             "Gamma (Γ)", "Daily Theta (₹)", "15-Min Theta (₹)", "Vega (₹/1% IV)", "Gamma Risk Level"
         ]
         rows = []
@@ -479,6 +495,12 @@ class OptionGreeksEngine:
             strike = f"₹{l['strike']:,.0f}"
             spot = f"₹{l['spot_ref']:,.2f}"
             iv = "n/a" if l.get("iv_source") == "FALLBACK_VIX" else f"{l['iv_pct']:.1f}%"
+            _sd = l.get("sigma_distance")
+            _pitm = l.get("prob_itm_expiry")
+            _ptch = l.get("prob_touch")
+            sig_str = f"{_sd:.2f}σ" if _sd is not None else "n/a"
+            pitm_str = f"{_pitm * 100.0:.1f}%" if _pitm is not None else "n/a"
+            ptch_str = f"{_ptch * 100.0:.1f}%" if _ptch is not None else "n/a"
             # Contract delta and position delta
             delta_str = f"{l['contract_delta']:+.3f} (`{l['pos_delta']:+.1f}`)"
             gamma_str = f"{l['contract_gamma']:.6f}"
@@ -488,7 +510,7 @@ class OptionGreeksEngine:
             badge = l["risk_badge"]
 
             rows.append(
-                f"| **{name}** | {strike} | {spot} | **{iv}** | {delta_str} | "
+                f"| **{name}** | {strike} | {spot} | **{iv}** | `{sig_str}` | `{pitm_str}` | `{ptch_str}` | {delta_str} | "
                 f"`{gamma_str}` | **{theta_day_str}** | **{theta_15m_str}** | {vega_str} | {badge} |"
             )
 
@@ -504,7 +526,7 @@ class OptionGreeksEngine:
         gamma_badge = portfolio_greeks.get("gamma_badge", "🟢 SAFE")
 
         rows.append(
-            f"| **TOTAL / PORTFOLIO GREEKS** | — | — | — | **`{p_delta_str}`** | "
+            f"| **TOTAL / PORTFOLIO GREEKS** | — | — | — | — | — | — | **`{p_delta_str}`** | "
             f"**`{portfolio_greeks.get('total_gamma', 0.0):.6f}`** | **{tot_theta_d_str}** | **{tot_theta_15m_str}** | **{tot_vega_str}** | {gamma_badge} |"
         )
 

@@ -3692,6 +3692,64 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertIn("Historical Data SLO (WP-A)", dh_md)
             self.assertIn("800", dh_md)
 
+    def test_95_wp_b_volatility_analytics_vrp_and_leg_probabilities(self):
+        """ENH-16 WP-B: Hand-computed IV rank/percentile, VRP, term slope/skew, percentile regime, & leg sigma/P(ITM)/P(Touch)."""
+        from derivatives_engine import DerivativesEngine
+        from options_greeks import OptionGreeksEngine
+
+        # 1. Hand-computed IV rank & percentile: [10, 12, 14, 16, 18, 20], current=15 -> rank=(15-10)/(20-10)*100=50.0, pct=3/6*100=50.0
+        hist_20 = [10.0 + i * 0.5 for i in range(25)]  # 10.0 .. 22.0
+        irp = DerivativesEngine.compute_iv_rank_and_percentile(16.0, hist_20)
+        self.assertAlmostEqual(irp["iv_rank"], 50.0, places=1)
+        self.assertAlmostEqual(irp["iv_percentile"], 52.0, places=1)
+
+        # Percentile-based macro regime overrides static 16.5 threshold when >=20 history points exist
+        reg = DerivativesEngine.evaluate_macro_regime(india_vix=19.0, vix_history=hist_20)
+        self.assertEqual(reg["regime_basis"], "VIX_PERCENTILE_252D")
+        self.assertEqual(reg["vix_regime"], "ELEVATED_VEGA_EXPANSION")
+
+        # 2. VRP, term structure, skew & expected move
+        vc = DerivativesEngine.compute_volatility_context(
+            india_vix=16.0,
+            vix_history=hist_20,
+            iv_snapshots=[
+                {"horizon_tag": "W0", "atm_iv": 15.0, "put_25d_iv": 17.5, "call_25d_iv": 14.0},
+                {"horizon_tag": "M1", "atm_iv": 16.5},
+            ],
+            realized_vol_row={"rv_10d": 11.5, "garman_klass_20d": 12.0},
+            spot_price=25000.0,
+            dte_days=7.0,
+        )
+        self.assertAlmostEqual(vc["vrp_10d"], 3.5, places=2)
+        self.assertAlmostEqual(vc["vrp_20d"], 3.0, places=2)
+        self.assertEqual(vc["vrp_regime"], "HARVEST_PAID")
+        self.assertAlmostEqual(vc["term_slope_pts"], 1.5, places=2)
+        self.assertEqual(vc["term_structure"], "CONTANGO")
+        self.assertAlmostEqual(vc["skew_25d_pts"], 3.5, places=2)
+        self.assertGreater(vc["expected_move_pts"], 400.0)
+
+        # 3. Short leg sigma-distance, P(ITM at expiry), P(Touch), and Markdown table columns
+        pg = OptionGreeksEngine.evaluate_portfolio_greeks(
+            options_legs=[{
+                "name": "Nifty 25,600 CE", "underlying": "NIFTY", "option_type": "CE",
+                "strike_price": 25600.0, "lot_qty": 65, "entry_prem": 90.0, "curr_prem": 85.0,
+                "expiry_date": "2026-12-10", "margin_inr": 150000.0, "status": "ACTIVE",
+            }],
+            nifty_spot=25000.0, banknifty_spot=63000.0, default_vix=15.0,
+        )
+        leg = pg["legs"][0]
+        self.assertIsNotNone(leg["sigma_distance"])
+        self.assertGreater(leg["sigma_distance"], 0.0)
+        self.assertGreater(leg["prob_itm_expiry"], 0.0)
+        self.assertLess(leg["prob_itm_expiry"], 0.5)
+        self.assertAlmostEqual(leg["prob_touch"], min(1.0, 2.0 * leg["prob_itm_expiry"]), places=3)
+        self.assertAlmostEqual(leg["breakeven_distance_pts"], 690.0, places=1)
+        self.assertAlmostEqual(leg["premium_per_margin_pct"], 3.9, places=1)
+        tbl = OptionGreeksEngine.render_markdown_greeks_table(pg)
+        self.assertIn("σ-Dist", tbl)
+        self.assertIn("P(ITM)", tbl)
+        self.assertIn("P(Touch)", tbl)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
