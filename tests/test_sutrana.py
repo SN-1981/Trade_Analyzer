@@ -3984,6 +3984,14 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(sz["risk_per_lot_inr"], 3250.0)
         self.assertEqual(sz["max_lots"], 6)
 
+    def test_102_runner_scheduler_symbols_defined(self):
+        """Regression: ensure read_mcp_bridge_data and scheduler symbols are imported/defined in mobile_desktop_runner."""
+        import mobile_desktop_runner as mdr
+
+        self.assertTrue(callable(getattr(mdr, "read_mcp_bridge_data", None)))
+        self.assertTrue(callable(getattr(mdr, "run_scheduler_loop", None)))
+        self.assertTrue(callable(getattr(mdr, "main", None)))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
