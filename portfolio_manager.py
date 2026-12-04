@@ -2767,8 +2767,39 @@ class PortfolioManager:
             conn.commit()
         return promoted
 
-# Singleton helper instance
-portfolio = PortfolioManager()
+class _LazyPortfolioProxy:
+    """V-53: Defer PortfolioManager DB creation/snapshot/seeding until first runtime access."""
+
+    def __init__(self):
+        object.__setattr__(self, "_instance", None)
+
+    def _get(self) -> PortfolioManager:
+        inst = object.__getattribute__(self, "_instance")
+        if inst is None:
+            inst = PortfolioManager()
+            object.__setattr__(self, "_instance", inst)
+        return inst
+
+    def reset(self):
+        object.__setattr__(self, "_instance", None)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._get(), name, value)
+
+    def __repr__(self):
+        return repr(self._get())
+
+
+def get_portfolio() -> PortfolioManager:
+    """Returns the initialized singleton PortfolioManager instance."""
+    return portfolio._get() if isinstance(portfolio, _LazyPortfolioProxy) else portfolio
+
+
+# Lazy singleton helper instance (no DB file/snapshot created on import)
+portfolio = _LazyPortfolioProxy()
 
 # CLI Utility
 if __name__ == "__main__":
