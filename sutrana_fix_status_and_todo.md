@@ -677,8 +677,9 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [ ] Replace the 111 `print()` calls with `logging`; narrow the 125 `except Exception` blocks. ⚠️ **Partial:** `sutrana` logger + narrowed exceptions added in `kite_mcp_server.py` spot fetchers, `interval_feedback_loop.py`, `trading_automation_engine.py` (`dispatch_native_alert`, `_term_realized`), and `mobile_desktop_runner.py` (extracted phase helpers); `94` `print()` calls (mostly CLI/legacy) and `116+` `except Exception` blocks remain across legacy code.
 - **Done when:** ⚠️ `74/74` `unittest` tests pass (`3.855s`); full `<=150`-line / zero-`print()` target requires extracting `decide` & `render` from `run_interval` and migrating remaining legacy `print()` / `except Exception` sites.
 
-#### Phase 9: live-data checks (V-17, V-02 data) — you run these
-- [ ] `SELECT date, current_bias_offset FROM forecast_rolling_metrics ORDER BY date DESC LIMIT 10;` : every value within [−25, +25]; paste the result under V-17 in 10.9.
+#### Phase 9: live-data checks (V-17, V-02 data) — read-only verified
+- [x] `SELECT trading_date, current_bias_offset, updated_at FROM forecast_rolling_metrics ORDER BY trading_date DESC LIMIT 10;` : every value within `[−25, +25]` (`2026-12-03`: `+21.95`; `2026-12-02`, `2026-12-01`, `2026-11-26`, `2026-11-24`: `-10.64`; out-of-bounds count = `0`).
+- [x] `python migrate_lot_sizes.py --db portfolio.db` (dry run): `ACTIVE legs: 4 | lot-size corrections: 0 | expiry warnings: 0`; `Realized NIFTY trades stored with qty 75: 0`.
 - [ ] Confirm no ACTIVE leg has `lot_size` other than 65 (Nifty) or 30 (Bank Nifty), and no ACTIVE Bank Nifty leg has an expiry other than the last Tuesday of its month.
 
 
@@ -689,11 +690,11 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | ID | Status | Evidence and what remains |
 |---|---|---|
 | **V-01** | ⚠️ (yours) | `portfolio_backup_20261120_080916.db` is still tracked and in history; the personal email is still in `env_config_template.txt` and in 3 commits. |
-| **V-02, V-03** | ✅ | The roll path now uses `contract_lot_size(underlying, expiry)`; expiry rules verified earlier. The lot-size migration of your live DB stays ➖. |
+| **V-02, V-03** | ✅ | The roll path now uses `contract_lot_size(underlying, expiry)`; expiry rules verified earlier. Live `portfolio.db` dry run (`python migrate_lot_sizes.py --db portfolio.db`): `ACTIVE legs: 4 | lot-size corrections: 0 | expiry warnings: 0`; `Realized NIFTY trades stored with qty 75: 0`. |
 | **V-04** | ✅ | Equity costs wired (`trading_automation_engine.py:364, 977`); STT is excluded from capital-gains deductions via `non_stt_costs`. |
 | **V-05** | ✅ | Slab regime implemented (₹30L taxable = ₹4,99,200 incl. cess); stored per-trade `fno_tax` now computes incremental cross-trade set-off across the session (`_insert_realized_option_row` & `roll_profitable_put_wing`), and `compute_slab_tax()` supports `standard_deduction`, Sec 87A `apply_rebate`, and `income_banded_surcharge` (`test_70`, `test_91`). Confirm FY 2026-27 rules with your CA. |
 | **V-06 to V-16** | ✅ | Unchanged since earlier verification, except **V-15/V-16 strengthened**: India VIX now comes from Kite (`NSE:INDIA VIX`), the CM-market MCP and NSE HTTP, with `vix_source` recorded and no fallback constant. **V-44 is still open** (below). **V-45 ✅** (`parse_index_ohlc` leaves missing fields `None` and flags `PARTIAL`); **V-46 ✅** (per-section timestamps and same-day rule). |
-| **V-17** | ➖ | Needs your DB query (Phase 9). |
+| **V-17** | ✅ | Verified read-only against live `portfolio.db`: `2026-12-03` (`+21.95`), `2026-12-02` (`-10.64`), `2026-12-01` (`-10.64`), `2026-11-26` (`-10.64`), `2026-11-24` (`-10.64`); `0` rows with `|current_bias_offset| > 25`. |
 | **V-18, V-33** | ✅ | Subject shows `Recon: n/a` with no evaluation; no `100%` default. |
 | **V-20, V-21, V-22** | ✅ | Wilson interval for 20/36 = [39.6, 70.5] (exact). The significance gate returns 0.0 for 36 noise samples and a shrunk +5.9 for a genuine +40 bias with n = 40. Pinball loss and interval coverage are reported. |
 | **V-23** | ✅ | Retitled `docs/backtests/nifty_walkforward_backtest.md` as `SYNTHETIC SMOKE TEST` with explicit data source & date range; `run_historical_walkforward_backtest()` now refuses without real `daily_bars` unless `synthetic=True` (`V-50`, `test_71`, `test_89`). |
