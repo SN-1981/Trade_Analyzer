@@ -736,6 +736,40 @@ class OptionGreeksEngine:
             lines.append("* **⚠️ Liquidity / Spread Warnings:** " + ", ".join(f"{x['name']} ({x['spread_pct']}%)" for x in illiquid))
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def compute_pnl_attribution(
+        portfolio_greeks: Dict[str, Any],
+        spot_change_pts: float,
+        iv_change_pts: float = 0.0,
+        days_elapsed: float = 1.0,
+        costs_inr: float = 0.0,
+        realized_total_pnl: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """ENH-16 WP-F: Decomposes daily P&L into theta, delta, gamma, vega, costs, and residual."""
+        pg = portfolio_greeks or {}
+        delta_sh = float(pg.get("net_delta") or 0.0)
+        gamma_val = float(pg.get("total_gamma") or 0.0)
+        theta_d = float(pg.get("total_theta_daily_inr") or 0.0)
+        vega_1pct = float(pg.get("total_vega_inr") or 0.0)
+
+        dx = float(spot_change_pts or 0.0)
+        theta_pnl = round(theta_d * float(days_elapsed), 2)
+        delta_pnl = round(delta_sh * dx, 2)
+        gamma_pnl = round(0.5 * gamma_val * (dx ** 2), 2)
+        vega_pnl = round(vega_1pct * float(iv_change_pts or 0.0), 2)
+        costs_r = round(abs(float(costs_inr or 0.0)), 2)
+        explained = round(theta_pnl + delta_pnl + gamma_pnl + vega_pnl - costs_r, 2)
+        residual = round(float(realized_total_pnl) - explained, 2) if realized_total_pnl is not None else 0.0
+        return {
+            "theta_pnl_inr": theta_pnl,
+            "delta_pnl_inr": delta_pnl,
+            "gamma_pnl_inr": gamma_pnl,
+            "vega_pnl_inr": vega_pnl,
+            "costs_inr": costs_r,
+            "explained_pnl_inr": explained,
+            "residual_pnl_inr": residual,
+        }
+
 
 options_greeks_engine = OptionGreeksEngine()
 # Backwards-compatibility alias

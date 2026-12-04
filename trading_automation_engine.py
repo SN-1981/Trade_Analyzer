@@ -1523,6 +1523,27 @@ class CanonicalReportAssembler:
         )
         return push_msg, tier2_md
 
+    @staticmethod
+    def build_weekly_digest(
+        closed_trades: List[Dict[str, Any]],
+        review_metrics: Dict[str, Any],
+        rule_adherence_notes: Optional[List[str]] = None,
+        llm_tags: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
+        """ENH-16 WP-F: Renders weekly trade review digest with Wilson CI, drawdown, rule adherence, and optional JSON tags."""
+        rm = review_metrics or {}
+        ci = rm.get("win_rate_ci_95") or [0.0, 0.0]
+        lines = [
+            "### WEEKLY TRADE REVIEW & ATTRIBUTION DIGEST (WP-F)",
+            f"* **Closed Trades:** `{rm.get('n_trades', len(closed_trades))}` | **Win Rate:** `{rm.get('win_rate_pct', 0.0):.1f}%` (`95% CI [{ci[0]:.1f}%, {ci[1]:.1f}%]`) | **Payoff Ratio:** `{rm.get('payoff_ratio', 0.0):.2f}`",
+            f"* **Expectancy / Lot:** `₹{rm.get('expectancy_per_lot_inr', 0.0):+,.2f}` | **Worst-5 Avg:** `₹{rm.get('worst_5_avg_inr', 0.0):+,.2f}` | **Max Drawdown:** `₹{rm.get('max_drawdown_inr', 0.0):,.2f}` | **Net P&L:** `₹{rm.get('total_net_pnl_inr', 0.0):+,.2f}`",
+        ]
+        if rule_adherence_notes:
+            lines.append("* **Rule Adherence:** " + " ; ".join(rule_adherence_notes))
+        if llm_tags:
+            lines.append("* **Post-Mortem Tags (Read-Only):** " + ", ".join(f"{t.get('trade', '')}:`{t.get('tag', '')}`" for t in llm_tags))
+        return "\n".join(lines) + "\n"
+
     @classmethod
     def assemble_report(
         cls,

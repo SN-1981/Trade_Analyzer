@@ -852,5 +852,27 @@ class InterIntervalFeedbackLoop:
             "vol_opportunity": vol_opp,
         }
 
+    @staticmethod
+    def compare_horizon_vs_baseline(
+        horizon_stats: List[Dict[str, Any]],
+        baseline_expectancy_inr: float = 0.0,
+    ) -> List[Dict[str, Any]]:
+        """ENH-16 WP-G: Compares each horizon's closed-trade expectancy against a fixed-0.20Δ baseline strangle."""
+        out = []
+        base_exp = float(baseline_expectancy_inr or 0.0)
+        for hs in (horizon_stats or []):
+            h_exp = float(hs.get("expectancy_inr") or 0.0)
+            excess = round(h_exp - base_exp, 2)
+            out.append({
+                "horizon_tag": hs.get("horizon_tag", ""),
+                "underlying": hs.get("underlying", "NIFTY"),
+                "sample_count": int(hs.get("sample_count") or 0),
+                "horizon_expectancy_inr": round(h_exp, 2),
+                "baseline_expectancy_inr": round(base_exp, 2),
+                "excess_expectancy_inr": excess,
+                "beats_baseline": excess > 0.0 and int(hs.get("sample_count") or 0) >= 30,
+            })
+        return out
+
 
 feedback_loop = InterIntervalFeedbackLoop()

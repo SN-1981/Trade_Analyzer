@@ -733,4 +733,4 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 4. **Phase 4 remainder: V-05 stored per-trade tax** (set-off across trades; rebate and surcharge bands) and **V-35, V-43 audit**.
 5. **Phase 8 remainder: V-27, V-28, V-53** (`run_interval` to ≤ 150 lines; `print` and `except Exception`; import-time side effects).
 6. **Phase 9 (yours): live-data checks** (V-17, V-02 data).
-7. **Enhancements:** follow `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md` (work packages WP-A to WP-H). Do not start WP-C (forecast redesign) until WP-A (data foundation) and Phase 1D are done.
+7. **Enhancements:** ✅ `ENH-16` (`WP-A` to `WP-H`) implemented in sequence per `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md` (`test_94`–`test_101`, `101/101` tests passing).

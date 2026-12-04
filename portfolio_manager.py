@@ -3264,6 +3264,152 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    # -------------------------------------------------------------------------
+    # ENH-16 WP-F & WP-G: CLOSED TRADE LEDGER, REVIEW METRICS & RISK-BUDGET SIZING
+    # -------------------------------------------------------------------------
+    def get_closed_trade_ledger(self, book: str = "ALL", conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+        """ENH-16 WP-F: Unified closed-trade ledger across LIVE (options_realized_trades) and PAPER (paper_horizon_legs)."""
+        b_up = str(book or "ALL").upper()
+
+        def _days_between(a: Optional[str], b: Optional[str]) -> float:
+            if not a or not b:
+                return 0.0
+            try:
+                d0 = datetime.strptime(str(a)[:10], "%Y-%m-%d").date()
+                d1 = datetime.strptime(str(b)[:10], "%Y-%m-%d").date()
+                return float(max(0, (d1 - d0).days))
+            except ValueError:
+                return 0.0
+
+        def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
+            rows: List[Dict[str, Any]] = []
+            if b_up in ("ALL", "LIVE"):
+                for r in c.execute("SELECT * FROM options_realized_trades ORDER BY closed_at DESC").fetchall():
+                    d = dict(r)
+                    ep = float(d.get("entry_prem") or 0.0)
+                    xp = float(d.get("exit_prem") or 0.0)
+                    rows.append({
+                        "name": d.get("leg_name") or d.get("name") or "",
+                        "book": "LIVE",
+                        "underlying": d.get("underlying", "NIFTY"),
+                        "horizon_tag": "W0",
+                        "entry_prem": ep,
+                        "exit_prem": xp,
+                        "premium_multiple": round(xp / ep, 3) if ep > 0 else 0.0,
+                        "lot_qty": int(d.get("lot_qty") or 65),
+                        "charges": float(d.get("charges") or 0.0),
+                        "tax": float(d.get("fno_tax") or 0.0),
+                        "net_pnl": float(d.get("net_pnl") or 0.0),
+                        "days_held": 0.0,
+                        "close_reason": d.get("close_reason", "CLOSED"),
+                        "closed_at": d.get("closed_at", ""),
+                    })
+            if b_up in ("ALL", "PAPER"):
+                for r in c.execute(
+                    "SELECT * FROM paper_horizon_legs WHERE status != 'PAPER_OPEN' AND closed_at IS NOT NULL ORDER BY closed_at DESC"
+                ).fetchall():
+                    d = dict(r)
+                    ep = float(d.get("entry_prem") or 0.0)
+                    xp = float(d.get("curr_prem") or 0.0)
+                    qty = int(d.get("lot_qty") or 65)
+                    gross = (ep - xp) * qty
+                    rows.append({
+                        "name": d.get("leg_name") or d.get("name") or "",
+                        "book": "PAPER",
+                        "underlying": d.get("underlying", "NIFTY"),
+                        "horizon_tag": d.get("horizon_tag", "W1"),
+                        "entry_prem": ep,
+                        "exit_prem": xp,
+                        "premium_multiple": round(xp / ep, 3) if ep > 0 else 0.0,
+                        "lot_qty": qty,
+                        "charges": 0.0,
+                        "tax": 0.0,
+                        "net_pnl": round(gross, 2),
+                        "days_held": _days_between(d.get("entered_at"), d.get("closed_at")),
+                        "close_reason": d.get("exit_reason") or d.get("status") or "CLOSED",
+                        "closed_at": d.get("closed_at", ""),
+                    })
+            rows.sort(key=lambda x: str(x.get("closed_at") or ""), reverse=True)
+            return rows
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
+    @staticmethod
+    def compute_trade_review_metrics(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """ENH-16 WP-F: Computes win rate (95% Wilson CI), payoff ratio, expectancy/lot, worst-5 avg, and max drawdown."""
+        import math
+        n = len(trades or [])
+        if n == 0:
+            return {
+                "n_trades": 0, "win_rate_pct": 0.0, "win_rate_ci_95": [0.0, 0.0],
+                "payoff_ratio": 0.0, "expectancy_per_lot_inr": 0.0,
+                "worst_5_avg_inr": 0.0, "max_drawdown_inr": 0.0, "total_net_pnl_inr": 0.0,
+            }
+        pnls = [float(t.get("net_pnl") or 0.0) for t in trades]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p < 0]
+        p_hat = len(wins) / n
+        z = 1.95996
+        z2 = z * z
+        denom = 1.0 + z2 / n
+        center = (p_hat + z2 / (2.0 * n)) / denom
+        half = (z * math.sqrt((p_hat * (1.0 - p_hat) + z2 / (4.0 * n)) / n)) / denom
+        ci_lo = round(max(0.0, (center - half) * 100.0), 1)
+        ci_hi = round(min(100.0, (center + half) * 100.0), 1)
+
+        avg_win = (sum(wins) / len(wins)) if wins else 0.0
+        avg_loss = (abs(sum(losses)) / len(losses)) if losses else 0.0
+        payoff_ratio = round(avg_win / avg_loss, 2) if avg_loss > 0 else (round(avg_win, 2) if avg_win > 0 else 0.0)
+
+        # Chronological equity curve for max drawdown
+        chron = sorted(trades, key=lambda x: str(x.get("closed_at") or ""))
+        eq = 0.0
+        peak = 0.0
+        max_dd = 0.0
+        for tr in chron:
+            eq += float(tr.get("net_pnl") or 0.0)
+            if eq > peak:
+                peak = eq
+            dd = peak - eq
+            if dd > max_dd:
+                max_dd = dd
+
+        worst_5 = sorted(pnls)[:5]
+        return {
+            "n_trades": n,
+            "win_rate_pct": round(p_hat * 100.0, 1),
+            "win_rate_ci_95": [ci_lo, ci_hi],
+            "payoff_ratio": payoff_ratio,
+            "expectancy_per_lot_inr": round(sum(pnls) / n, 2),
+            "worst_5_avg_inr": round(sum(worst_5) / len(worst_5), 2),
+            "max_drawdown_inr": round(max_dd, 2),
+            "total_net_pnl_inr": round(sum(pnls), 2),
+        }
+
+    @staticmethod
+    def compute_risk_budget_lots(
+        capital_inr: float,
+        entry_prem: float,
+        lot_size: int,
+        stop_mult: float = 1.50,
+        max_risk_pct: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """ENH-16 WP-G: Sizes position lots from configured max risk % of capital at stop-loss (never fixed lot)."""
+        pct = float(max_risk_pct) if max_risk_pct is not None else float(os.getenv("MAX_RISK_BUDGET_PCT", "2.0"))
+        budget_inr = max(0.0, float(capital_inr)) * (max(0.0, pct) / 100.0)
+        risk_per_lot = max(1.0, float(entry_prem) * max(0.1, float(stop_mult) - 1.0) * max(1, int(lot_size)))
+        lots = int(budget_inr // risk_per_lot) if budget_inr > 0 else 0
+        return {
+            "capital_inr": round(float(capital_inr), 2),
+            "max_risk_pct": round(pct, 2),
+            "risk_budget_inr": round(budget_inr, 2),
+            "risk_per_lot_inr": round(risk_per_lot, 2),
+            "max_lots": lots,
+        }
+
 class _LazyPortfolioProxy(PortfolioManager):
     """V-53: Defer PortfolioManager DB creation/snapshot/seeding until first runtime access."""
 
