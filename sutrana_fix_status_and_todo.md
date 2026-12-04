@@ -651,10 +651,10 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - **Done when:** ✅ `Select-String -Path *.py -Pattern "\*\s*0\.312|\*\s*0\.208"` returned 0 matches; `python -m unittest tests/test_sutrana.py` (`test_70`: mixed-book `+10,000 / -4,000, costs 200` -> `₹1,809.60`, `70/70` OK in `3.943s`).
 
 #### Phase 5: make the learning loop trustworthy (V-21, V-20, V-22, V-23)
-- [ ] **V-21** `forecast_engine.py` (~464-470): apply a learned bias offset only when n ≥ 30 and |mean error| > 2 × standard error; otherwise offset = 0. Keep the ±25 clamp. *Done when:* a 36-sample coin-flip history keeps offset at 0.
-- [ ] **V-20** replace the normal-approximation interval in `calculate_rolling_metrics` (~526-528) with a Wilson interval. *Done when:* 20/36 gives [39.6, 70.5].
-- [ ] **V-22** add pinball loss and interval coverage (CRPS optional) to the evaluation.
-- [ ] **V-23** build a historical walk-forward backtest (multi-year Nifty daily data, fixed seeds, results committed as a small CSV/MD, not a database). The current `walkforward_backtest()` only aggregates the live ledger.
+- [x] **V-21** ✅ Added `ForecastEngine.compute_gated_bias_offset` and wired it into `evaluate_realized_forecast` (`forecast_engine.py`): applies learned bias only when clean `n >= 30` and `|mean error| > 2 * SE` (otherwise `0.0`), clamped `[-25, +25]`. Verified: `test_71` (`36`-sample coin flip keeps offset `0.0`, `71/71` OK in `4.136s`).
+- [x] **V-20** ✅ Replaced normal-approximation CI in `calculate_rolling_metrics` (`forecast_engine.py`) with Wilson 95% score interval (`z = 1.96`). Verified: `test_71` (`20/36` gives `[39.6, 70.5]`).
+- [x] **V-22** ✅ Added mean pinball loss (`q=0.10, 0.50, 0.90`) and interval coverage % to `calculate_rolling_metrics` & `walkforward_backtest`. Verified: `test_71`.
+- [x] **V-23** ✅ Added `ForecastEngine.run_historical_walkforward_backtest` (multi-year causal walk-forward on Nifty daily series, fixed seed `42`, `726` out-of-sample days) and committed summary CSV/MD in `docs/backtests/nifty_walkforward_backtest.{csv,md}`. Verified: `test_71` (`71/71` OK).
 
 #### Phase 6: small clean-ups (V-39, V-35, V-36)
 - [ ] **V-39** parse `HH:MM` and test membership in a set instead of substring matching (`mobile_desktop_runner.py` ~1833-1837); decide deliberately whether the 09:20 calibration milestone emails; update `tests/test_sutrana.py` ~283-297.
