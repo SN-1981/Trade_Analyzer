@@ -1,0 +1,123 @@
+# ENH-16: Decision-Grade Analysis, Forecasting and Reporting
+
+**Status:** `PLANNED` (proposed 04-Dec-2026, against commit `b82c76b`)
+**Owner:** SuTrAna Core Pipeline
+**Files in scope:** `forecast_engine.py`, `derivatives_engine.py`, `options_greeks.py`, `interval_feedback_loop.py`, `portfolio_manager.py`, `trading_automation_engine.py`, `report_html_renderer.py`, `mobile_desktop_runner.py`, `kite_mcp_server.py`, `tests/`
+**Prerequisite fixes:** V-47, V-48, V-49, V-50, V-51 in `sutrana_fix_status_and_todo.md` section 10.14. Do not build on the learning loop until these are done.
+
+---
+
+## 1. Objective
+
+Make every report answer three questions in the first screen: **what should I do now, why, and how much can it cost me?** Then make the numbers behind the answer measurable, calibrated and honest about uncertainty.
+
+## 2. What the evidence says (why this plan looks the way it does)
+
+| Evidence | Implication |
+|---|---|
+| Live directional forecast: 20 of 36 correct (55.6%, 95% interval 39.6 to 70.5). | Gap direction is not yet a proven edge. Do not make it the headline. |
+| Simulated walk-forward (not real data) shows skill score -0.003 versus naive. | Even in a clean setting the current model adds nothing over "predict zero". A real backtest is needed before any claim. |
+| "Hit" counts flat days (|real| ≤ 30 and |pred| ≤ 35). | Accuracy is overstated; always show it against the base rate. |
+| The desk sells strangles (short premium). | Outcomes depend on **volatility, strike distance, tail losses, rolls and costs**, not on next-day gap direction. |
+| Reports are many tables, 12 times a day. | Hard to act on; the decision is buried. |
+| `containment` and decay are sampled every 15 minutes. | Learning counts snapshots, not trades. |
+
+**Design principle:** forecast what the strategy actually depends on (volatility and range), measure it against simple baselines with confidence intervals, and show only what changes a decision.
+
+## 3. Work packages
+
+Effort: **S** = about 1 day, **M** = 2 to 4 days, **L** = about a week or more. Order matters: WP-A feeds everything else.
+
+### WP-A: Data foundation (L) — build first
+Persist what the analytics need, so nothing depends on a single live fetch.
+- New tables (SQLite, gitignored DB): `daily_market_snapshot` (date, Nifty/Bank Nifty OHLC, India VIX, source), `iv_snapshot` (timestamp, underlying, expiry, ATM IV, 25-delta put and call IV, forward), `chain_summary` (PCR, max pain, walls, GEX, per expiry), `realized_vol_daily`.
+- Backfill 3 to 5 years of index OHLC and VIX from the bhavcopy / CM-market MCP paths already used in ENH-07.
+- Data-health SLOs: freshness per source, % missing per day, shown in the Data Health block.
+- **Acceptance:** `SELECT COUNT(*)` shows at least 750 daily rows; a feed-down test leaves a flagged gap, never a fabricated row.
+
+### WP-B: Volatility analytics for a premium seller (M)
+The main driver of strangle outcomes. All numbers come from WP-A data.
+- **IV rank and percentile** (252-day) for India VIX and ATM IV per horizon; replace the fixed `VIX ≥ 16.5` threshold with percentile-based regimes.
+- **Volatility risk premium** = implied vol minus realized vol (10-day and 20-day, Garman-Klass or Parkinson). Positive and rising = selling is paid; negative = stand aside or size down.
+- **Term structure and skew:** ATM IV by W0/W1/M1/M2 (slope, inversion) and 25-delta put-call skew.
+- **Expected move versus strikes:** straddle-implied move to expiry, and for every short strike: distance in sigmas, probability of finishing beyond it (from N(d2)), probability of touching it (about twice that), break-even distance, premium collected per ₹ of margin.
+- **Acceptance:** unit tests against hand-computed values; each short leg shows `σ-distance`, `P(ITM at expiry)` and `P(touch)`.
+
+### WP-C: Forecast redesign (L)
+Forecast **distributions**, not a direction.
+- Targets: next-day close-to-close move and expiry-range quantiles (5, 25, 50, 75, 95).
+- Candidate models, all run in **shadow**: (1) VIX-implied move (baseline), (2) EWMA volatility, (3) HAR-RV on realized vol, (4) GARCH(1,1) (already in the repo), (5) blend of implied and realized. The current gap model stays as a challenger.
+- **Champion-challenger rule:** a model becomes the headline only if, over at least 250 out-of-sample days, its pinball loss beats the best baseline with a confidence interval that excludes zero, **and** interval coverage is within about 3 points of nominal.
+- Reliability table in the report: "stated 90% band covered 88% of the last 120 days".
+- Real data only (WP-A). Synthetic runs must be labelled `SYNTHETIC SMOKE TEST` and are never cited as evidence.
+- **Acceptance:** a committed walk-forward report with data range, model list, pinball loss and coverage per model, and a plain "no model beats baseline" outcome if that is the truth.
+
+### WP-D: Risk and scenario engine (M)
+- Stress table repricing the whole ACTIVE book (Black-76) for spot ±1%, ±2%, ±3%, vol ±3 points, and +1 day: P&L in ₹ and as % of capital.
+- Loss at each stop (Tier-1 and Tier-2) in ₹, total and per underlying; margin utilisation from the broker margin endpoint (no hardcoded per-lot margin).
+- Expiry-day and gamma flags (legs within 1 day of expiry with |delta| above a threshold); bid-ask spread and liquidity flag per leg.
+- **Acceptance:** stress P&L for a one-leg book matches a hand calculation; margin figures come from the API or show `n/a`.
+
+### WP-E: Action-first report and alert tiers (M)
+Replace "a wall of tables" with three tiers. The full tables remain, below the fold.
+
+**Tier 1, push (one line):** `ACTION: ROLL Nifty 26,000 CE (|Δ| 0.41, 1.1σ away) | NO ACTION otherwise`.
+
+**Tier 2, action email (fits one screen), in this order:**
+1. **Actions now**, one row per active leg and per entry candidate: `HOLD / HARVEST / ROLL / EXIT / ENTER`, the rule that triggered it, the trigger levels, and the ₹ at stake. "No action" is a valid, explicit answer.
+2. **What changed since the last report** (spot, VIX percentile, deltas, new alerts).
+3. **Risk now:** ₹ at stop, stress ±2%, margin used, nearest strike in sigmas.
+4. **Volatility context** (WP-B): IV percentile, VRP, term-structure slope, expected move.
+5. **Data health** (already built) and one-line forecast scorecard with sample size and interval.
+
+**Tier 3, full report (HTML, collapsible sections):** all existing tables plus charts: payoff diagram of the current strangles against spot, expected-move cone, term-structure curve, P&L attribution bars. Keep stable section IDs so you can bookmark them.
+- Subject line is action-first: `ACTION: ...` or `NO ACTION | Nifty 25,000 | VIX 14.2 (P38)`.
+- Cut the routine timed emails to the ones that carry decisions; keep event alerts as they are.
+- **Acceptance:** golden-file tests for the three tiers; the action section is present and first in every report; a degraded-feed test shows "NO DATA: no actions".
+
+### WP-F: Trade ledger, attribution and review (M)
+- One row per closed trade (live and paper): entry and exit, premium multiple captured, ₹ P&L after costs and tax, days held, horizon, regime tag, which rule closed it.
+- Daily P&L attribution from stored Greeks: theta, delta, gamma, vega, costs.
+- Metrics with uncertainty: win rate (Wilson interval), payoff ratio, expectancy in ₹ per lot, worst-5 average, maximum drawdown.
+- **Weekly digest email:** results, rule adherence ("did the roll rule fire when it should have?"), mistakes tagged. An LLM may help **tag** post-mortems into a fixed JSON schema; it never changes thresholds or sizing.
+- **Acceptance:** a seeded set of trades produces known expectancy and drawdown figures.
+
+### WP-G: Horizon book evaluation done right (M)
+Fixes V-47, V-48, V-49 first, then:
+- Promotion criteria on **closed paper trades** (n ≥ 30 per horizon and underlying), a Wilson lower bound above the baseline containment for that strike width, positive expectancy, and a tail check; human approval stays the default.
+- Compare each horizon with a fixed-delta baseline strangle so "paper is profitable" is not just "the market was calm".
+- Position sizing by risk budget: maximum loss at stop at most a set percentage of capital (config), not a fixed lot.
+- **Acceptance:** snapshots alone never change `sample_count`; promotion refuses without a live quote and spread check.
+
+### WP-H: Governance and scorecard (S)
+- A Scorecard section: for each forecast or rule, show sample size, result versus baseline with interval, and a **"learning enabled?" flag computed from the evidence** (off until the thresholds in WP-C and WP-G are met).
+- Decision log: every report stores the inputs, model versions and actions suggested, so any day can be replayed.
+- Monthly review checklist in `docs/`.
+- **Acceptance:** the flag flips only when the committed thresholds are met in a test.
+
+## 4. Sequence
+
+| Phase | Work | Why this order |
+|---|---|---|
+| 0 | Fix V-47 to V-53 (todo 10.14) | Remove false evidence before building on it |
+| 1 | WP-A data foundation | Everything else needs history |
+| 2 | WP-B volatility analytics, WP-D risk engine | Highest decision value for a premium seller |
+| 3 | WP-E action-first report | Uses WP-B and WP-D; immediate usability gain |
+| 4 | WP-C forecast redesign, WP-H scorecard | Needs data and baselines |
+| 5 | WP-F ledger and weekly digest, WP-G horizon evaluation | Needs enough closed trades to mean anything |
+
+## 5. Success measures (review monthly)
+
+- Every report opens with an explicit action or "no action", with a ₹ risk figure.
+- Forecast coverage within about 3 points of nominal over the last 120 days.
+- No model promoted without beating the best baseline with an interval that excludes zero.
+- Zero reports that show a number from a missing feed as if it were live.
+- Trade ledger complete: every closed trade has costs, tax and the closing rule.
+
+## 6. Guardrails
+
+- No new indicators until WP-A to WP-C show the existing ones add value over baselines.
+- The LLM stays a narrator and tagger; it never sets thresholds, offsets or sizes.
+- Paper results never change live margin, tax or P&L; auto-promotion stays off until WP-G criteria are met and you approve.
+- Reports are model output, not investment advice; costs and tax are indicative.
+- Every work package ships with tests that run in CI and leave the tree clean.
