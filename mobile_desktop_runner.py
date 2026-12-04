@@ -259,8 +259,9 @@ def _bridge_fetch_derivatives_and_chain(
     stocks_ltp: Dict[str, float],
     existing_data: Dict[str, Any],
     same_day_fn,
+    bnifty: Optional[float] = None,
 ) -> tuple:
-    """V-28: Fetches live NIFTY option chain OI matrix and stock F&O futures derivatives."""
+    """V-28 / ENH-13: Fetches live NIFTY & BANKNIFTY option chain OI matrices, index futures, and stock F&O derivatives."""
     option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
     fresh_chain = []
     try:
@@ -279,6 +280,37 @@ def _bridge_fetch_derivatives_and_chain(
     except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
         log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
 
+    bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
+    fresh_bn_chain = []
+    if bnifty and float(bnifty) > 0:
+        try:
+            from kite_mcp_server import fetch_index_option_chain_with_oi
+            fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
+            if fresh_bn_chain:
+                prev_bn_oi = {
+                    (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                    for r in (bn_chain_rows or []) if isinstance(r, dict)
+                }
+                for row in fresh_bn_chain:
+                    key = (float(row["strike"]), str(row["option_type"]).upper())
+                    if key in prev_bn_oi and prev_bn_oi[key] > 0:
+                        row["change_oi"] = round(float(row["oi"]) - prev_bn_oi[key], 2)
+                bn_chain_rows = fresh_bn_chain
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as _bnce:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Bank Nifty option chain OI fetch non-blocking note: {_bnce}", level="WARN")
+
+    index_futs: Dict[str, Any] = {}
+    for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
+        if same_day_fn("indices") and _fk in existing_data:
+            index_futs[_fk] = existing_data[_fk]
+    try:
+        from kite_mcp_server import fetch_index_futures_quotes
+        fresh_futs = fetch_index_futures_quotes(timeout=8)
+        if fresh_futs:
+            index_futs.update(fresh_futs)
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _ife:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Index futures quote non-blocking note: {_ife}", level="WARN")
+
     stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
     fresh_sderiv = {}
     try:
@@ -293,7 +325,7 @@ def _bridge_fetch_derivatives_and_chain(
     except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
         log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
 
-    return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv
+    return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv, bn_chain_rows, fresh_bn_chain, index_futs
 
 
 def refresh_mcp_bridge() -> bool:
@@ -423,9 +455,13 @@ def refresh_mcp_bridge() -> bool:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
 
         # 5-5B. Option chain & stock derivatives
-        option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _bridge_fetch_derivatives_and_chain(
-            nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day,
+        _deriv_res = _bridge_fetch_derivatives_and_chain(
+            nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty,
         )
+        option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _deriv_res[:4]
+        bn_chain_rows = _deriv_res[4] if len(_deriv_res) > 4 else []
+        fresh_bn_chain = _deriv_res[5] if len(_deriv_res) > 5 else []
+        index_futs = _deriv_res[6] if len(_deriv_res) > 6 else {}
 
         latency = round(time.time() - t0, 3)
         options_data_fresh = bool(options_data)
@@ -442,6 +478,7 @@ def refresh_mcp_bridge() -> bool:
             "stocks_ltp": _now_iso if stocks_ltp_fresh else (_prev_sec_ts.get("stocks_ltp") if _section_is_same_day("stocks_ltp") and cached_stocks_ltp else None),
             "options_data": _now_iso if options_data_fresh else (_prev_sec_ts.get("options_data") if _section_is_same_day("options_data") and cached_options_data else None),
             "option_chain": _now_iso if fresh_chain else (_prev_sec_ts.get("option_chain") if _section_is_same_day("option_chain") and option_chain_rows else None),
+            "banknifty_option_chain": _now_iso if fresh_bn_chain else (_prev_sec_ts.get("banknifty_option_chain") if _section_is_same_day("banknifty_option_chain") and bn_chain_rows else None),
             "stock_derivatives": _now_iso if fresh_sderiv else (_prev_sec_ts.get("stock_derivatives") if _section_is_same_day("stock_derivatives") and stock_deriv_map else None),
         }
         payload = {
@@ -466,8 +503,12 @@ def refresh_mcp_bridge() -> bool:
             "stocks_ltp":       stocks_ltp if stocks_ltp else cached_stocks_ltp,
             "options_data":     options_data if options_data else cached_options_data,
             "option_chain":     option_chain_rows,
+            "banknifty_option_chain": bn_chain_rows,
             "stock_derivatives": stock_deriv_map,
         }
+        for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
+            if _fk in index_futs and index_futs[_fk] is not None:
+                payload[_fk] = index_futs[_fk]
         if _section_is_same_day("macro") and "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
         if gift_nifty is not None:
@@ -1738,21 +1779,32 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         except Exception as _oic_err:
             log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
 
-    # Optional Bank Nifty live OI summary for Section 5 (non-blocking)
+    # ENH-13: Bank Nifty live OI summary from bridge chain (never 45,000 far-OTM fallback)
+    bn_chain_data = [
+        r for r in (mcp_data.get("banknifty_option_chain") or [])
+        if isinstance(r, dict) and float(r.get("oi") or 0.0) > 0 and abs(float(r.get("strike") or 0.0) - banknifty_spot) <= 1800.0
+    ]
     bn_pcr_oi = None
     bn_max_pain = None
-    _bn_sm = None
-    try:
-        from kite_mcp_server import fetch_option_chain_mcp
-        _bn_ch = fetch_option_chain_mcp("BANKNIFTY", limit=8, timeout=5)
-        _bn_sm = _bn_ch.get("strike_map") if isinstance(_bn_ch, dict) else None
-        if _bn_sm:
-            _bn_ce = sum(float((v.get("CE") or {}).get("oi") or 0.0) for v in _bn_sm.values())
-            _bn_pe = sum(float((v.get("PE") or {}).get("oi") or 0.0) for v in _bn_sm.values())
+    bn_net_gex_cr = None
+    _bn_sm: Dict[float, Dict[str, Any]] = {}
+    if bn_chain_data:
+        try:
+            _bn_ce = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "CE")
+            _bn_pe = sum(float(r.get("oi") or 0.0) for r in bn_chain_data if str(r.get("option_type", "")).upper() == "PE")
             if _bn_ce > 0:
                 bn_pcr_oi = round(_bn_pe / _bn_ce, 2)
-            _bn_ks = sorted(float(k) for k in _bn_sm.keys())
-            if _bn_ks:
+            for _br in bn_chain_data:
+                _bk = float(_br["strike"])
+                _bot = str(_br.get("option_type", "")).upper()
+                if _bot in ("CE", "PE"):
+                    _bn_sm.setdefault(_bk, {})[_bot] = {
+                        "oi": float(_br.get("oi") or 0.0),
+                        "volume": float(_br.get("volume") or 0.0),
+                        "ltp": float(_br.get("ltp") or 0.0),
+                    }
+            _bn_ks = sorted(_bn_sm.keys())
+            if _bn_ks and (_bn_ce + _bn_pe) > 0:
                 bn_max_pain = min(
                     _bn_ks,
                     key=lambda s: sum(
@@ -1761,8 +1813,35 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                         for k in _bn_ks
                     ),
                 )
-    except Exception:
-        pass
+            _bn_oi_analysis = derivatives_engine.analyze_strike_oi_matrix(bn_chain_data, banknifty_spot, step=100.0, num_strikes=5)
+            # Net GEX in Rs Cr using live gamma if OptionGreeksEngine available
+            try:
+                from options_greeks import OptionGreeksEngine
+                from exchange_specs import current_lot_size
+                _bn_lot = current_lot_size("BANKNIFTY")
+                _gex_tot = 0.0
+                for _br in bn_chain_data:
+                    _bltp = float(_br.get("ltp") or 0.0)
+                    _boi = float(_br.get("oi") or 0.0)
+                    _bot = str(_br.get("option_type", "")).upper()
+                    if _bltp > 0 and _boi > 0 and _bot in ("CE", "PE"):
+                        _bg = OptionGreeksEngine.calculate_leg_greeks(
+                            banknifty_spot, float(_br["strike"]), 14, _bot, _bltp, lot_qty=_bn_lot, default_vix=live_vix_val
+                        )
+                        _gam = float(_bg.get("gamma") or 0.0)
+                        _sign = 1.0 if _bot == "CE" else -1.0
+                        _gex_tot += _sign * _gam * _boi * (banknifty_spot ** 2) * 0.01
+                bn_net_gex_cr = round(_gex_tot / 1e7, 2)
+            except Exception:
+                pass
+            log_telemetry(
+                "BN_OI_CHAIN_LIVE",
+                f"Bank Nifty Chain ({len(bn_chain_data)} legs) | PCR_OI: {bn_pcr_oi if bn_pcr_oi is not None else 'N/A'} | "
+                f"MaxPain: {f'₹{bn_max_pain:,.0f}' if bn_max_pain else 'N/A'} | "
+                f"CallWall: ₹{_bn_oi_analysis.get('call_wall_strike', 0):,.0f} | PutWall: ₹{_bn_oi_analysis.get('put_wall_strike', 0):,.0f}",
+            )
+        except Exception as _bnoie:
+            log_telemetry("BN_OI_CHAIN_LIVE", f"Bank Nifty chain calc notice: {_bnoie}", level="WARN")
 
     snapshot_dict = {
         "trading_date": current_date_str,
@@ -1778,9 +1857,10 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "banknifty_coc": bn_coc,
         "bn_pcr_oi": bn_pcr_oi,
         "bn_max_pain": bn_max_pain,
+        "bn_net_gex_cr": bn_net_gex_cr,
         "most_active_fno": derivatives_engine.build_most_active_tracked_fno(
             nifty_chain=chain_data,
-            bn_strike_map=_bn_sm,
+            bn_strike_map=_bn_sm or None,
             stock_derivatives=mcp_data.get("stock_derivatives", {}),
         ),
         "pcr_oi": live_pcr_oi,

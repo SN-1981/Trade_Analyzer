@@ -700,27 +700,29 @@ def query_kite_index_ohlc_mcp(instruments: Optional[List[str]] = None, timeout: 
     return out
 
 
-def fetch_nifty_option_chain_with_oi(
+def fetch_index_option_chain_with_oi(
+    underlying: str,
     spot_price: float,
     expiry: Optional[str] = None,
     num_strikes: int = 8,
     timeout: int = 8
 ) -> List[Dict[str, Any]]:
     """
-    Discovers NIFTY strikes around spot (ATM ± num_strikes) for `expiry` (or nearest expiry)
-    via fetch_option_chain_mcp(), then batch-queries Kite Remote MCP `mode='quote'`
-    to retrieve live OI, day high/low OI, volume, and LTP for every strike.
-    Returns rows formatted for DerivativesEngine.analyze_strike_oi_matrix() and forward strike forecasting.
+    ENH-13: Generalized option-chain OI fetcher for NIFTY (step=50) and BANKNIFTY (step=100).
+    Discovers strikes strictly within ATM ± num_strikes*step via fetch_option_chain_mcp(),
+    then batch-queries Kite Remote MCP `mode='quote'` for live OI, volume, and LTP.
     """
     if not spot_price or spot_price <= 0:
         return []
-    chain_meta = fetch_option_chain_mcp("NIFTY", expiry=expiry, limit=150, timeout=max(timeout, 12))
+    u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+    step = 100.0 if u_norm == "BANKNIFTY" else 50.0
+    chain_meta = fetch_option_chain_mcp(u_norm, expiry=expiry, limit=150, timeout=max(timeout, 12))
     if not chain_meta or not chain_meta.get("strike_map"):
         return []
 
-    atm = round(float(spot_price) / 50.0) * 50.0
-    min_k = atm - num_strikes * 50.0
-    max_k = atm + num_strikes * 50.0
+    atm = round(float(spot_price) / step) * step
+    min_k = atm - num_strikes * step
+    max_k = atm + num_strikes * step
 
     strike_map = chain_meta["strike_map"]
     inst_meta: List[Tuple[float, str, str]] = []
@@ -761,6 +763,48 @@ def fetch_nifty_option_chain_with_oi(
             "change_oi": round(oi_val - oi_low, 2),
         })
     return rows
+
+
+def fetch_nifty_option_chain_with_oi(
+    spot_price: float,
+    expiry: Optional[str] = None,
+    num_strikes: int = 8,
+    timeout: int = 8
+) -> List[Dict[str, Any]]:
+    """Backwards-compatible NIFTY wrapper around fetch_index_option_chain_with_oi()."""
+    return fetch_index_option_chain_with_oi("NIFTY", spot_price, expiry=expiry, num_strikes=num_strikes, timeout=timeout)
+
+
+def fetch_index_futures_quotes(timeout: int = 8) -> Dict[str, Any]:
+    """
+    ENH-13: Fetches live near-month NIFTY and BANKNIFTY futures LTP and OI
+    via Kite Remote MCP `mode='quote'`, avoiding +35 / +110 hardcoded fallbacks.
+    """
+    today_d = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    try:
+        from portfolio_manager import get_dynamic_expiry_date
+        exp_str = get_dynamic_expiry_date(underlying="BANKNIFTY")
+        exp_dt = datetime.strptime(str(exp_str)[:10], "%Y-%m-%d").date()
+    except Exception:
+        exp_dt = today_d + timedelta(days=20)
+    yymmm = exp_dt.strftime("%y%b").upper()
+    n_inst = f"NFO:NIFTY{yymmm}FUT"
+    bn_inst = f"NFO:BANKNIFTY{yymmm}FUT"
+    quotes = _query_kite_remote_mcp_raw("quote", [n_inst, bn_inst], timeout=timeout)
+    if not quotes:
+        return {}
+    out: Dict[str, Any] = {}
+    nq = quotes.get(n_inst)
+    if isinstance(nq, dict) and nq.get("last_price"):
+        out["nifty_fut"] = float(nq["last_price"])
+        if nq.get("oi") is not None:
+            out["nifty_fut_oi"] = float(nq["oi"])
+    bnq = quotes.get(bn_inst)
+    if isinstance(bnq, dict) and bnq.get("last_price"):
+        out["banknifty_fut"] = float(bnq["last_price"])
+        if bnq.get("oi") is not None:
+            out["banknifty_fut_oi"] = float(bnq["oi"])
+    return out
 
 
 def fetch_forward_horizon_chains(
@@ -1134,7 +1178,8 @@ def _fetch_spot_from_bridge(logger: Optional[Callable[[str, str, str], None]] = 
             }
             for _extra_k in (
                 "stocks_ltp", "options_data", "india_vix", "market_breadth",
-                "nifty_ohlc", "banknifty_ohlc", "option_chain", "stock_derivatives",
+                "nifty_ohlc", "banknifty_ohlc", "option_chain", "banknifty_option_chain",
+                "stock_derivatives", "nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi",
                 "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct",
             ):
                 if _extra_k in bridge_data:
