@@ -2604,53 +2604,113 @@ class PortfolioManager:
         self,
         horizon_tag: str,
         underlying: str,
-        live_quote_map: Optional[Dict[str, float]] = None,
+        live_quote_map: Optional[Dict[str, Any]] = None,
         now_str: Optional[str] = None,
+        spread_map: Optional[Dict[str, float]] = None,
+        margin_provider: Optional[Any] = None,
+        capital_cap: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
-        ENH-14 Phase 3: Graduates PAPER_OPEN legs for (underlying, horizon_tag) into
-        the live ACTIVE options_legs book and marks the paper rows PROMOTED_ACTIVE.
+        ENH-14 / V-49: Graduates PAPER_OPEN legs into ACTIVE options_legs ONLY when:
+        (a) live quote > 0 is present (never falls back to paper curr_prem),
+        (b) bid-ask spread <= 2.5%,
+        (c) broker margin & configured TOTAL_FNO_CAPITAL_CAP (no hardcoded default) allow it,
+        (d) no existing ACTIVE leg shares the same name (INSERT collision check).
         """
         h_tag = str(horizon_tag).upper().strip()
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
         q_map = live_quote_map or {}
+        sp_map = spread_map or {}
         u_label = "Bank Nifty" if u_norm == "BANKNIFTY" else "Nifty"
-        margin_per_lot = 90000.0 if u_norm == "BANKNIFTY" else 150000.0
-        promoted: List[Dict[str, Any]] = []
 
+        cap_val = capital_cap
+        if cap_val is None:
+            _raw_cap = os.getenv("TOTAL_FNO_CAPITAL_CAP", "").strip()
+            if _raw_cap:
+                try:
+                    cap_val = float(_raw_cap)
+                except ValueError:
+                    cap_val = None
+        if cap_val is None or cap_val <= 0:
+            return []
+
+        promoted: List[Dict[str, Any]] = []
         with self._get_connection() as conn:
+            cur_margin = float(
+                conn.execute(
+                    "SELECT COALESCE(SUM(min_margin_inr), 0.0) FROM options_legs WHERE status = 'ACTIVE'"
+                ).fetchone()[0] or 0.0
+            )
             rows = conn.execute(
                 "SELECT * FROM paper_horizon_legs WHERE UPPER(horizon_tag) = ? AND UPPER(underlying) = ? AND status = 'PAPER_OPEN'",
                 (h_tag, u_norm),
             ).fetchall()
             for r in rows:
                 p_leg = dict(r)
-                inst = str(p_leg.get("instrument_id") or "")
-                prem = float(q_map[inst]) if inst and inst in q_map and float(q_map[inst]) > 0 else float(p_leg.get("curr_prem") or 0.0)
+                inst = str(p_leg.get("instrument_id") or "").strip()
+                if not inst or inst not in q_map:
+                    continue
+                q_entry = q_map[inst]
+                spread_pct = sp_map.get(inst)
+                if isinstance(q_entry, dict):
+                    prem = float(q_entry.get("last_price") or q_entry.get("ltp") or 0.0)
+                    if spread_pct is None and q_entry.get("bid") and q_entry.get("ask"):
+                        _b, _a = float(q_entry["bid"]), float(q_entry["ask"])
+                        _mid = (_b + _a) / 2.0
+                        if _mid > 0 and _a >= _b:
+                            spread_pct = ((_a - _b) / _mid) * 100.0
+                else:
+                    prem = float(q_entry or 0.0)
                 if prem <= 0:
                     continue
+                if spread_pct is None or float(spread_pct) < 0 or float(spread_pct) > 2.5:
+                    continue
+
                 k_val = float(p_leg["strike_price"])
                 ot = str(p_leg["option_type"]).upper()
                 exp_s = str(p_leg["expiry_date"])[:10]
                 lot_sz = int(p_leg.get("lot_size") or current_lot_size(u_norm))
                 lot_qty = int(p_leg.get("lot_qty") or lot_sz)
                 active_name = f"{u_label} {int(k_val):,} {ot}"
+
+                # Collision check: never overwrite an existing ACTIVE leg of the same name
+                collision = conn.execute(
+                    "SELECT 1 FROM options_legs WHERE name = ? AND status = 'ACTIVE' LIMIT 1",
+                    (active_name,),
+                ).fetchone()
+                if collision is not None:
+                    continue
+
+                # Broker margin lookup (no hardcoded default)
+                margin_inr = None
+                if callable(margin_provider):
+                    try:
+                        margin_inr = margin_provider(inst, lot_qty)
+                    except Exception:
+                        margin_inr = None
+                if margin_inr is None or float(margin_inr) <= 0:
+                    continue
+                margin_inr = float(margin_inr)
+                if (cur_margin + margin_inr) > (cap_val * 0.80):
+                    continue
+
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO options_legs
+                    INSERT INTO options_legs
                     (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
                      underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at,
                      horizon_tag, execution_mode)
                     VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'ACTIVE')
                     """,
-                    (active_name, lot_qty, prem, prem, prem, margin_per_lot, ts, u_norm, exp_s, k_val, ot, lot_sz, inst, ts, h_tag),
+                    (active_name, lot_qty, prem, prem, prem, margin_inr, ts, u_norm, exp_s, k_val, ot, lot_sz, inst, ts, h_tag),
                 )
                 conn.execute(
                     "UPDATE paper_horizon_legs SET status = 'PROMOTED_ACTIVE', exit_reason = 'PROMOTED_TO_ACTIVE', updated_at = ?, closed_at = ? WHERE name = ?",
                     (ts, ts, p_leg["name"]),
                 )
-                promoted.append({"name": active_name, "underlying": u_norm, "horizon_tag": h_tag, "expiry_date": exp_s, "entry_prem": prem})
+                cur_margin += margin_inr
+                promoted.append({"name": active_name, "underlying": u_norm, "horizon_tag": h_tag, "expiry_date": exp_s, "entry_prem": prem, "margin_inr": margin_inr})
             conn.commit()
         return promoted
 

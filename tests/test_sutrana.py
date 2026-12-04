@@ -3218,7 +3218,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 pe_inst="NFO:BN_M2_62000PE",
             )
             promoted = pm.promote_paper_horizon_to_active(
-                "M2", "BANKNIFTY", live_quote_map={"NFO:BN_M2_66500CE": 395.0, "NFO:BN_M2_62000PE": 375.0}
+                "M2", "BANKNIFTY",
+                live_quote_map={"NFO:BN_M2_66500CE": 395.0, "NFO:BN_M2_62000PE": 375.0},
+                spread_map={"NFO:BN_M2_66500CE": 1.0, "NFO:BN_M2_62000PE": 1.2},
+                margin_provider=lambda inst, qty: 95000.0,
+                capital_cap=1000000.0,
             )
             self.assertEqual(len(promoted), 2)
             self.assertEqual(len(pm.get_paper_horizon_legs(status="PAPER_OPEN", underlying="BANKNIFTY", horizon_tag="M2")), 0)
@@ -3353,6 +3357,66 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 )
             self.assertLessEqual(st["safety_multiplier"], 1.03)
             self.assertGreater(st["safety_multiplier"], 1.0)
+
+    def test_86_v49_promotion_live_quote_spread_collision_and_margin(self):
+        """V-49: Promotion refuses missing quote, wide spread (>2.5%), missing cap/margin, and never overwrites same-name ACTIVE leg."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v49.db"))
+            pm.open_paper_horizon_strangle(
+                "NIFTY", "W1", "2026-12-15", 26200.0, 100.0, 25400.0, 105.0,
+                ce_inst="NFO:NIFTY_W1_26200CE", pe_inst="NFO:NIFTY_W1_25400PE",
+            )
+            # 1. No live quote -> no promotion (never falls back to curr_prem)
+            self.assertEqual(
+                pm.promote_paper_horizon_to_active(
+                    "W1", "NIFTY", live_quote_map={}, spread_map={"NFO:NIFTY_W1_26200CE": 1.0},
+                    margin_provider=lambda i, q: 140000.0, capital_cap=1000000.0,
+                ),
+                [],
+            )
+            # 2. Wide bid-ask spread (>2.5%) -> refused
+            self.assertEqual(
+                pm.promote_paper_horizon_to_active(
+                    "W1", "NIFTY", live_quote_map={"NFO:NIFTY_W1_26200CE": 95.0, "NFO:NIFTY_W1_25400PE": 98.0},
+                    spread_map={"NFO:NIFTY_W1_26200CE": 3.5, "NFO:NIFTY_W1_25400PE": 4.0},
+                    margin_provider=lambda i, q: 140000.0, capital_cap=1000000.0,
+                ),
+                [],
+            )
+            # 3. Missing capital_cap or margin_provider -> refused
+            self.assertEqual(
+                pm.promote_paper_horizon_to_active(
+                    "W1", "NIFTY", live_quote_map={"NFO:NIFTY_W1_26200CE": 95.0},
+                    spread_map={"NFO:NIFTY_W1_26200CE": 1.0}, margin_provider=lambda i, q: 140000.0, capital_cap=None,
+                ),
+                [],
+            )
+            # 4. Same-name ACTIVE leg collision -> never overwritten
+            with pm._get_connection() as conn:
+                conn.execute(
+                    """INSERT INTO options_legs
+                    (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                     underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at, horizon_tag, execution_mode)
+                    VALUES ('Nifty 26,200 CE', 65, 55.0, 55.0, 55.0, 140000.0, 'ACTIVE', 'ACTIVE', '2026-12-04 10:00:00',
+                            'NIFTY', '2026-12-08', 26200.0, 'CE', 1, 65, 'NFO:OLD', '2026-12-04 10:00:00', 'W0', 'ACTIVE')"""
+                )
+                conn.commit()
+            promoted = pm.promote_paper_horizon_to_active(
+                "W1", "NIFTY",
+                live_quote_map={"NFO:NIFTY_W1_26200CE": 95.0, "NFO:NIFTY_W1_25400PE": 98.0},
+                spread_map={"NFO:NIFTY_W1_26200CE": 1.0, "NFO:NIFTY_W1_25400PE": 1.0},
+                margin_provider=lambda i, q: 140000.0,
+                capital_cap=1000000.0,
+            )
+            # CE collided and was NOT overwritten; only PE promoted
+            self.assertEqual(len(promoted), 1)
+            self.assertEqual(promoted[0]["name"], "Nifty 25,400 PE")
+            old_ce = [l for l in pm.get_options_legs() if l["name"] == "Nifty 26,200 CE"][0]
+            self.assertEqual(old_ce["entry_prem"], 55.0)
+            self.assertEqual(old_ce["instrument_id"], "NFO:OLD")
 
 
 if __name__ == "__main__":

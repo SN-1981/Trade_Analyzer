@@ -2242,11 +2242,11 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             for _psig in horizon_fb_eval.get("promotion_signals", []):
                 log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
                 if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
-                    _cur_margin = sum(float(l.get("min_margin_inr") or 0.0) for l in options_legs)
-                    _fno_cap = float(os.getenv("TOTAL_FNO_CAPITAL_CAP", "1000000") or 1000000.0)
-                    if _cur_margin < (_fno_cap * 0.80):
+                    _raw_cap = os.getenv("TOTAL_FNO_CAPITAL_CAP", "").strip()
+                    if _raw_cap:
                         _prom = portfolio.promote_paper_horizon_to_active(
-                            _psig["horizon_tag"], _psig["underlying"], live_quote_map=_paper_quotes
+                            _psig["horizon_tag"], _psig["underlying"],
+                            live_quote_map=_paper_quotes, capital_cap=float(_raw_cap),
                         )
                         if _prom:
                             options_legs = portfolio.get_options_legs()
