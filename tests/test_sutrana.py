@@ -3502,6 +3502,36 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(bt_real["data_source"], "NSE Bhavcopy Test")
         self.assertIn("to", bt_real["date_range"])
 
+    def test_90_v51_flat_days_not_counted_and_base_rate_reported(self):
+        """V-51: Flat days (|realized|<=30) are never directional hits; base rate and flat-day rate appear in metrics & audit."""
+        from forecast_engine import ForecastEngine
+
+        # Flat day (realized=+10, pred=+5) must NOT count as a directional hit
+        ev_flat = ForecastEngine.evaluate_realized_forecast(
+            {"forecast_id": 1, "predicted_gap_pts": 5.0},
+            realized_spot=25010.0,
+            previous_close=25000.0,
+        )
+        self.assertEqual(ev_flat["directional_hit"], 0)
+        self.assertEqual(ev_flat["is_flat_day"], 1)
+
+        # Non-flat matching sign day (realized=+50, pred=+20) counts as hit
+        ev_up = ForecastEngine.evaluate_realized_forecast(
+            {"forecast_id": 2, "predicted_gap_pts": 20.0},
+            realized_spot=25050.0,
+            previous_close=25000.0,
+        )
+        self.assertEqual(ev_up["directional_hit"], 1)
+        self.assertEqual(ev_up["is_flat_day"], 0)
+
+        rm = ForecastEngine.calculate_rolling_metrics([ev_flat, ev_up])
+        self.assertEqual(rm["flat_day_rate_pct"], 50.0)
+        self.assertEqual(rm["base_rate_up_pct"], 100.0)
+        self.assertEqual(rm["directional_accuracy_nonflat_pct"], 100.0)
+        audit_md = ForecastEngine.render_markdown_forecast_audit(None, ev_up, rm)
+        self.assertIn("Base Rate Up:", audit_md)
+        self.assertIn("Flat-Day Rate:", audit_md)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -499,11 +499,9 @@ class ForecastEngine:
         error_pts = round(realized_gap - predicted_gap, 2)
         abs_error = round(abs(error_pts), 2)
 
-        # 2. Directional Accuracy (Sign Match)
-        # Both positive or both negative, or both within flat equilibrium bounds (+/- 30 pts)
-        if abs(realized_gap) <= 30.0 and abs(predicted_gap) <= 35.0:
-            directional_hit = 1
-        elif (realized_gap > 0 and predicted_gap > 0) or (realized_gap < 0 and predicted_gap < 0):
+        # 2. V-51: Directional Accuracy (Sign Match strictly on non-flat days |realized_gap| > 30 pts)
+        is_flat_day = abs(realized_gap) <= 30.0
+        if (not is_flat_day) and ((realized_gap > 0 and predicted_gap > 0) or (realized_gap < 0 and predicted_gap < 0)):
             directional_hit = 1
         else:
             directional_hit = 0
@@ -533,6 +531,8 @@ class ForecastEngine:
             "forecast_id": fcst_id,
             "realized_spot": round(float(realized_spot), 2),
             "realized_gap_pts": realized_gap,
+            "is_flat_day": 1 if is_flat_day else 0,
+            "is_up_day": 1 if realized_gap > 0 else 0,
             "absolute_error_pts": abs_error,
             "directional_hit": directional_hit,
             "amplitude_accuracy_pct": amp_acc,
@@ -558,6 +558,9 @@ class ForecastEngine:
                 "directional_accuracy_30d": None,
                 "composite_success_30d": None,
                 "all_time_hit_rate": None,
+                "directional_accuracy_nonflat_pct": None,
+                "flat_day_rate_pct": None,
+                "base_rate_up_pct": None,
                 "current_bias_offset": round(current_bias_offset, 2),
                 "ci_95_low": None,
                 "ci_95_high": None,
@@ -582,6 +585,15 @@ class ForecastEngine:
         n_tot = len(recent_evaluations)
         hits_tot = sum(int(e.get("directional_hit", 0) or 0) for e in recent_evaluations)
         all_dir = round((hits_tot / n_tot) * 100.0, 2)
+        flat_days = sum(1 for e in recent_evaluations if abs(float(e.get("realized_gap_pts", 0.0) or 0.0)) <= 30.0)
+        flat_day_rate_pct = round((flat_days / n_tot) * 100.0, 2)
+        nonflat_evals = [e for e in recent_evaluations if abs(float(e.get("realized_gap_pts", 0.0) or 0.0)) > 30.0]
+        dir_nonflat_pct = (
+            round((sum(int(e.get("directional_hit", 0) or 0) for e in nonflat_evals) / len(nonflat_evals)) * 100.0, 2)
+            if nonflat_evals else None
+        )
+        up_days = sum(1 for e in recent_evaluations if float(e.get("realized_gap_pts", 0.0) or 0.0) > 0.0)
+        base_rate_up_pct = round((up_days / n_tot) * 100.0, 2)
         # V-20: Wilson 95% score interval
         p_hat = hits_tot / n_tot
         z = 1.96
@@ -631,6 +643,9 @@ class ForecastEngine:
             "directional_accuracy_30d": dir_30d,
             "composite_success_30d": css_30d,
             "all_time_hit_rate": all_dir,
+            "directional_accuracy_nonflat_pct": dir_nonflat_pct,
+            "flat_day_rate_pct": flat_day_rate_pct,
+            "base_rate_up_pct": base_rate_up_pct,
             "current_bias_offset": round(current_bias_offset, 2),
             "ci_95_low": ci_low,
             "ci_95_high": ci_high,
@@ -726,7 +741,8 @@ class ForecastEngine:
             err_pts = round(real_gap - pred_gap, 2)
             prior_errors.append(err_pts)
 
-            hit = 1 if ((abs(real_gap) <= 30.0 and abs(pred_gap) <= 35.0) or (real_gap * pred_gap > 0)) else 0
+            # V-51: Do not count flat days (|real_gap| <= 30) as directional hits
+            hit = 1 if (abs(real_gap) > 30.0 and (real_gap * pred_gap > 0)) else 0
             amp_acc = max(0.0, round((1.0 - (abs(err_pts) / (2.0 * sig_pts))) * 100.0, 2))
             css = round(0.5 * (hit * 100.0) + 0.5 * amp_acc, 2)
 
@@ -946,11 +962,14 @@ class ForecastEngine:
             d7 = _fmt_pct(rolling_metrics.get("directional_accuracy_7d"))
             d30 = _fmt_pct(rolling_metrics.get("directional_accuracy_30d"))
             dall = _fmt_pct(rolling_metrics.get("all_time_hit_rate"))
+            d_nf = _fmt_pct(rolling_metrics.get("directional_accuracy_nonflat_pct"))
+            base_up = _fmt_pct(rolling_metrics.get("base_rate_up_pct"))
+            flat_r = _fmt_pct(rolling_metrics.get("flat_day_rate_pct"))
             c7 = "n/a (n=0)" if rolling_metrics.get("composite_success_7d") is None else f"{float(rolling_metrics['composite_success_7d']):.1f}%"
             md.append(
                 f"| **Rolling Accuracy Spectrum** | 7-Day Hit Rate: {d7} | "
                 f"30-Day Hit Rate: {d30} | "
-                f"All-Time Directional Success: {dall} (7d CSS: {c7}) |"
+                f"All-Time Hit Rate: {dall} (Non-Flat: {d_nf} | Base Rate Up: {base_up} | Flat-Day Rate: {flat_r} | 7d CSS: {c7}) |"
             )
 
         if latest_forecast:
