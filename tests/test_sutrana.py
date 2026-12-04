@@ -3796,6 +3796,55 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("TABLE 2.4", md)
         self.assertIn("`n/a`", md)
 
+    def test_97_wp_e_action_first_three_tiers_and_degraded_guard(self):
+        """ENH-16 WP-E: Tier 1 action push <=200B, Tier 2 action-first screen, Tier 3 collapsible HTML/SVG, & degraded NO DATA."""
+        from trading_automation_engine import CanonicalReportAssembler
+        from report_html_renderer import convert_report_markdown_to_html
+        import mobile_desktop_runner as mdr
+
+        leg_roll = {
+            "name": "Nifty 25,200 CE", "underlying": "NIFTY", "option_type": "CE",
+            "strike_price": 25200.0, "lot_qty": 65, "entry_prem": 100.0, "curr_prem": 170.0,
+            "expiry_date": "2026-12-10", "status": "ACTIVE",
+        }
+        # 1. Normal run with an actionable leg (1.70x >= 1.50x stop -> ROLL)
+        md_act, push_act = CanonicalReportAssembler.assemble_report(
+            timestamp_str="11:30 AM", interval_num=10,
+            nifty_spot=25150.0, banknifty_spot=63200.0,
+            options_legs=[leg_roll], heavyweights=[], swing_assets=[],
+            macro_indicators={"india_vix": "14.2", "vix_source": "LIVE_MCP"},
+            volatility_context={"vix_iv_percentile": 38.0, "vrp_20d": 2.1, "vrp_regime": "HARVEST_PAID", "term_slope_pts": 1.2, "term_structure": "CONTANGO", "expected_move_pts": 410.0},
+            rolling_forecast_metrics={"total_evals": 36, "directional_accuracy_7d": 55.6},
+        )
+        self.assertTrue(push_act.startswith("ACTION: ROLL"))
+        self.assertLessEqual(len(push_act.encode("utf-8")), 200)
+        self.assertIn("### ACTION SUMMARY & RISK BRIEF (TIER 2)", md_act)
+        self.assertLess(md_act.index("### ACTION SUMMARY & RISK BRIEF (TIER 2)"), md_act.index("### FLASH ALERT"))
+
+        # 2. Action-first email subject preserves V-33 format + WP-E prefix
+        subj = mdr.build_email_subject("11:30 AM", 25150.0, action_headline="ACTION: ROLL Nifty 25,200 CE", vix_val=14.2, vix_percentile=38.0)
+        self.assertTrue(subj.startswith("ACTION: ROLL Nifty 25,200 CE | SuTrAna"))
+        self.assertIn("VIX 14.2 (P38)", subj)
+
+        # 3. Tier 3 HTML has stable section IDs, <details> collapsibles, and inline SVG charts
+        html_out = convert_report_markdown_to_html(
+            md_act, filename_hint="11:30 AM Report",
+            kpis={"nifty_spot": 25150.0, "options_legs": [leg_roll], "options_net": -4550.0, "swings_net": 12000.0, "heavyweights_net": 3000.0},
+        )
+        self.assertIn('id="sec-actions-now"', html_out)
+        self.assertIn('id="sec-charts"', html_out)
+        self.assertIn("<svg", html_out)
+
+        # 4. Degraded feed shows "NO DATA: no actions" in Tier 1 & Tier 2
+        md_deg, push_deg = CanonicalReportAssembler.assemble_report(
+            timestamp_str="11:30 AM", interval_num=10,
+            nifty_spot=25150.0, banknifty_spot=63200.0,
+            options_legs=[leg_roll], heavyweights=[], swing_assets=[],
+            macro_indicators={"india_vix": "NO_DATA", "vix_source": "MISSING_NO_DATA"},
+        )
+        self.assertIn("NO DATA: no actions", push_deg)
+        self.assertIn("NO DATA: no actions", md_deg)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
