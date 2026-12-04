@@ -3532,6 +3532,36 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("Base Rate Up:", audit_md)
         self.assertIn("Flat-Day Rate:", audit_md)
 
+    def test_91_v05_cross_trade_setoff_and_slab_rebate_surcharge(self):
+        """V-05: Stored per-trade F&O tax reflects cross-trade loss set-off; slab tax supports std ded, 87A rebate, and income-banded surcharge."""
+        import tempfile
+        from cost_and_tax_model import TaxProfile
+        from portfolio_manager import PortfolioManager
+
+        # 1. Slab tax: Sec 87A rebate (<=12L new regime), standard deduction, and >50L 10% surcharge
+        tp = TaxProfile(regime="new", surcharge_rate=0.0, cess_rate=0.04)
+        r_reb = tp.compute_slab_tax(1275000.0, standard_deduction=75000.0, apply_rebate=True)
+        self.assertEqual(r_reb["taxable_income"], 1200000.0)
+        self.assertEqual(r_reb["total_tax"], 0.0)
+        r_sur = tp.compute_slab_tax(6000000.0, income_banded_surcharge=True)
+        self.assertEqual(r_sur["surcharge_rate_applied"], 0.10)
+        self.assertGreater(r_sur["surcharge_inr"], 0.0)
+
+        # 2. Cross-trade set-off in stored options_realized_trades
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v05_setoff.db"))
+            # Trade 1 loses money -> fno_tax == 0
+            pm.record_realized_option_trade("Nifty 26,000 CE", "NIFTY", "CE", 26000.0, 65, 100.0, 200.0, closed_at="2026-12-04 10:00:00")
+            # Trade 2 gains money -> incremental tax only on net session profit after offsetting Trade 1's loss
+            pm.record_realized_option_trade("Nifty 25,000 PE", "NIFTY", "PE", 25000.0, 65, 220.0, 100.0, closed_at="2026-12-04 11:00:00")
+            trades = pm.get_realized_options_trades(session_date="2026-12-04")
+            self.assertEqual(len(trades), 2)
+            self.assertEqual(trades[0]["fno_tax"], 0.0)
+            net_pretax_sum = sum(t["gross_pnl"] - (t.get("charges") or 0.0) for t in trades)
+            expected_agg_tax = round(max(0.0, net_pretax_sum) * tp.fno_effective_rate, 2)
+            stored_tax_sum = round(sum(t["fno_tax"] for t in trades), 2)
+            self.assertAlmostEqual(stored_tax_sum, expected_agg_tax, places=1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
