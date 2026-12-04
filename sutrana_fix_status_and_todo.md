@@ -668,9 +668,14 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [x] **V-42** ✅ Verified Firebase mirror (`portfolio_manager.py:_maybe_sync_firebase`) remains disabled by default (`FIREBASE_SYNC_ENABLED=false`). Verified: `test_73`.
 
 #### Phase 8: structural clean-up (V-27, V-28) — last, one function per commit
-- [ ] Write characterization tests first, then split `run_interval` (1,188 lines) into ingest, mark, decide, render and distribute with unchanged output; then `compute_feedback` (314), `assemble_report` (288), `refresh_mcp_bridge` (283), `get_spot_indices_impl` (274).
-- [ ] Replace the 111 `print()` calls with `logging`; narrow the 125 `except Exception` blocks.
-- **Done when:** no function exceeds ~150 lines and `pytest` output is unchanged.
+- [ ] Write characterization tests first, then split `run_interval` (1,188 lines) into ingest, mark, decide, render and distribute with unchanged output; then `compute_feedback` (314), `assemble_report` (288), `refresh_mcp_bridge` (283), `get_spot_indices_impl` (274). ⚠️ **Partial (`test_74` characterization + `74/74` OK in `3.855s`):**
+  - `compute_feedback` (314 → ≤150 via `_compute_decay_velocity`, `_evaluate_leg_risk_directives`, `_evaluate_regime_directives`) ✅
+  - `get_spot_indices_impl` (262 → ≤150 via `_fetch_spot_from_kite`, `_fetch_spot_from_bridge`, `_fetch_spot_from_nse_backup`, `_fetch_spot_settlement_baseline`) ✅
+  - `refresh_mcp_bridge` (307 → 183 via `_bridge_fetch_secondary_indices_and_stocks`, `_bridge_fetch_derivatives_and_chain`) ⚠️ (183 lines remaining)
+  - `assemble_report` (306 → 239 via `_build_report_quantitative_sections`, `_build_data_health_section`, `_build_stock_decisions_section`) ⚠️ (239 lines remaining)
+  - `run_interval` (1,154 → 847 via `_run_phase_ingest`, `_run_phase_mark_stocks`, `_run_phase_mark_options`, `_run_phase_distribute`) ⚠️ (`decide` & `render` phases remain inline; 13 functions total still >150 lines in AST scan).
+- [ ] Replace the 111 `print()` calls with `logging`; narrow the 125 `except Exception` blocks. ⚠️ **Partial:** `sutrana` logger + narrowed exceptions added in `kite_mcp_server.py` spot fetchers, `interval_feedback_loop.py`, `trading_automation_engine.py` (`dispatch_native_alert`, `_term_realized`), and `mobile_desktop_runner.py` (extracted phase helpers); `94` `print()` calls (mostly CLI/legacy) and `116+` `except Exception` blocks remain across legacy code.
+- **Done when:** ⚠️ `74/74` `unittest` tests pass (`3.855s`); full `<=150`-line / zero-`print()` target requires extracting `decide` & `render` from `run_interval` and migrating remaining legacy `print()` / `except Exception` sites.
 
 #### Phase 9: live-data checks (V-17, V-02 data) — you run these
 - [ ] `SELECT date, current_bias_offset FROM forecast_rolling_metrics ORDER BY date DESC LIMIT 10;` : every value within [−25, +25]; paste the result under V-17 in 10.9.

@@ -200,6 +200,168 @@ class InterIntervalFeedbackLoop:
             "roc_breakdown": roc_breakdown,
         }
 
+    @staticmethod
+    def _compute_decay_velocity(options_legs: list) -> tuple:
+        """V-28: Computes average interval theta decay and velocity verdict."""
+        decay_sum, active_legs = 0.0, 0
+        for leg in options_legs:
+            prev_p = leg.get("prev_prem", 0.0)
+            curr_p = leg.get("curr_prem", 0.0)
+            if prev_p > 0:
+                decay_sum += ((prev_p - curr_p) / prev_p) * 100.0
+                active_legs += 1
+        avg_decay = round(decay_sum / active_legs, 2) if active_legs > 0 else 0.0
+        if avg_decay >= 5.0:
+            return avg_decay, "ACCELERATED_DECAY", f"Premium melting rapidly ({avg_decay:+.2f}% vs [4.0%-5.0%] target band). Gamma risk contained."
+        if avg_decay >= 4.0:
+            return avg_decay, "TARGET_VELOCITY_MET", f"Premium decay exactly on institutional schedule ({avg_decay:+.2f}% per slice)."
+        if avg_decay > 0.0:
+            return avg_decay, "SLOWER_DECAY", f"Sub-target theta velocity ({avg_decay:+.2f}%). Volatility absorption underway."
+        return avg_decay, "PREMIUM_EXPANSION", f"Premiums expanding ({avg_decay:+.2f}%). Gamma pressure or directional drift observed."
+
+    @staticmethod
+    def _evaluate_leg_risk_directives(
+        options_legs: list,
+        curr_nifty: float,
+        curr_bnifty: float,
+        options_greeks: Optional[Dict[str, Any]],
+    ) -> tuple:
+        """V-28: Evaluates leg-level ITM breach, harvest rolls, and Greeks gamma alerts."""
+        directives = []
+        for leg in options_legs:
+            name = leg.get("name", "Option Leg")
+            underlying = str(leg.get("underlying", "NIFTY")).upper()
+            spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
+            strike = float(leg.get("strike_price", 0.0))
+            opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+            entry_p = float(leg.get("entry_prem", 0.0))
+            curr_p = float(leg.get("curr_prem", 0.0))
+            if strike <= 0 or entry_p <= 0:
+                continue
+            step = 100 if "BANK" in underlying else 50
+            if opt_type == "CE" and spot >= strike:
+                buffer = 700 if "BANK" in underlying else 250
+                target_strike = round((spot + buffer) / step) * step
+                directives.append({
+                    "leg": name, "type": "CUT_LOSS_AND_ROLL_UP", "severity": "CRITICAL",
+                    "reason": f"Strike breached ITM by +{round(spot - strike, 2):,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
+                    "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged gamma blowout. Re-establish short Call at new OTM strike {underlying} {target_strike:,.0f} CE.",
+                })
+            elif opt_type == "PE" and spot <= strike:
+                buffer = 700 if "BANK" in underlying else 250
+                target_strike = round((spot - buffer) / step) * step
+                directives.append({
+                    "leg": name, "type": "CUT_LOSS_AND_ROLL_DOWN", "severity": "CRITICAL",
+                    "reason": f"Strike breached ITM by -{round(strike - spot, 2):,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
+                    "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged delta blowout. Re-establish short Put at new OTM strike {underlying} {target_strike:,.0f} PE.",
+                })
+            elif curr_p <= entry_p * 0.25:
+                decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                buffer = 400 if "BANK" in underlying else 150
+                target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
+                directives.append({
+                    "leg": name, "type": "HARVEST_PROFIT_AND_ROLL", "severity": "OPPORTUNITY",
+                    "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
+                    "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay.",
+                })
+
+        greeks_summary_str = ""
+        if options_greeks:
+            exp_theta_15m = options_greeks.get("total_theta_15m_inr", 0.0)
+            exp_theta_daily = options_greeks.get("total_theta_daily_inr", 0.0)
+            net_delta = options_greeks.get("net_delta", 0.0)
+            gamma_badge = options_greeks.get("gamma_badge", "")
+            greeks_summary_str = (
+                f"Net Delta: {net_delta:+.1f} equiv shares | Expected Daily Theta: +₹{exp_theta_daily:,.2f} "
+                f"(~+₹{exp_theta_15m:,.2f} / slice) | Gamma Curvature: {gamma_badge}"
+            )
+            for gl in options_greeks.get("legs", []):
+                if gl.get("gamma_risk") == "EXTREME_GAMMA":
+                    directives.append({
+                        "leg": gl["name"], "type": "GAMMA_ACCELERATION_BREACH", "severity": "CRITICAL",
+                        "reason": f"Extreme Gamma curvature ({gl['contract_gamma']:.6f}) with Delta at {gl['contract_delta']:+.3f}. Exponential loss acceleration risk.",
+                        "recommendation": f"Roll {gl['name']} immediately further OTM. Theta cannot harvest against ATM gamma spike.",
+                    })
+                elif gl.get("gamma_risk") == "ELEVATED_GAMMA":
+                    directives.append({
+                        "leg": gl["name"], "type": "ELEVATED_GAMMA_WATCH", "severity": "WARNING",
+                        "reason": f"Elevated Gamma ({gl['contract_gamma']:.6f}) and Delta approaching ATM ({gl['contract_delta']:+.3f}).",
+                        "recommendation": f"Surveillance alert on {gl['name']}; prepare strike roll if spot moves another 0.5%.",
+                    })
+        return directives, greeks_summary_str
+
+    @staticmethod
+    def _evaluate_regime_directives(
+        comp_regime: Optional[Dict[str, Any]],
+        options_legs: list,
+        curr_nifty: float,
+        curr_bnifty: float,
+    ) -> list:
+        """V-28: Evaluates directional confluence proactive strangle defense directives."""
+        if not comp_regime:
+            return []
+        directives = []
+        regime_name = comp_regime.get("regime", "RANGEBOUND_BALANCED")
+        comp_score = comp_regime.get("composite_score", 0.0)
+        comps = comp_regime.get("components", {})
+        call_unwinding = comps.get("call_unwinding", False)
+        put_support = comps.get("put_support_building", False)
+
+        for leg in options_legs:
+            name = leg.get("name", "Option Leg")
+            underlying = str(leg.get("underlying", "NIFTY")).upper()
+            spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
+            strike = float(leg.get("strike_price", 0.0))
+            opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
+            entry_p = float(leg.get("entry_prem", 0.0))
+            curr_p = float(leg.get("curr_prem", 0.0))
+            prox_threshold = 200.0 if "BANK" in underlying else 75.0
+            step = 100 if "BANK" in underlying else 50
+
+            if regime_name in ("STRONG_BULLISH_EXPANSION", "MILD_BULLISH_BIAS"):
+                if opt_type == "CE" and strike > 0:
+                    is_close = spot >= strike - prox_threshold
+                    if is_close or call_unwinding or regime_name == "STRONG_BULLISH_EXPANSION":
+                        buffer = 700 if "BANK" in underlying else 250
+                        target_strike = round((spot + buffer) / step) * step
+                        directives.append({
+                            "leg": name, "type": "PROACTIVE_CALL_DEFENSE",
+                            "severity": "CRITICAL" if (is_close or call_unwinding) else "WARNING",
+                            "reason": f"Institutional Bullish Expansion (Score: {comp_score:+.1f} | Call Unwinding: {call_unwinding} | Spot {spot:,.1f} within {strike - spot:.1f} pts of strike).",
+                            "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Call {name} to {underlying} {target_strike:,.0f} CE. Do NOT wait for ITM breach.",
+                        })
+                elif opt_type == "PE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                    decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                    buffer = 400 if "BANK" in underlying else 175
+                    target_strike = round((spot - buffer) / step) * step
+                    directives.append({
+                        "leg": name, "type": "ASYMMETRIC_PUT_ROLL_UP", "severity": "OPPORTUNITY",
+                        "reason": f"Put premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Call is pressured.",
+                        "recommendation": f"ROLL UP PUT WING to {underlying} {target_strike:,.0f} PE to harvest fresh extrinsic decay and bolster cushion.",
+                    })
+            elif regime_name in ("STRONG_BEARISH_EXPANSION", "MILD_BEARISH_DRAG"):
+                if opt_type == "PE" and strike > 0:
+                    is_close = spot <= strike + prox_threshold
+                    if is_close or put_support is False or regime_name == "STRONG_BEARISH_EXPANSION":
+                        buffer = 700 if "BANK" in underlying else 250
+                        target_strike = round((spot - buffer) / step) * step
+                        directives.append({
+                            "leg": name, "type": "PROACTIVE_PUT_DEFENSE",
+                            "severity": "CRITICAL" if is_close else "WARNING",
+                            "reason": f"Institutional Bearish Expansion (Score: {comp_score:+.1f} | Spot {spot:,.1f} within {spot - strike:.1f} pts of strike).",
+                            "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Put {name} to {underlying} {target_strike:,.0f} PE. Do NOT wait for ITM breach.",
+                        })
+                elif opt_type == "CE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                    decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                    buffer = 400 if "BANK" in underlying else 175
+                    target_strike = round((spot + buffer) / step) * step
+                    directives.append({
+                        "leg": name, "type": "ASYMMETRIC_CALL_ROLL_DOWN", "severity": "OPPORTUNITY",
+                        "reason": f"Call premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Put is pressured.",
+                        "recommendation": f"ROLL DOWN CALL WING to {underlying} {target_strike:,.0f} CE to harvest fresh extrinsic decay and bolster cushion.",
+                    })
+        return directives
+
     @classmethod
     def compute_feedback(
         cls,
@@ -255,110 +417,12 @@ class InterIntervalFeedbackLoop:
 
         # 2. Options P&L & Decay Velocity
         delta_opt_net = round(curr_opt_net - prev_opt_net, 2)
-        
-        # Calculate average interval decay across active options legs
-        decay_sum = 0.0
-        active_legs = 0
-        for leg in options_legs:
-            prev_p = leg.get("prev_prem", 0.0)
-            curr_p = leg.get("curr_prem", 0.0)
-            if prev_p > 0:
-                decay_pct = ((prev_p - curr_p) / prev_p) * 100.0
-                decay_sum += decay_pct
-                active_legs += 1
-        avg_decay = round(decay_sum / active_legs, 2) if active_legs > 0 else 0.0
+        avg_decay, decay_verdict, decay_note = cls._compute_decay_velocity(options_legs)
 
-        if avg_decay >= 5.0:
-            decay_verdict = "ACCELERATED_DECAY"
-            decay_note = f"Premium melting rapidly ({avg_decay:+.2f}% vs [4.0%-5.0%] target band). Gamma risk contained."
-        elif avg_decay >= 4.0:
-            decay_verdict = "TARGET_VELOCITY_MET"
-            decay_note = f"Premium decay exactly on institutional schedule ({avg_decay:+.2f}% per slice)."
-        elif avg_decay > 0.0:
-            decay_verdict = "SLOWER_DECAY"
-            decay_note = f"Sub-target theta velocity ({avg_decay:+.2f}%). Volatility absorption underway."
-        else:
-            decay_verdict = "PREMIUM_EXPANSION"
-            decay_note = f"Premiums expanding ({avg_decay:+.2f}%). Gamma pressure or directional drift observed."
-
-        # 3. Leg-by-Leg Risk & Strike Migration Directives
-        directives = []
-        for leg in options_legs:
-            name = leg.get("name", "Option Leg")
-            underlying = str(leg.get("underlying", "NIFTY")).upper()
-            spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
-            strike = float(leg.get("strike_price", 0.0))
-            opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
-            entry_p = float(leg.get("entry_prem", 0.0))
-            curr_p = float(leg.get("curr_prem", 0.0))
-
-            if strike > 0 and entry_p > 0:
-                # Check for ITM / Strike Breach
-                if opt_type == "CE" and spot >= strike:
-                    breach_pts = round(spot - strike, 2)
-                    step = 100 if "BANK" in underlying else 50
-                    buffer = 700 if "BANK" in underlying else 250
-                    target_strike = round((spot + buffer) / step) * step
-                    directives.append({
-                        "leg": name,
-                        "type": "CUT_LOSS_AND_ROLL_UP",
-                        "severity": "CRITICAL",
-                        "reason": f"Strike breached ITM by +{breach_pts:,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
-                        "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged gamma blowout. Re-establish short Call at new OTM strike {underlying} {target_strike:,.0f} CE."
-                    })
-                elif opt_type == "PE" and spot <= strike:
-                    breach_pts = round(strike - spot, 2)
-                    step = 100 if "BANK" in underlying else 50
-                    buffer = 700 if "BANK" in underlying else 250
-                    target_strike = round((spot - buffer) / step) * step
-                    directives.append({
-                        "leg": name,
-                        "type": "CUT_LOSS_AND_ROLL_DOWN",
-                        "severity": "CRITICAL",
-                        "reason": f"Strike breached ITM by -{breach_pts:,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
-                        "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged delta blowout. Re-establish short Put at new OTM strike {underlying} {target_strike:,.0f} PE."
-                    })
-                elif curr_p <= entry_p * 0.25:
-                    decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
-                    step = 100 if "BANK" in underlying else 50
-                    buffer = 400 if "BANK" in underlying else 150
-                    target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
-                    directives.append({
-                        "leg": name,
-                        "type": "HARVEST_PROFIT_AND_ROLL",
-                        "severity": "OPPORTUNITY",
-                        "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
-                        "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay."
-                    })
-
-        # 4. Option Greeks Sensitivity & Gamma Acceleration Surveillance
-        greeks_summary_str = ""
-        if options_greeks:
-            exp_theta_15m = options_greeks.get("total_theta_15m_inr", 0.0)
-            exp_theta_daily = options_greeks.get("total_theta_daily_inr", 0.0)
-            net_delta = options_greeks.get("net_delta", 0.0)
-            gamma_badge = options_greeks.get("gamma_badge", "")
-            greeks_summary_str = (
-                f"Net Delta: {net_delta:+.1f} equiv shares | Expected Daily Theta: +₹{exp_theta_daily:,.2f} "
-                f"(~+₹{exp_theta_15m:,.2f} / slice) | Gamma Curvature: {gamma_badge}"
-            )
-            for gl in options_greeks.get("legs", []):
-                if gl.get("gamma_risk") == "EXTREME_GAMMA":
-                    directives.append({
-                        "leg": gl["name"],
-                        "type": "GAMMA_ACCELERATION_BREACH",
-                        "severity": "CRITICAL",
-                        "reason": f"Extreme Gamma curvature ({gl['contract_gamma']:.6f}) with Delta at {gl['contract_delta']:+.3f}. Exponential loss acceleration risk.",
-                        "recommendation": f"Roll {gl['name']} immediately further OTM. Theta cannot harvest against ATM gamma spike."
-                    })
-                elif gl.get("gamma_risk") == "ELEVATED_GAMMA":
-                    directives.append({
-                        "leg": gl["name"],
-                        "type": "ELEVATED_GAMMA_WATCH",
-                        "severity": "WARNING",
-                        "reason": f"Elevated Gamma ({gl['contract_gamma']:.6f}) and Delta approaching ATM ({gl['contract_delta']:+.3f}).",
-                        "recommendation": f"Surveillance alert on {gl['name']}; prepare strike roll if spot moves another 0.5%."
-                    })
+        # 3-4. Leg-by-Leg Risk & Option Greeks Surveillance
+        directives, greeks_summary_str = cls._evaluate_leg_risk_directives(
+            options_legs, curr_nifty, curr_bnifty, options_greeks,
+        )
 
         # 5. Swings Delta
         delta_swings_net = round(curr_swings_net - prev_swings_net, 2)
@@ -397,87 +461,7 @@ class InterIntervalFeedbackLoop:
                 macro_regime=derivatives_data.get("macro_regime"),
                 orderbook_imbalance=derivatives_data.get("orderbook_imbalance")
             )
-
-        if comp_regime:
-            regime_name = comp_regime.get("regime", "RANGEBOUND_BALANCED")
-            comp_score = comp_regime.get("composite_score", 0.0)
-            comps = comp_regime.get("components", {})
-            call_unwinding = comps.get("call_unwinding", False)
-            put_support = comps.get("put_support_building", False)
-
-            if regime_name in ("STRONG_BULLISH_EXPANSION", "MILD_BULLISH_BIAS"):
-                for leg in options_legs:
-                    name = leg.get("name", "Option Leg")
-                    underlying = str(leg.get("underlying", "NIFTY")).upper()
-                    spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
-                    strike = float(leg.get("strike_price", 0.0))
-                    opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
-                    entry_p = float(leg.get("entry_prem", 0.0))
-                    curr_p = float(leg.get("curr_prem", 0.0))
-                    prox_threshold = 200.0 if "BANK" in underlying else 75.0
-
-                    if opt_type == "CE" and strike > 0:
-                        is_close = (spot >= strike - prox_threshold)
-                        if is_close or call_unwinding or regime_name == "STRONG_BULLISH_EXPANSION":
-                            step = 100 if "BANK" in underlying else 50
-                            buffer = 700 if "BANK" in underlying else 250
-                            target_strike = round((spot + buffer) / step) * step
-                            directives.append({
-                                "leg": name,
-                                "type": "PROACTIVE_CALL_DEFENSE",
-                                "severity": "CRITICAL" if (is_close or call_unwinding) else "WARNING",
-                                "reason": f"Institutional Bullish Expansion (Score: {comp_score:+.1f} | Call Unwinding: {call_unwinding} | Spot {spot:,.1f} within {strike - spot:.1f} pts of strike).",
-                                "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Call {name} to {underlying} {target_strike:,.0f} CE. Do NOT wait for ITM breach."
-                            })
-                    elif opt_type == "PE" and entry_p > 0 and curr_p <= entry_p * 0.30:
-                        decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
-                        step = 100 if "BANK" in underlying else 50
-                        buffer = 400 if "BANK" in underlying else 175
-                        target_strike = round((spot - buffer) / step) * step
-                        directives.append({
-                            "leg": name,
-                            "type": "ASYMMETRIC_PUT_ROLL_UP",
-                            "severity": "OPPORTUNITY",
-                            "reason": f"Put premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Call is pressured.",
-                            "recommendation": f"ROLL UP PUT WING to {underlying} {target_strike:,.0f} PE to harvest fresh extrinsic decay and bolster cushion."
-                        })
-
-            elif regime_name in ("STRONG_BEARISH_EXPANSION", "MILD_BEARISH_DRAG"):
-                for leg in options_legs:
-                    name = leg.get("name", "Option Leg")
-                    underlying = str(leg.get("underlying", "NIFTY")).upper()
-                    spot = curr_bnifty if "BANK" in underlying or "Bank" in name else curr_nifty
-                    strike = float(leg.get("strike_price", 0.0))
-                    opt_type = str(leg.get("option_type", "CE" if "CE" in name else "PE")).upper()
-                    entry_p = float(leg.get("entry_prem", 0.0))
-                    curr_p = float(leg.get("curr_prem", 0.0))
-                    prox_threshold = 200.0 if "BANK" in underlying else 75.0
-
-                    if opt_type == "PE" and strike > 0:
-                        is_close = (spot <= strike + prox_threshold)
-                        if is_close or put_support is False or regime_name == "STRONG_BEARISH_EXPANSION":
-                            step = 100 if "BANK" in underlying else 50
-                            buffer = 700 if "BANK" in underlying else 250
-                            target_strike = round((spot - buffer) / step) * step
-                            directives.append({
-                                "leg": name,
-                                "type": "PROACTIVE_PUT_DEFENSE",
-                                "severity": "CRITICAL" if is_close else "WARNING",
-                                "reason": f"Institutional Bearish Expansion (Score: {comp_score:+.1f} | Spot {spot:,.1f} within {spot - strike:.1f} pts of strike).",
-                                "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Put {name} to {underlying} {target_strike:,.0f} PE. Do NOT wait for ITM breach."
-                            })
-                    elif opt_type == "CE" and entry_p > 0 and curr_p <= entry_p * 0.30:
-                        decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
-                        step = 100 if "BANK" in underlying else 50
-                        buffer = 400 if "BANK" in underlying else 175
-                        target_strike = round((spot + buffer) / step) * step
-                        directives.append({
-                            "leg": name,
-                            "type": "ASYMMETRIC_CALL_ROLL_DOWN",
-                            "severity": "OPPORTUNITY",
-                            "reason": f"Call premium decayed {decay_pct}% to ₹{curr_p:.2f}. Juice exhausted while Put is pressured.",
-                            "recommendation": f"ROLL DOWN CALL WING to {underlying} {target_strike:,.0f} CE to harvest fresh extrinsic decay and bolster cushion."
-                        })
+        directives.extend(cls._evaluate_regime_directives(comp_regime, options_legs, curr_nifty, curr_bnifty))
 
         # 8. Synthesize Learning Summary with Directives & Technical Direction
         direction = "upward drift" if delta_nifty > 0 else ("pullback" if delta_nifty < 0 else "consolidation")

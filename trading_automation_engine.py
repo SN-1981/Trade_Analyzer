@@ -1243,6 +1243,81 @@ class CanonicalReportAssembler:
             _logging.getLogger("sutrana").warning("Multi-factor stock decisions table unavailable: %s", e)
             return f"\n*(Multi-Factor Stock Decisions Table unavailable: {e})*\n"
 
+    @staticmethod
+    def _build_report_quantitative_sections(
+        timestamp_str: str,
+        nifty_spot: float,
+        banknifty_spot: float,
+        options_legs: List[Dict[str, Any]],
+        nifty_ohlc: Optional[Dict[str, float]],
+        banknifty_ohlc: Optional[Dict[str, float]],
+        price_history: Optional[Dict[str, List[float]]],
+        derivatives_snapshot: Optional[Dict[str, Any]],
+        forecast_data: Optional[Dict[str, Any]],
+        forecast_eval: Optional[Dict[str, Any]],
+        rolling_forecast_metrics: Optional[Dict[str, Any]],
+        forward_strikes_data: Optional[Dict[str, Any]],
+        forward_learning_stats: Optional[Dict[str, Any]],
+        feedback: Optional[Dict[str, Any]],
+    ) -> Tuple[str, str, str, str, str]:
+        """V-28: Extracted quantitative appendix builders (Tech Radar, Term Structure, Derivatives, Forecast)."""
+        try:
+            from technical_indicators import technical_engine
+            nifty_hist = (price_history or {}).get("NIFTY 50", [])
+            bn_hist = (price_history or {}).get("NIFTY BANK", [])
+            nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc, price_history=nifty_hist)
+            banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc, price_history=bn_hist)
+            tech_radar_md = technical_engine.render_markdown_radar(nifty_tech, banknifty_tech)
+        except Exception as e:
+            tech_radar_md = f"*(Technical Directional Radar calculation unavailable: {e})*\n"
+
+        _term_realized = []
+        try:
+            from rollover_transition_analyzer import rollover_analyzer
+            try:
+                from portfolio_manager import portfolio as _pm_term
+                _term_realized = _pm_term.get_realized_options_trades()
+            except (ImportError, OSError, ValueError, RuntimeError) as _te:
+                import logging as _logging
+                _logging.getLogger("sutrana").warning("Term-structure realized lookup skipped: %s", _te)
+                _term_realized = []
+            term_res = rollover_analyzer.analyze_term_structure(spot_price=nifty_spot)
+            term_md = rollover_analyzer.render_markdown_table(
+                term_res, options_legs=options_legs, realized_trades=_term_realized, feedback=feedback,
+            )
+        except Exception as e:
+            term_md = f"*(Term-Structure Transition unavailable: {e})*\n"
+
+        try:
+            from derivatives_engine import derivatives_engine
+            if derivatives_snapshot is None:
+                derivatives_snapshot = {
+                    "nifty_spot": nifty_spot, "nifty_fut": nifty_spot + 35.0, "nifty_basis": 35.0,
+                    "nifty_coc": round((35.0 / nifty_spot) * (365.0 / 7.0) * 100.0, 2) if nifty_spot > 0 else 0.0,
+                    "banknifty_spot": banknifty_spot, "banknifty_fut": banknifty_spot + 110.0, "banknifty_basis": 110.0,
+                    "banknifty_coc": round((110.0 / banknifty_spot) * (365.0 / 7.0) * 100.0, 2) if banknifty_spot > 0 else 0.0,
+                    "pcr_oi": 1.15, "pcr_vol": 1.08, "max_pain_strike": round(nifty_spot / 50.0) * 50.0,
+                    "iv_skew_25d": 1.20, "net_gex": 18.5, "roll_pace_pct": 68.4,
+                }
+            deriv_md = derivatives_engine.render_markdown_derivatives_summary(derivatives_snapshot)
+        except Exception as e:
+            deriv_md = f"*(Derivatives & Rollover Surface unavailable: {e})*\n"
+
+        try:
+            from forecast_engine import forecast_engine
+            forecast_audit_md = forecast_engine.render_markdown_forecast_audit(
+                latest_forecast=forecast_data, latest_eval=forecast_eval, rolling_metrics=rolling_forecast_metrics,
+            )
+            forward_strikes_md = forecast_engine.render_markdown_forward_strikes(
+                fwd_analysis=forward_strikes_data, learning_stats=forward_learning_stats,
+                options_legs=options_legs, realized_trades=_term_realized, feedback=feedback, as_of=timestamp_str,
+            )
+        except Exception as e:
+            forecast_audit_md = f"*(Forecast Accuracy & Learning Audit unavailable: {e})*\n"
+            forward_strikes_md = ""
+
+        return tech_radar_md, term_md, deriv_md, forecast_audit_md, forward_strikes_md
+
     @classmethod
     def assemble_report(
         cls,
@@ -1319,81 +1394,14 @@ class CanonicalReportAssembler:
         swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=effective_stock_decisions, realized_swings=realized_swings)
         heavy_table, heavy_sum = cls.build_heavyweights_table(heavyweights)
 
-        # 0. Quantitative Technical Directional Radar (RSI, Bollinger Bands, Heikin-Ashi, VWAP)
-        try:
-            from technical_indicators import technical_engine
-            nifty_hist = (price_history or {}).get("NIFTY 50", [])
-            bn_hist = (price_history or {}).get("NIFTY BANK", [])
-            nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc, price_history=nifty_hist)
-            banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc, price_history=bn_hist)
-            tech_radar_md = technical_engine.render_markdown_radar(nifty_tech, banknifty_tech)
-        except Exception as e:
-            tech_radar_md = f"*(Technical Directional Radar calculation unavailable: {e})*\n"
-
-        # 0. Term-Structure & 2-3 Month Rollover Transition Analysis
-        _term_realized = []
-        try:
-            from rollover_transition_analyzer import rollover_analyzer
-            try:
-                from portfolio_manager import portfolio as _pm_term
-                _term_realized = _pm_term.get_realized_options_trades()
-            except (ImportError, OSError, ValueError, RuntimeError) as _te:
-                import logging as _logging
-                _logging.getLogger("sutrana").warning("Term-structure realized lookup skipped: %s", _te)
-                _term_realized = []
-            term_res = rollover_analyzer.analyze_term_structure(spot_price=nifty_spot)
-            term_md = rollover_analyzer.render_markdown_table(
-                term_res,
-                options_legs=options_legs,
-                realized_trades=_term_realized,
-                feedback=feedback,
-            )
-        except Exception as e:
-            term_md = f"*(Term-Structure Transition unavailable: {e})*\n"
-
-        # 0. Quantitative Derivatives & Rollover Surface Intelligence
-        try:
-            from derivatives_engine import derivatives_engine
-            if derivatives_snapshot is None:
-                derivatives_snapshot = {
-                    "nifty_spot": nifty_spot,
-                    "nifty_fut": nifty_spot + 35.0,
-                    "nifty_basis": 35.0,
-                    "nifty_coc": round((35.0 / nifty_spot) * (365.0 / 7.0) * 100.0, 2) if nifty_spot > 0 else 0.0,
-                    "banknifty_spot": banknifty_spot,
-                    "banknifty_fut": banknifty_spot + 110.0,
-                    "banknifty_basis": 110.0,
-                    "banknifty_coc": round((110.0 / banknifty_spot) * (365.0 / 7.0) * 100.0, 2) if banknifty_spot > 0 else 0.0,
-                    "pcr_oi": 1.15,
-                    "pcr_vol": 1.08,
-                    "max_pain_strike": round(nifty_spot / 50.0) * 50.0,
-                    "iv_skew_25d": 1.20,
-                    "net_gex": 18.5,
-                    "roll_pace_pct": 68.4
-                }
-            deriv_md = derivatives_engine.render_markdown_derivatives_summary(derivatives_snapshot)
-        except Exception as e:
-            deriv_md = f"*(Derivatives & Rollover Surface unavailable: {e})*\n"
-
-        # 0. Forecast Accuracy & Continuous Learning Audit
-        try:
-            from forecast_engine import forecast_engine
-            forecast_audit_md = forecast_engine.render_markdown_forecast_audit(
-                latest_forecast=forecast_data,
-                latest_eval=forecast_eval,
-                rolling_metrics=rolling_forecast_metrics
-            )
-            forward_strikes_md = forecast_engine.render_markdown_forward_strikes(
-                fwd_analysis=forward_strikes_data,
-                learning_stats=forward_learning_stats,
-                options_legs=options_legs,
-                realized_trades=_term_realized,
-                feedback=feedback,
-                as_of=timestamp_str,
-            )
-        except Exception as e:
-            forecast_audit_md = f"*(Forecast Accuracy & Learning Audit unavailable: {e})*\n"
-            forward_strikes_md = ""
+        tech_radar_md, term_md, deriv_md, forecast_audit_md, forward_strikes_md = cls._build_report_quantitative_sections(
+            timestamp_str=timestamp_str, nifty_spot=nifty_spot, banknifty_spot=banknifty_spot,
+            options_legs=options_legs, nifty_ohlc=nifty_ohlc, banknifty_ohlc=banknifty_ohlc,
+            price_history=price_history, derivatives_snapshot=derivatives_snapshot,
+            forecast_data=forecast_data, forecast_eval=forecast_eval,
+            rolling_forecast_metrics=rolling_forecast_metrics, forward_strikes_data=forward_strikes_data,
+            forward_learning_stats=forward_learning_stats, feedback=feedback,
+        )
 
         # 0. Multi-Factor Stock Decision Table
         stock_decisions_section = cls._build_stock_decisions_section(effective_stock_decisions)

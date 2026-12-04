@@ -1032,268 +1032,240 @@ NSE_LOT_SIZES = {u: _current_lot_size(u) for u in ("NIFTY", "BANKNIFTY", "MIDCPN
 
 connector = MultiMCPConnector()
 
-def get_spot_indices_impl(logger: Optional[Callable[[str, str, str], None]] = None) -> Dict[str, Any]:
-    """
-    Fetches real-time spot quotes for Nifty 50 and Bank Nifty.
-    Cascades: Kite MCP -> NSE MCP #1 -> NSE MCP #2 -> Official Settlement Tape.
-    Logs telemetry events if logger callback is provided.
-    """
-    # 1. Primary Feed: Zerodha Kite MCP
-    if connector.is_kite_connected():
-        t0 = time.time()
-        try:
-            quotes = connector.kite.ltp(["NSE:NIFTY 50", "NSE:NIFTY BANK"])
-            nifty_q = quotes.get("NSE:NIFTY 50", {})
-            bnifty_q = quotes.get("NSE:NIFTY BANK", {})
-            nifty = nifty_q.get("last_price")
-            bnifty = bnifty_q.get("last_price")
-            if nifty is None:
-                raise ValueError("NIFTY 50 LTP not in Kite response")
-            latency = round(time.time() - t0, 3)
-            result = {
-                "status": "LIVE_KITE_FEED",
-                "source": "ZERODHA_KITE_MCP",
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "nifty_50": nifty,
-                "latency_sec": latency
-            }
-            if bnifty is not None:
-                result["bank_nifty"] = bnifty
-                msg = f"SUCCESS (Live Feed) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Latency: {latency}s"
-            else:
-                msg = f"SUCCESS (Live Feed, Nifty only) - Nifty: ₹{nifty:,.2f} | Bank Nifty: not returned | Latency: {latency}s"
-            if logger:
-                logger("MCP_KITE", msg, level="SUCCESS")
-            return result
-        except Exception as e:
-            latency = round(time.time() - t0, 3)
-            msg = f"Query failed: {e} ({latency}s). Cascading to NSE MCP #1..."
-            if logger:
-                logger("MCP_KITE", msg, level="WARN")
-
-    # 2. Secondary Feed: NSE MCP #1 (Primary)
-    if connector.nse_mcp_1_enabled:
-        t0 = time.time()
-        try:
-            bridge_data = read_mcp_bridge_data()
-            if bridge_data and "nifty_50" in bridge_data and "bank_nifty" in bridge_data:
-                nifty = float(bridge_data["nifty_50"])
-                bnifty = float(bridge_data["bank_nifty"])
-                latency = round(time.time() - t0, 3)
-                timestamp = bridge_data.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                msg = f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #1"
-                if logger:
-                    logger("MCP_NSE_1", msg, level="SUCCESS")
-                ret_payload = {
-                    "status": "LIVE_NSE_MCP_1_CONNECTED",
-                    "source": bridge_data.get("source", "NSE_MCP_SERVER_1"),
-                    "timestamp": timestamp,
-                    "nifty_50": nifty,
-                    "bank_nifty": bnifty,
-                    "latency_sec": latency,
-                    "note": "Streamed via MCP Bridge (Live Kite & NSE Feeds). Zero billing."
-                }
-                if "stocks_ltp" in bridge_data:
-                    ret_payload["stocks_ltp"] = bridge_data["stocks_ltp"]
-                if "options_data" in bridge_data:
-                    ret_payload["options_data"] = bridge_data["options_data"]
-                if "india_vix" in bridge_data:
-                    ret_payload["india_vix"] = bridge_data["india_vix"]
-                if "market_breadth" in bridge_data:
-                    ret_payload["market_breadth"] = bridge_data["market_breadth"]
-                if "nifty_ohlc" in bridge_data:
-                    ret_payload["nifty_ohlc"] = bridge_data["nifty_ohlc"]
-                if "banknifty_ohlc" in bridge_data:
-                    ret_payload["banknifty_ohlc"] = bridge_data["banknifty_ohlc"]
-                for _extra_k in ("option_chain", "stock_derivatives", "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct"):
-                    if _extra_k in bridge_data:
-                        ret_payload[_extra_k] = bridge_data[_extra_k]
-                return ret_payload
-            else:
-                latency = round(time.time() - t0, 3)
-                msg = f"Query failed: Bridge data unavailable or stale ({latency}s). Cascading to NSE MCP #2..."
-                if logger:
-                    logger("MCP_NSE_1", msg, level="WARN")
-        except Exception as e:
-            latency = round(time.time() - t0, 3)
-            msg = f"Query failed: {e} ({latency}s). Cascading to NSE MCP #2..."
-            if logger:
-                logger("MCP_NSE_1", msg, level="WARN")
-
-    # 3. Tertiary Feed: NSE MCP #2 (Secondary / Backup)
-    if connector.nse_mcp_2_enabled:
-        t0 = time.time()
-        _nse_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "application/json, text/plain, */*",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://www.nseindia.com"
+def _fetch_spot_from_kite(logger: Optional[Callable[[str, str, str], None]] = None) -> Optional[Dict[str, Any]]:
+    """V-28: Primary spot index fetch via Zerodha Kite MCP."""
+    if not connector.is_kite_connected():
+        return None
+    t0 = time.time()
+    try:
+        quotes = connector.kite.ltp(["NSE:NIFTY 50", "NSE:NIFTY BANK"])
+        nifty = quotes.get("NSE:NIFTY 50", {}).get("last_price")
+        bnifty = quotes.get("NSE:NIFTY BANK", {}).get("last_price")
+        if nifty is None:
+            raise ValueError("NIFTY 50 LTP not in Kite response")
+        latency = round(time.time() - t0, 3)
+        result = {
+            "status": "LIVE_KITE_FEED",
+            "source": "ZERODHA_KITE_MCP",
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "nifty_50": nifty,
+            "latency_sec": latency,
         }
-        try:
-            jar = http.cookiejar.CookieJar()
-            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-            # Handshake with homepage for cookies
-            try:
-                with opener.open(urllib.request.Request("https://www.nseindia.com", headers=_nse_headers), timeout=5) as _:
-                    pass
-            except Exception:
-                pass
+        if bnifty is not None:
+            result["bank_nifty"] = bnifty
+            msg = f"SUCCESS (Live Feed) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Latency: {latency}s"
+        else:
+            msg = f"SUCCESS (Live Feed, Nifty only) - Nifty: ₹{nifty:,.2f} | Bank Nifty: not returned | Latency: {latency}s"
+        if logger:
+            logger("MCP_KITE", msg, level="SUCCESS")
+        return result
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as e:
+        latency = round(time.time() - t0, 3)
+        if logger:
+            logger("MCP_KITE", f"Query failed: {e} ({latency}s). Cascading to NSE MCP #1...", level="WARN")
+        return None
 
-            nifty = None
-            bnifty = None
-            nifty_ohlc = None
-            bnifty_ohlc = None
 
-            # Strategy 0: Official NSE CM-Market Remote MCP (https://mcp.nseindia.in/cmmkt/mcp)
-            try:
-                cmmkt_res = query_nse_cmmkt_mcp(timeout=6)
-                if cmmkt_res.get("nifty_50") is not None:
-                    nifty = float(cmmkt_res["nifty_50"])
-                    nifty_ohlc = cmmkt_res.get("nifty_ohlc")
-                if cmmkt_res.get("bank_nifty") is not None:
-                    bnifty = float(cmmkt_res["bank_nifty"])
-                    bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
-            except Exception:
-                pass
-
-            # Strategy 1: Unified allIndices endpoint (fallback if cmmkt MCP missed)
-            if nifty is None or bnifty is None:
-                try:
-                    req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_nse_headers)
-                    with opener.open(req_all, timeout=8) as resp_all:
-                        payload_all = json.loads(resp_all.read().decode("utf-8"))
-                    for item in payload_all.get("data", []):
-                        idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
-                        raw_val = item.get("last", item.get("lastPrice"))
-                        if raw_val is not None:
-                            try:
-                                f_val = float(str(raw_val).replace(",", "").strip())
-                                if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
-                                    nifty = f_val
-                                    nifty_ohlc = parse_index_ohlc(item, f_val)
-                                elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
-                                    bnifty = f_val
-                                    bnifty_ohlc = parse_index_ohlc(item, f_val)
-                            except ValueError:
-                                pass
-                except Exception:
-                    pass
-
-            # Strategy 2: equity-stockIndices fallback if either missing
-            if nifty is None or bnifty is None:
-                def _parse_last(payload: dict, candidates: list) -> Optional[float]:
-                    for it in payload.get("data", []):
-                        s = str(it.get("symbol", it.get("index", ""))).strip().upper()
-                        if any(c.upper() in s for c in candidates):
-                            lp = it.get("lastPrice", it.get("last"))
-                            if lp is not None:
-                                return float(str(lp).replace(",", "").strip())
-                    items = payload.get("data", [])
-                    if items and items[0].get("lastPrice") is not None:
-                        return float(str(items[0].get("lastPrice")).replace(",", "").strip())
-                    return None
-
-                if nifty is None:
-                    try:
-                        req_n = urllib.request.Request("https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050", headers=_nse_headers)
-                        with opener.open(req_n, timeout=8) as r_n:
-                            nifty = _parse_last(json.loads(r_n.read().decode("utf-8")), ["NIFTY 50", "NIFTY50"])
-                    except Exception:
-                        pass
-
-                if bnifty is None:
-                    try:
-                        req_b = urllib.request.Request("https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20BANK", headers=_nse_headers)
-                        with opener.open(req_b, timeout=8) as r_b:
-                            bnifty = _parse_last(json.loads(r_b.read().decode("utf-8")), ["NIFTY BANK", "BANKNIFTY"])
-                    except Exception:
-                        pass
-
-            if nifty is None:
-                raise ValueError("NIFTY 50 quote could not be retrieved from NSE MCP #2 endpoints")
-
+def _fetch_spot_from_bridge(logger: Optional[Callable[[str, str, str], None]] = None) -> Optional[Dict[str, Any]]:
+    """V-28: Secondary spot index fetch via local MCP bridge snapshot."""
+    if not connector.nse_mcp_1_enabled:
+        return None
+    t0 = time.time()
+    try:
+        bridge_data = read_mcp_bridge_data()
+        if bridge_data and "nifty_50" in bridge_data and "bank_nifty" in bridge_data:
+            nifty = float(bridge_data["nifty_50"])
+            bnifty = float(bridge_data["bank_nifty"])
             latency = round(time.time() - t0, 3)
-            if bnifty is not None:
-                msg = f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #2 (Backup)"
-                if logger:
-                    logger("MCP_NSE_2", msg, level="SUCCESS")
-                return {
-                    "status": "LIVE_NSE_MCP_2_CONNECTED",
-                    "source": "NSE_MCP_SERVER_2",
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "nifty_50": nifty,
-                    "bank_nifty": bnifty,
-                    "nifty_ohlc": nifty_ohlc,
-                    "banknifty_ohlc": bnifty_ohlc,
-                    "latency_sec": latency,
-                    "note": "Streamed via NSE MCP #2 (Backup). Zero billing."
-                }
-            else:
-                msg = f"Partial (Nifty only) - Bank Nifty fetch failed. Nifty: ₹{nifty:,.2f}"
-                if logger:
-                    logger("MCP_NSE_2", msg, level="WARN")
-                return {
-                    "status": "LIVE_NSE_MCP_2_PARTIAL",
-                    "source": "NSE_MCP_SERVER_2",
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "nifty_50": nifty,
-                    "bank_nifty": None,
-                    "latency_sec": latency,
-                    "note": "Bank Nifty fetch failed — no live quote available. Nifty returned."
-                }
-        except Exception as e:
-            latency = round(time.time() - t0, 3)
-            msg = f"Query failed: {e} ({latency}s). Cascading to Settlement Baseline..."
+            timestamp = bridge_data.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             if logger:
-                logger("MCP_NSE_2", msg, level="WARN")
+                logger("MCP_NSE_1", f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #1", level="SUCCESS")
+            ret_payload = {
+                "status": "LIVE_NSE_MCP_1_CONNECTED",
+                "source": bridge_data.get("source", "NSE_MCP_SERVER_1"),
+                "timestamp": timestamp,
+                "nifty_50": nifty,
+                "bank_nifty": bnifty,
+                "latency_sec": latency,
+                "note": "Streamed via MCP Bridge (Live Kite & NSE Feeds). Zero billing.",
+            }
+            for _extra_k in (
+                "stocks_ltp", "options_data", "india_vix", "market_breadth",
+                "nifty_ohlc", "banknifty_ohlc", "option_chain", "stock_derivatives",
+                "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct",
+            ):
+                if _extra_k in bridge_data:
+                    ret_payload[_extra_k] = bridge_data[_extra_k]
+            return ret_payload
+        latency = round(time.time() - t0, 3)
+        if logger:
+            logger("MCP_NSE_1", f"Query failed: Bridge data unavailable or stale ({latency}s). Cascading to NSE MCP #2...", level="WARN")
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
+        latency = round(time.time() - t0, 3)
+        if logger:
+            logger("MCP_NSE_1", f"Query failed: {e} ({latency}s). Cascading to NSE MCP #2...", level="WARN")
+    return None
 
-    # 4. Grounded Official Settlement Baseline (truthful, verified closing tape)
-    # Check if mcp_live_feed.json exists even if older than 300s (e.g. after-hours / weekend)
-    bridge_baseline = read_mcp_bridge_data(max_age_sec=86400 * 30)  # up to 30 days
+
+def _fetch_spot_from_nse_backup(logger: Optional[Callable[[str, str, str], None]] = None) -> Optional[Dict[str, Any]]:
+    """V-28: Tertiary spot index fetch via NSE CM-Market MCP and NSE HTTP endpoints."""
+    if not connector.nse_mcp_2_enabled:
+        return None
+    t0 = time.time()
+    _nse_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com",
+    }
+    try:
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        try:
+            with opener.open(urllib.request.Request("https://www.nseindia.com", headers=_nse_headers), timeout=5) as _:
+                pass
+        except (OSError, urllib.error.URLError):
+            pass
+
+        nifty, bnifty, nifty_ohlc, bnifty_ohlc = None, None, None, None
+        try:
+            cmmkt_res = query_nse_cmmkt_mcp(timeout=6)
+            if cmmkt_res.get("nifty_50") is not None:
+                nifty = float(cmmkt_res["nifty_50"])
+                nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+            if cmmkt_res.get("bank_nifty") is not None:
+                bnifty = float(cmmkt_res["bank_nifty"])
+                bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+
+        if nifty is None or bnifty is None:
+            try:
+                req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_nse_headers)
+                with opener.open(req_all, timeout=8) as resp_all:
+                    payload_all = json.loads(resp_all.read().decode("utf-8"))
+                for item in payload_all.get("data", []):
+                    idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
+                    raw_val = item.get("last", item.get("lastPrice"))
+                    if raw_val is not None:
+                        try:
+                            f_val = float(str(raw_val).replace(",", "").strip())
+                            if idx_name in ("NIFTY 50", "NIFTY50") and nifty is None:
+                                nifty, nifty_ohlc = f_val, parse_index_ohlc(item, f_val)
+                            elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY") and bnifty is None:
+                                bnifty, bnifty_ohlc = f_val, parse_index_ohlc(item, f_val)
+                        except ValueError:
+                            pass
+            except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+                pass
+
+        if nifty is None or bnifty is None:
+            def _parse_last(payload: dict, candidates: list) -> Optional[float]:
+                for it in payload.get("data", []):
+                    s = str(it.get("symbol", it.get("index", ""))).strip().upper()
+                    if any(c.upper() in s for c in candidates):
+                        lp = it.get("lastPrice", it.get("last"))
+                        if lp is not None:
+                            return float(str(lp).replace(",", "").strip())
+                items = payload.get("data", [])
+                if items and items[0].get("lastPrice") is not None:
+                    return float(str(items[0].get("lastPrice")).replace(",", "").strip())
+                return None
+
+            for sym_flag, url_s, cands in (
+                ("nifty", "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050", ["NIFTY 50", "NIFTY50"]),
+                ("bnifty", "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20BANK", ["NIFTY BANK", "BANKNIFTY"]),
+            ):
+                if (sym_flag == "nifty" and nifty is None) or (sym_flag == "bnifty" and bnifty is None):
+                    try:
+                        with opener.open(urllib.request.Request(url_s, headers=_nse_headers), timeout=8) as r_s:
+                            parsed = _parse_last(json.loads(r_s.read().decode("utf-8")), cands)
+                        if sym_flag == "nifty":
+                            nifty = parsed
+                        else:
+                            bnifty = parsed
+                    except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+                        pass
+
+        if nifty is None:
+            raise ValueError("NIFTY 50 quote could not be retrieved from NSE MCP #2 endpoints")
+
+        latency = round(time.time() - t0, 3)
+        if bnifty is not None:
+            if logger:
+                logger("MCP_NSE_2", f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #2 (Backup)", level="SUCCESS")
+            return {
+                "status": "LIVE_NSE_MCP_2_CONNECTED", "source": "NSE_MCP_SERVER_2",
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "nifty_50": nifty, "bank_nifty": bnifty,
+                "nifty_ohlc": nifty_ohlc, "banknifty_ohlc": bnifty_ohlc,
+                "latency_sec": latency, "note": "Streamed via NSE MCP #2 (Backup). Zero billing.",
+            }
+        if logger:
+            logger("MCP_NSE_2", f"Partial (Nifty only) - Bank Nifty fetch failed. Nifty: ₹{nifty:,.2f}", level="WARN")
+        return {
+            "status": "LIVE_NSE_MCP_2_PARTIAL", "source": "NSE_MCP_SERVER_2",
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "nifty_50": nifty, "bank_nifty": None, "latency_sec": latency,
+            "note": "Bank Nifty fetch failed — no live quote available. Nifty returned.",
+        }
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+        latency = round(time.time() - t0, 3)
+        if logger:
+            logger("MCP_NSE_2", f"Query failed: {e} ({latency}s). Cascading to Settlement Baseline...", level="WARN")
+        return None
+
+
+def _fetch_spot_settlement_baseline(logger: Optional[Callable[[str, str, str], None]] = None) -> Dict[str, Any]:
+    """V-28: Grounded settlement baseline fallback from prior bridge snapshot."""
+    bridge_baseline = read_mcp_bridge_data(max_age_sec=86400 * 30)
     if bridge_baseline:
         nifty = float(bridge_baseline.get("nifty_50") or 0.0)
         bnifty = float(bridge_baseline.get("bank_nifty") or 0.0)
         if nifty > 0 and bnifty > 0:
             ts = bridge_baseline.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-            msg = f"Standby - Anchored to verified bridge snapshot: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}"
             if logger:
-                logger("MCP_SETTLEMENT", msg, level="INFO")
+                logger("MCP_SETTLEMENT", f"Standby - Anchored to verified bridge snapshot: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}", level="INFO")
             ret_payload = {
                 "status": "GROUNDED_SETTLEMENT_BASELINE",
                 "source": bridge_baseline.get("source", "OFFICIAL_EXCHANGE_TAPE"),
-                "timestamp": ts,
-                "nifty_50": nifty,
-                "bank_nifty": bnifty,
-                "note": "Exchange market closed / offline standby [STALE - prior close]."
+                "timestamp": ts, "nifty_50": nifty, "bank_nifty": bnifty,
+                "note": "Exchange market closed / offline standby [STALE - prior close].",
             }
-            if "stocks_ltp" in bridge_baseline:
-                ret_payload["stocks_ltp"] = bridge_baseline["stocks_ltp"]
-            if "options_data" in bridge_baseline:
-                ret_payload["options_data"] = bridge_baseline["options_data"]
+            for k in ("stocks_ltp", "options_data"):
+                if k in bridge_baseline:
+                    ret_payload[k] = bridge_baseline[k]
             return ret_payload
 
-    # Dynamic fallback: check latest recorded close from bridge feed file
-    nifty = 0.0
-    bnifty = 0.0
+    nifty, bnifty = 0.0, 0.0
     try:
         bridge_raw = read_mcp_bridge_data(max_age_sec=None)
         if bridge_raw:
             nifty = float(bridge_raw.get("nifty_50") or 0.0)
             bnifty = float(bridge_raw.get("bank_nifty") or 0.0)
-    except Exception:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
         pass
-
-    msg = f"Standby - Anchored to official closing tape: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}"
     if logger:
-        logger("MCP_SETTLEMENT", msg, level="INFO")
+        logger("MCP_SETTLEMENT", f"Standby - Anchored to official closing tape: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}", level="INFO")
     return {
-        "status": "GROUNDED_SETTLEMENT_BASELINE",
-        "source": "OFFICIAL_EXCHANGE_TAPE",
+        "status": "GROUNDED_SETTLEMENT_BASELINE", "source": "OFFICIAL_EXCHANGE_TAPE",
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "nifty_50": nifty,
-        "bank_nifty": bnifty,
-        "note": "Exchange market closed / offline standby [STALE - prior close]."
+        "nifty_50": nifty, "bank_nifty": bnifty,
+        "note": "Exchange market closed / offline standby [STALE - prior close].",
     }
+
+
+def get_spot_indices_impl(logger: Optional[Callable[[str, str, str], None]] = None) -> Dict[str, Any]:
+    """
+    Fetches real-time spot quotes for Nifty 50 and Bank Nifty.
+    Cascades: Kite MCP -> NSE MCP #1 -> NSE MCP #2 -> Official Settlement Tape.
+    """
+    return (
+        _fetch_spot_from_kite(logger)
+        or _fetch_spot_from_bridge(logger)
+        or _fetch_spot_from_nse_backup(logger)
+        or _fetch_spot_settlement_baseline(logger)
+    )
 
 def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: float, expiry: str, logger: Optional[Callable] = None) -> Dict[str, Any]:
     """Fetches live option strangle quotes with telemetry logging."""
