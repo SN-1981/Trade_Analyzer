@@ -1462,6 +1462,154 @@ def _run_phase_mark_options(
     return options_legs
 
 
+def _run_phase_options_defense_and_rolls(
+    options_legs: List[Dict[str, Any]],
+    feedback: Dict[str, Any],
+    portfolio_greeks: Dict[str, Any],
+    self_healing: Dict[str, Any],
+    nifty_spot: float,
+    banknifty_spot: float,
+    effective_width_scale: float,
+    nifty_tech: Dict[str, Any],
+    banknifty_tech: Dict[str, Any],
+    is_trading_day: bool,
+    session_desc: str,
+    live_vix_val: float,
+    options_greeks_engine: Any,
+    feedback_loop: Any,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str, List[Dict[str, Any]], bool]:
+    """V-28: Proactive strangle defense, asymmetric put roll-up, symmetric harvest, and single-wing defensive rolls."""
+    greeks_table_md = ""
+    directives = feedback.get("options_directives", [])
+    has_proactive_crit = any(d.get("severity") == "CRITICAL" for d in directives)
+    has_put_roll_opp = any(d.get("type") == "ASYMMETRIC_PUT_ROLL_UP" for d in directives)
+
+    # 3a. Asymmetric Put Roll-Up if Put decay >= 80% (never mutate during --test)
+    if "--test" not in sys.argv and bool(options_legs) and (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
+        l.get("option_type") == "PE" and float(l.get("entry_prem", 0)) > 0 and (float(l.get("curr_prem", 0)) <= float(l.get("entry_prem", 0)) * 0.20)
+        for l in options_legs
+    )):
+        put_roll_res = portfolio.roll_profitable_put_wing(nifty_spot, "NIFTY")
+        if put_roll_res:
+            log_telemetry("ASYMMETRIC_PUT_ROLL", f"Rolled Put wing: {put_roll_res['old_strike']} -> {put_roll_res['new_strike']} | Harvested Net: +₹{put_roll_res['harvested_net']:,.2f}")
+            options_legs = portfolio.get_options_legs()
+
+    # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31: >= 50% decay on CE or PE, NIFTY or BANKNIFTY)
+    if "--test" not in sys.argv and bool(options_legs) and is_trading_day and not "--rebalance-options" in sys.argv:
+        for _h_leg in list(options_legs):
+            _hu = "BANKNIFTY" if "BANK" in str(_h_leg.get("underlying", "")).upper() else "NIFTY"
+            _hot = str(_h_leg.get("option_type", "")).upper()
+            _hep = float(_h_leg.get("entry_prem", 0.0) or 0.0)
+            _hcp = float(_h_leg.get("curr_prem", _hep) or _hep)
+            if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * 0.50:
+                _h_ok, _h_why = portfolio.can_roll_wing(_hu, _hot, hard_stop_breached=False)
+                if _h_ok:
+                    _h_decay = ((_hep - _hcp) / _hep) * 100.0
+                    _h_spot = banknifty_spot if _hu == "BANKNIFTY" else nifty_spot
+                    log_telemetry("SYMMETRIC_PROFIT_HARVEST", f"Booking {_h_decay:.1f}% decay on {_hu} {_hot} (₹{_hep:.2f} -> ₹{_hcp:.2f}) & re-centering around ₹{_h_spot:,.2f}.")
+                    options_legs = portfolio.rebalance_or_roll_strangle(
+                        nifty_spot,
+                        banknifty_spot,
+                        underlying=_hu,
+                        option_types=[_hot],
+                        width_scale=effective_width_scale,
+                    )
+
+    # 3b. Anti-Churn Single-Wing Defensive Roll (Delta >= 0.35, >=50% OTM buffer consumed, or >=2.0x credit hard stop)
+    # Enforces 45-min cooldown and max 1 roll/day/leg (bypassed only on >=2.0x hard stop).
+    if "--test" not in sys.argv and bool(options_legs) and not "--rebalance-options" in sys.argv:
+        _greek_map = {}
+        for gl in (portfolio_greeks or {}).get("legs", []):
+            _gl_u = str(gl.get("underlying", "")).upper()
+            _gl_norm = "BANKNIFTY" if "BANK" in _gl_u else "NIFTY"
+            _gl_ot = str(gl.get("option_type") or gl.get("opt_type") or "").upper().strip()
+            if _gl_ot:
+                _d_val = abs(float(gl.get("contract_delta", 0.0)))
+                _greek_map[(_gl_u, _gl_ot)] = _d_val
+                _greek_map[(_gl_norm, _gl_ot)] = _d_val
+        _rolled_any = False
+        for leg in list(options_legs):
+            _u_raw = str(leg.get("underlying", "")).upper()
+            _u_norm = "BANKNIFTY" if "BANK" in _u_raw else "NIFTY"
+            _ot = str(leg.get("option_type", "")).upper()
+            _k = float(leg.get("strike_price", 0.0))
+            if _k <= 0 or _ot not in ("CE", "PE"):
+                continue
+            _spot = banknifty_spot if _u_norm == "BANKNIFTY" else nifty_spot
+            _buf_limit = 350.0 if _u_norm == "BANKNIFTY" else 125.0
+            _dist = (_k - _spot) if _ot == "CE" else (_spot - _k)
+            _delta = _greek_map.get((_u_raw, _ot), _greek_map.get((_u_norm, _ot), 0.0))
+            _ent_p = float(leg.get("entry_prem", 0.0))
+            _cur_p = float(leg.get("curr_prem", _ent_p))
+            _is_escalated = f"{_u_norm}_{_ot}" in (self_healing.get("escalated_legs") or [])
+            _tier2_unconditional = (_ent_p > 0 and _cur_p >= _ent_p * 2.00) or (_dist <= 0.0)
+            _tier1_hard_stop = (_ent_p > 0 and _cur_p >= _ent_p * 1.50) or (_delta >= 0.40) or _is_escalated
+            _hard_stop = _tier2_unconditional or _tier1_hard_stop
+            _tested = (_delta >= 0.35) or (_dist <= _buf_limit) or _hard_stop
+            if not _tested:
+                continue
+            if not _tier2_unconditional:
+                _leg_tech = banknifty_tech if _u_norm == "BANKNIFTY" else nifty_tech
+                _rev_hold, _rev_reason = feedback_loop.evaluate_reversal_confluence(
+                    option_type=_ot,
+                    spot=_spot,
+                    strike=_k,
+                    tech_dict=_leg_tech,
+                    comp_regime=feedback.get("composite_regime"),
+                )
+                if _rev_hold:
+                    log_telemetry("REVERSAL_SUPPORT_HOLD", f"Held {_u_norm} {_ot} ({_rev_reason}) — skipping Tier-1 roll at intraday extreme.", level="INFO")
+                    continue
+            if not is_trading_day:
+                log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but exchange session is closed ({session_desc}).", level="INFO")
+                continue
+            _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
+            if _allowed:
+                _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
+                _cal_target_exp = None
+                _cal_htag = None
+                _cal_close_reason = None
+                if os.getenv("ENABLE_CALENDAR_ROLL_W0_TO_W1", "false").lower() in ("true", "1", "yes"):
+                    _leg_exp = str(leg.get("expiry_date") or "")[:10]
+                    try:
+                        _leg_dte = (datetime.strptime(_leg_exp, "%Y-%m-%d").date() - get_ist_now().date()).days
+                    except ValueError:
+                        _leg_dte = 5
+                    if _leg_dte <= 1 or _delta >= 0.40:
+                        _cal_target_exp = portfolio.get_next_horizon_expiry(_u_norm, _leg_exp)
+                        _cal_htag = "W1" if _u_norm == "NIFTY" else "M2"
+                        _cal_close_reason = f"ROLLED_CALENDAR_{_cal_htag}"
+                _roll_desc = f" -> Calendar {_cal_htag} ({_cal_target_exp})" if _cal_target_exp else ""
+                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}{_roll_desc}...")
+                options_legs = portfolio.rebalance_or_roll_strangle(
+                    nifty_spot,
+                    banknifty_spot,
+                    underlying=_u_norm,
+                    option_types=[_ot],
+                    width_scale=effective_width_scale,
+                    target_expiry=_cal_target_exp,
+                    horizon_tag=_cal_htag,
+                    close_reason_override=_cal_close_reason,
+                )
+                _rolled_any = True
+            else:
+                log_telemetry("ANTI_CHURN_HOLD", f"Skipped rolling {_u_norm} {_ot}: {_reason} (Delta {_delta:.2f}, Dist {_dist:+.0f} pts).", level="INFO")
+
+        if _rolled_any:
+            try:
+                portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
+                    options_legs=options_legs,
+                    nifty_spot=nifty_spot,
+                    banknifty_spot=banknifty_spot,
+                    default_vix=live_vix_val
+                )
+                greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                pass
+
+    return options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit
+
+
 def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
     """
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
@@ -1645,135 +1793,22 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         log_telemetry("FEEDBACK_LOOP", f"Inter-interval retrospective computed vs {feedback.get('prev_timestamp')}: {feedback.get('summary')}")
 
     # 3. Proactive Strangle Defense & Asymmetric Wing Roll Execution (Phase U - TODO-U5 & TODO-U6)
-    directives = feedback.get("options_directives", [])
-    has_proactive_crit = any(d.get("severity") == "CRITICAL" for d in directives)
-    has_put_roll_opp = any(d.get("type") == "ASYMMETRIC_PUT_ROLL_UP" for d in directives)
-
-    # 3a. Asymmetric Put Roll-Up if Put decay >= 80% (never mutate during --test)
-    if "--test" not in sys.argv and bool(options_legs) and (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
-        l.get("option_type") == "PE" and float(l.get("entry_prem", 0)) > 0 and (float(l.get("curr_prem", 0)) <= float(l.get("entry_prem", 0)) * 0.20)
-        for l in options_legs
-    )):
-        put_roll_res = portfolio.roll_profitable_put_wing(nifty_spot, "NIFTY")
-        if put_roll_res:
-            log_telemetry("ASYMMETRIC_PUT_ROLL", f"Rolled Put wing: {put_roll_res['old_strike']} -> {put_roll_res['new_strike']} | Harvested Net: +₹{put_roll_res['harvested_net']:,.2f}")
-            options_legs = portfolio.get_options_legs()
-
-    # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31: >= 50% decay on CE or PE, NIFTY or BANKNIFTY)
-    if "--test" not in sys.argv and bool(options_legs) and is_trading_day and not "--rebalance-options" in sys.argv:
-        for _h_leg in list(options_legs):
-            _hu = "BANKNIFTY" if "BANK" in str(_h_leg.get("underlying", "")).upper() else "NIFTY"
-            _hot = str(_h_leg.get("option_type", "")).upper()
-            _hep = float(_h_leg.get("entry_prem", 0.0) or 0.0)
-            _hcp = float(_h_leg.get("curr_prem", _hep) or _hep)
-            if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * 0.50:
-                _h_ok, _h_why = portfolio.can_roll_wing(_hu, _hot, hard_stop_breached=False)
-                if _h_ok:
-                    _h_decay = ((_hep - _hcp) / _hep) * 100.0
-                    _h_spot = banknifty_spot if _hu == "BANKNIFTY" else nifty_spot
-                    log_telemetry("SYMMETRIC_PROFIT_HARVEST", f"Booking {_h_decay:.1f}% decay on {_hu} {_hot} (₹{_hep:.2f} -> ₹{_hcp:.2f}) & re-centering around ₹{_h_spot:,.2f}.")
-                    options_legs = portfolio.rebalance_or_roll_strangle(
-                        nifty_spot,
-                        banknifty_spot,
-                        underlying=_hu,
-                        option_types=[_hot],
-                        width_scale=effective_width_scale,
-                    )
-
-    # 3b. Anti-Churn Single-Wing Defensive Roll (Delta >= 0.35, >=50% OTM buffer consumed, or >=2.0x credit hard stop)
-    # Enforces 45-min cooldown and max 1 roll/day/leg (bypassed only on >=2.0x hard stop).
-    if "--test" not in sys.argv and bool(options_legs) and not "--rebalance-options" in sys.argv:
-        _greek_map = {}
-        for gl in (portfolio_greeks or {}).get("legs", []):
-            _gl_u = str(gl.get("underlying", "")).upper()
-            _gl_norm = "BANKNIFTY" if "BANK" in _gl_u else "NIFTY"
-            _gl_ot = str(gl.get("option_type") or gl.get("opt_type") or "").upper().strip()
-            if _gl_ot:
-                _d_val = abs(float(gl.get("contract_delta", 0.0)))
-                _greek_map[(_gl_u, _gl_ot)] = _d_val
-                _greek_map[(_gl_norm, _gl_ot)] = _d_val
-        _rolled_any = False
-        for leg in list(options_legs):
-            _u_raw = str(leg.get("underlying", "")).upper()
-            _u_norm = "BANKNIFTY" if "BANK" in _u_raw else "NIFTY"
-            _ot = str(leg.get("option_type", "")).upper()
-            _k = float(leg.get("strike_price", 0.0))
-            if _k <= 0 or _ot not in ("CE", "PE"):
-                continue
-            _spot = banknifty_spot if _u_norm == "BANKNIFTY" else nifty_spot
-            _buf_limit = 350.0 if _u_norm == "BANKNIFTY" else 125.0
-            _dist = (_k - _spot) if _ot == "CE" else (_spot - _k)
-            _delta = _greek_map.get((_u_raw, _ot), _greek_map.get((_u_norm, _ot), 0.0))
-            _ent_p = float(leg.get("entry_prem", 0.0))
-            _cur_p = float(leg.get("curr_prem", _ent_p))
-            # TODO-P27 2-Tier Loss-Minimization Override:
-            # Tier-2 (unconditional): >= 2.00x entry credit OR ITM breach (dist <= 0)
-            # Tier-1: >= 1.50x entry credit OR |Delta| >= 0.40 OR 2-interval feedback escalation (guarded by reversal confluence when still OTM)
-            _is_escalated = f"{_u_norm}_{_ot}" in (self_healing.get("escalated_legs") or [])
-            _tier2_unconditional = (_ent_p > 0 and _cur_p >= _ent_p * 2.00) or (_dist <= 0.0)
-            _tier1_hard_stop = (_ent_p > 0 and _cur_p >= _ent_p * 1.50) or (_delta >= 0.40) or _is_escalated
-            _hard_stop = _tier2_unconditional or _tier1_hard_stop
-            _tested = (_delta >= 0.35) or (_dist <= _buf_limit) or _hard_stop
-            if not _tested:
-                continue
-            if not _tier2_unconditional:
-                _leg_tech = banknifty_tech if _u_norm == "BANKNIFTY" else nifty_tech
-                _rev_hold, _rev_reason = feedback_loop.evaluate_reversal_confluence(
-                    option_type=_ot,
-                    spot=_spot,
-                    strike=_k,
-                    tech_dict=_leg_tech,
-                    comp_regime=feedback.get("composite_regime"),
-                )
-                if _rev_hold:
-                    log_telemetry("REVERSAL_SUPPORT_HOLD", f"Held {_u_norm} {_ot} ({_rev_reason}) — skipping Tier-1 roll at intraday extreme.", level="INFO")
-                    continue
-            if not is_trading_day:
-                log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but exchange session is closed ({session_desc}).", level="INFO")
-                continue
-            _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
-            if _allowed:
-                _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
-                _cal_target_exp = None
-                _cal_htag = None
-                _cal_close_reason = None
-                if os.getenv("ENABLE_CALENDAR_ROLL_W0_TO_W1", "false").lower() in ("true", "1", "yes"):
-                    _leg_exp = str(leg.get("expiry_date") or "")[:10]
-                    try:
-                        _leg_dte = (datetime.strptime(_leg_exp, "%Y-%m-%d").date() - get_ist_now().date()).days
-                    except Exception:
-                        _leg_dte = 5
-                    if _leg_dte <= 1 or _delta >= 0.40:
-                        _cal_target_exp = portfolio.get_next_horizon_expiry(_u_norm, _leg_exp)
-                        _cal_htag = "W1" if _u_norm == "NIFTY" else "M2"
-                        _cal_close_reason = f"ROLLED_CALENDAR_{_cal_htag}"
-                _roll_desc = f" -> Calendar {_cal_htag} ({_cal_target_exp})" if _cal_target_exp else ""
-                log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}{_roll_desc}...")
-                options_legs = portfolio.rebalance_or_roll_strangle(
-                    nifty_spot,
-                    banknifty_spot,
-                    underlying=_u_norm,
-                    option_types=[_ot],
-                    width_scale=effective_width_scale,
-                    target_expiry=_cal_target_exp,
-                    horizon_tag=_cal_htag,
-                    close_reason_override=_cal_close_reason,
-                )
-                _rolled_any = True
-            else:
-                log_telemetry("ANTI_CHURN_HOLD", f"Skipped rolling {_u_norm} {_ot}: {_reason} (Delta {_delta:.2f}, Dist {_dist:+.0f} pts).", level="INFO")
-
-        if _rolled_any:
-            try:
-                portfolio_greeks = options_greeks_engine.evaluate_portfolio_greeks(
-                    options_legs=options_legs,
-                    nifty_spot=nifty_spot,
-                    banknifty_spot=banknifty_spot,
-                    default_vix=live_vix_val
-                )
-                greeks_table_md = options_greeks_engine.render_markdown_greeks_table(portfolio_greeks)
-            except Exception:
-                pass
+    options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _run_phase_options_defense_and_rolls(
+        options_legs=options_legs,
+        feedback=feedback,
+        portfolio_greeks=portfolio_greeks,
+        self_healing=self_healing,
+        nifty_spot=nifty_spot,
+        banknifty_spot=banknifty_spot,
+        effective_width_scale=effective_width_scale,
+        nifty_tech=nifty_tech,
+        banknifty_tech=banknifty_tech,
+        is_trading_day=is_trading_day,
+        session_desc=session_desc,
+        live_vix_val=live_vix_val,
+        options_greeks_engine=options_greeks_engine,
+        feedback_loop=feedback_loop,
+    )
 
     # Compute live PCR (OI & Volume) and OI Max Pain from chain_data when populated
     live_pcr_oi = 1.15
