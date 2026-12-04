@@ -154,6 +154,15 @@ def refresh_mcp_bridge() -> bool:
         except Exception:
             pass
 
+        _now_dt = get_ist_now()
+        _today_str = _now_dt.strftime("%Y-%m-%d")
+        _now_iso = _now_dt.isoformat()
+        _prev_sec_ts = existing_data.get("section_timestamps") or {}
+
+        def _section_is_same_day(sec_name: str) -> bool:
+            ts_val = _prev_sec_ts.get(sec_name) or existing_data.get("timestamp", "")
+            return str(ts_val)[:10] == _today_str
+
         # 1. Resolve active instruments from portfolio database
         active_legs = portfolio.get_options_legs()
         opt_sym_map = {}
@@ -194,14 +203,16 @@ def refresh_mcp_bridge() -> bool:
         bnifty = remote_quotes.get("NSE:NIFTY BANK")
         nifty_ohlc = None
         bnifty_ohlc = None
-        gift_nifty = existing_data.get("gift_nifty")
+        gift_nifty = existing_data.get("gift_nifty") if _section_is_same_day("gift_nifty") else None
 
         stocks_ltp = {}
+        stocks_ltp_fresh = False
         for t in stock_tickers:
             inst = f"NSE:{t}"
             if inst in remote_quotes:
                 stocks_ltp[t] = float(remote_quotes[inst])
-            elif "stocks_ltp" in existing_data and t in existing_data["stocks_ltp"]:
+                stocks_ltp_fresh = True
+            elif _section_is_same_day("stocks_ltp") and "stocks_ltp" in existing_data and t in existing_data["stocks_ltp"]:
                 stocks_ltp[t] = float(existing_data["stocks_ltp"][t])
 
         options_data = {}
@@ -247,6 +258,7 @@ def refresh_mcp_bridge() -> bool:
                 for sym, close_px in bhav_quotes.items():
                     if sym not in remote_quotes and close_px > 0:
                         stocks_ltp[sym] = close_px
+                        stocks_ltp_fresh = True
             except Exception:
                 pass
 
@@ -264,6 +276,7 @@ def refresh_mcp_bridge() -> bool:
                 req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_NSE_HEADERS)
                 with opener.open(req_all, timeout=8) as resp_all:
                     data_all = json.loads(resp_all.read().decode("utf-8"))
+                from kite_mcp_server import parse_index_ohlc
                 for item in data_all.get("data", []):
                     idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
                     raw_val = item.get("last", item.get("lastPrice"))
@@ -274,24 +287,12 @@ def refresh_mcp_bridge() -> bool:
                                 if nifty is None:
                                     nifty = f_val
                                 if nifty_ohlc is None:
-                                    nifty_ohlc = {
-                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                        "close": f_val,
-                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                    }
+                                    nifty_ohlc = parse_index_ohlc(item, f_val)
                             elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY"):
                                 if bnifty is None:
                                     bnifty = f_val
                                 if bnifty_ohlc is None:
-                                    bnifty_ohlc = {
-                                        "open": float(str(item.get("open", f_val)).replace(",", "")),
-                                        "high": float(str(item.get("high", f_val)).replace(",", "")),
-                                        "low": float(str(item.get("low", f_val)).replace(",", "")),
-                                        "close": f_val,
-                                        "previousClose": float(str(item.get("previousClose", item.get("prev_close", f_val))).replace(",", ""))
-                                    }
+                                    bnifty_ohlc = parse_index_ohlc(item, f_val)
                         except ValueError:
                             pass
             except Exception:
@@ -339,14 +340,15 @@ def refresh_mcp_bridge() -> bool:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
 
         # 5. Live NIFTY Option Chain OI Matrix via Kite Remote MCP
-        option_chain_rows = existing_data.get("option_chain", [])
+        option_chain_rows = existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else []
+        fresh_chain = []
         try:
             from kite_mcp_server import fetch_nifty_option_chain_with_oi
             fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
             if fresh_chain:
                 prev_oi_map = {
                     (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                    for r in (existing_data.get("option_chain") or [])
+                    for r in (option_chain_rows or [])
                     if isinstance(r, dict)
                 }
                 for row in fresh_chain:
@@ -359,12 +361,13 @@ def refresh_mcp_bridge() -> bool:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
 
         # 5B. Live Stock-Specific F&O Futures Derivatives (Basis, CoC, OI Delta)
-        stock_deriv_map = existing_data.get("stock_derivatives", {})
+        stock_deriv_map = existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {}
+        fresh_sderiv = {}
         try:
             from kite_mcp_server import fetch_stock_futures_derivatives
             fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10)
             if fresh_sderiv:
-                prev_sd = existing_data.get("stock_derivatives") or {}
+                prev_sd = stock_deriv_map or {}
                 for t_sym, sd_row in fresh_sderiv.items():
                     if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
                         sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
@@ -373,37 +376,48 @@ def refresh_mcp_bridge() -> bool:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
 
         latency = round(time.time() - t0, 3)
-        _today_str = get_ist_now().strftime("%Y-%m-%d")
-        _same_day_cache = str(existing_data.get("timestamp", ""))[:10] == _today_str
+        options_data_fresh = bool(options_data)
+        cached_options_data = existing_data.get("options_data", {}) if _section_is_same_day("options_data") else {}
+        cached_stocks_ltp = existing_data.get("stocks_ltp", {}) if _section_is_same_day("stocks_ltp") else {}
+        section_timestamps = {
+            "indices": _prev_sec_ts.get("indices", existing_data.get("timestamp")) if used_stale_fallback else _now_iso,
+            "nifty_ohlc": _now_iso if nifty_ohlc else (_prev_sec_ts.get("nifty_ohlc") if _section_is_same_day("nifty_ohlc") else None),
+            "banknifty_ohlc": _now_iso if bnifty_ohlc else (_prev_sec_ts.get("banknifty_ohlc") if _section_is_same_day("banknifty_ohlc") else None),
+            "stocks_ltp": _now_iso if stocks_ltp_fresh else (_prev_sec_ts.get("stocks_ltp") if _section_is_same_day("stocks_ltp") and cached_stocks_ltp else None),
+            "options_data": _now_iso if options_data_fresh else (_prev_sec_ts.get("options_data") if _section_is_same_day("options_data") and cached_options_data else None),
+            "option_chain": _now_iso if fresh_chain else (_prev_sec_ts.get("option_chain") if _section_is_same_day("option_chain") and option_chain_rows else None),
+            "stock_derivatives": _now_iso if fresh_sderiv else (_prev_sec_ts.get("stock_derivatives") if _section_is_same_day("stock_derivatives") and stock_deriv_map else None),
+        }
         payload = {
             "nifty_50":    nifty,
             "bank_nifty":  bnifty,
-            "timestamp":   existing_data.get("timestamp", get_ist_now().isoformat()) if used_stale_fallback else get_ist_now().isoformat(),
+            "timestamp":   existing_data.get("timestamp", _now_iso) if used_stale_fallback else _now_iso,
+            "section_timestamps": section_timestamps,
             "source":      "STALE_BRIDGE_CACHE" if used_stale_fallback else "MCP_BRIDGE",
             "latency_sec": latency,
             "nifty_data":  {
                 "indexName":    "NIFTY 50",
                 "last":         nifty,
-                "nseTimestamp": get_ist_now().strftime("%d-%b-%Y %H:%M:%S"),
+                "nseTimestamp": _now_dt.strftime("%d-%b-%Y %H:%M:%S"),
             },
             "banknifty_data": {
                 "indexName":    "NIFTY BANK",
                 "last":         bnifty,
-                "nseTimestamp": get_ist_now().strftime("%d-%b-%Y %H:%M:%S"),
+                "nseTimestamp": _now_dt.strftime("%d-%b-%Y %H:%M:%S"),
             },
-            "nifty_ohlc":       nifty_ohlc or (existing_data.get("nifty_ohlc") if _same_day_cache else None),
-            "banknifty_ohlc":   bnifty_ohlc or (existing_data.get("banknifty_ohlc") if _same_day_cache else None),
-            "stocks_ltp":       stocks_ltp if stocks_ltp else existing_data.get("stocks_ltp", {}),
-            "options_data":     options_data if options_data else existing_data.get("options_data", {}),
+            "nifty_ohlc":       nifty_ohlc or (existing_data.get("nifty_ohlc") if _section_is_same_day("nifty_ohlc") else None),
+            "banknifty_ohlc":   bnifty_ohlc or (existing_data.get("banknifty_ohlc") if _section_is_same_day("banknifty_ohlc") else None),
+            "stocks_ltp":       stocks_ltp if stocks_ltp else cached_stocks_ltp,
+            "options_data":     options_data if options_data else cached_options_data,
             "option_chain":     option_chain_rows,
             "stock_derivatives": stock_deriv_map,
         }
-        if "market_breadth" in existing_data:
+        if _section_is_same_day("macro") and "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
         if gift_nifty is not None:
             payload["gift_nifty"] = gift_nifty
         for _mk in ("us_10y_change_bp", "brent_pct", "dxy_pct"):
-            if _mk in existing_data:
+            if _section_is_same_day("macro") and _mk in existing_data:
                 payload[_mk] = existing_data[_mk]
 
         with open(MCP_BRIDGE_PATH, "w", encoding="utf-8") as f:
@@ -1713,24 +1727,16 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     _, swing_sum = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
     _, heavy_sum = CanonicalReportAssembler.build_heavyweights_table(heavyweights)
 
-    # Movement from Open & Previous Close for Nifty & Bank Nifty
-    n_open = nifty_ohlc.get("open", nifty_spot) if nifty_ohlc else nifty_spot
-    n_prev = nifty_ohlc.get("previousClose", n_open) if nifty_ohlc else n_open
-    n_move_open_pts = round(nifty_spot - n_open, 2)
-    n_move_open_pct = round((n_move_open_pts / n_open) * 100.0, 2) if n_open > 0 else 0.0
-    n_move_prev_pts = round(nifty_spot - n_prev, 2)
-    n_move_prev_pct = round((n_move_prev_pts / n_prev) * 100.0, 2) if n_prev > 0 else 0.0
-    n_change_str = f"{n_move_prev_pts:+.2f} pts ({n_move_prev_pct:+.2f}%) vs Prev Close"
-    n_open_str = f"From Open: {n_move_open_pts:+.2f} pts ({n_move_open_pct:+.2f}%)"
+    # Movement from Open & Previous Close for Nifty & Bank Nifty (V-45: n/a when missing)
+    n_g = CanonicalReportAssembler.format_index_gap_strings(nifty_spot, nifty_ohlc)
+    n_open = n_g["open_val"]
+    n_move_open_pts, n_move_open_pct = n_g["open_diff"], n_g["open_diff_pct"]
+    n_change_str, n_open_str = n_g["change_str"], n_g["open_str"]
 
-    bn_open = banknifty_ohlc.get("open", banknifty_spot) if banknifty_ohlc else banknifty_spot
-    bn_prev = banknifty_ohlc.get("previousClose", bn_open) if banknifty_ohlc else bn_open
-    bn_move_open_pts = round(banknifty_spot - bn_open, 2)
-    bn_move_open_pct = round((bn_move_open_pts / bn_open) * 100.0, 2) if bn_open > 0 else 0.0
-    bn_move_prev_pts = round(banknifty_spot - bn_prev, 2)
-    bn_move_prev_pct = round((bn_move_prev_pts / bn_prev) * 100.0, 2) if bn_prev > 0 else 0.0
-    bn_change_str = f"{bn_move_prev_pts:+.2f} pts ({bn_move_prev_pct:+.2f}%) vs Prev Close"
-    bn_open_str = f"From Open: {bn_move_open_pts:+.2f} pts ({bn_move_open_pct:+.2f}%)"
+    bn_g = CanonicalReportAssembler.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
+    bn_open = bn_g["open_val"]
+    bn_move_open_pts, bn_move_open_pct = bn_g["open_diff"], bn_g["open_diff_pct"]
+    bn_change_str, bn_open_str = bn_g["change_str"], bn_g["open_str"]
 
     # Options detail string (Net Delta, Expected Daily Theta, Realized Net)
     opt_net_delta = portfolio_greeks.get("net_delta", 0.0) if portfolio_greeks else 0.0

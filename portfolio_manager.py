@@ -21,7 +21,7 @@ import argparse
 from datetime import datetime, date, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 
-from exchange_specs import current_lot_size
+from exchange_specs import current_lot_size, lot_size as contract_lot_size
 
 # Load .env configuration
 try:
@@ -1339,42 +1339,42 @@ class PortfolioManager:
                 days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
                 bs_fair = max(1.0, round(OptionGreeksEngine.black_scholes_price(u_spot, c_info["strike"], days/365.0, 0.07, 0.14, opt_t), 2))
             except Exception:
-                bs_fair = 42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0
+                bs_fair = None
 
             if inst and inst in live_quotes and live_quotes[inst] is not None and float(live_quotes[inst]) > 0:
                 q_val = float(live_quotes[inst])
                 if bs_fair and bs_fair > 15.0 and q_val < (bs_fair * 0.25):
-                    if require_live_quote:
-                        print(f"[QUOTE_FAILURE_SKIP] Suspicious illiquid quote ₹{q_val:.2f} vs BSM ₹{bs_fair:.2f} for {inst} — skipping entry/roll.")
-                        return None
-                    return bs_fair
+                    print(f"[QUOTE_FAILURE_SKIP] Suspicious illiquid quote ₹{q_val:.2f} vs BSM ₹{bs_fair:.2f} for {inst} — skipping entry/roll.")
+                    return None
                 return q_val
-            if require_live_quote:
-                print(f"[QUOTE_FAILURE_SKIP] Live Kite quote unavailable for {inst} — skipping entry/roll (never entering on BSM theoretical fallback).")
-                return None
-            return bs_fair or (42.0 if "NIFTY" in str(c_info.get("instrument_id", "")).upper() else 140.0)
+            print(f"[QUOTE_FAILURE_SKIP] Live Kite quote unavailable for {inst} — skipping entry/roll (never entering on theoretical/hardcoded fallback).")
+            return None
 
         resolved_pairs = set()
         if c_nce is not None:
             n_ce_prem = _get_entry_prem(c_nce, nifty_spot, "CE")
             if n_ce_prem is not None:
+                n_ce_lot = contract_lot_size("NIFTY", c_nce["expiry"])
                 resolved_pairs.add(("NIFTY", "CE"))
-                new_legs.append((f"Nifty {int(c_nce['strike']):,} CE", 75, n_ce_prem, n_ce_prem, n_ce_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_nce["expiry"], c_nce["strike"], "CE", 1, 75, c_nce.get("instrument_id", "")))
+                new_legs.append((f"Nifty {int(c_nce['strike']):,} CE", n_ce_lot, n_ce_prem, n_ce_prem, n_ce_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_nce["expiry"], c_nce["strike"], "CE", 1, n_ce_lot, c_nce.get("instrument_id", "")))
         if c_npe is not None:
             n_pe_prem = _get_entry_prem(c_npe, nifty_spot, "PE")
             if n_pe_prem is not None:
+                n_pe_lot = contract_lot_size("NIFTY", c_npe["expiry"])
                 resolved_pairs.add(("NIFTY", "PE"))
-                new_legs.append((f"Nifty {int(c_npe['strike']):,} PE", 75, n_pe_prem, n_pe_prem, n_pe_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_npe["expiry"], c_npe["strike"], "PE", 1, 75, c_npe.get("instrument_id", "")))
+                new_legs.append((f"Nifty {int(c_npe['strike']):,} PE", n_pe_lot, n_pe_prem, n_pe_prem, n_pe_prem, 150000.0, "ACTIVE", "ACTIVE", now_str, "NIFTY", c_npe["expiry"], c_npe["strike"], "PE", 1, n_pe_lot, c_npe.get("instrument_id", "")))
         if c_bnce is not None:
             bn_ce_prem = _get_entry_prem(c_bnce, banknifty_spot, "CE")
             if bn_ce_prem is not None:
+                bn_ce_lot = contract_lot_size("BANKNIFTY", c_bnce["expiry"])
                 resolved_pairs.add(("BANKNIFTY", "CE"))
-                new_legs.append((f"Bank Nifty {int(c_bnce['strike']):,} CE", 30, bn_ce_prem, bn_ce_prem, bn_ce_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnce["expiry"], c_bnce["strike"], "CE", 1, 30, c_bnce.get("instrument_id", "")))
+                new_legs.append((f"Bank Nifty {int(c_bnce['strike']):,} CE", bn_ce_lot, bn_ce_prem, bn_ce_prem, bn_ce_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnce["expiry"], c_bnce["strike"], "CE", 1, bn_ce_lot, c_bnce.get("instrument_id", "")))
         if c_bnpe is not None:
             bn_pe_prem = _get_entry_prem(c_bnpe, banknifty_spot, "PE")
             if bn_pe_prem is not None:
+                bn_pe_lot = contract_lot_size("BANKNIFTY", c_bnpe["expiry"])
                 resolved_pairs.add(("BANKNIFTY", "PE"))
-                new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", 30, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, 30, c_bnpe.get("instrument_id", "")))
+                new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", bn_pe_lot, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, bn_pe_lot, c_bnpe.get("instrument_id", "")))
 
         if not new_legs:
             return self.get_options_legs()
