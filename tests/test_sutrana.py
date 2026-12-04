@@ -3845,6 +3845,71 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("NO DATA: no actions", push_deg)
         self.assertIn("NO DATA: no actions", md_deg)
 
+    def test_98_wp_c_distribution_models_and_champion_challenger(self):
+        """ENH-16 WP-C: 6 shadow quantile models, real-bars requirement, reliability statement, and champion-challenger gate."""
+        from forecast_engine import ForecastEngine
+
+        # 1. Refuses without real daily_bars unless synthetic=True
+        with self.assertRaises(ValueError):
+            ForecastEngine.run_distribution_walkforward_backtest(daily_bars=None, synthetic=False)
+
+        # 2. Synthetic smoke test labels SYNTHETIC SMOKE TEST and evaluates all 6 shadow models
+        res = ForecastEngine.run_distribution_walkforward_backtest(synthetic=True, n_years=2, seed=42)
+        self.assertEqual(res["run_type"], "SYNTHETIC_SMOKE_TEST")
+        self.assertIn("SYNTHETIC SMOKE TEST", res["run_label"])
+        for m in ("vix_implied", "ewma", "har_rv", "garch_11", "blend_iv_rv", "gap_challenger"):
+            self.assertIn(m, res["models"])
+            self.assertIn("mean_pinball_loss", res["models"][m])
+            self.assertIn("coverage_90_pct", res["models"][m])
+        self.assertIn("stated 90% band covered", res["reliability_statement"])
+
+        # 3. Single-point quantile forecast orders q05 < q25 < q50 < q75 < q95
+        qs = ForecastEngine.forecast_move_quantiles(25000.0, 14.5, [24800.0 + i * 10 for i in range(40)])
+        for m, q in qs.items():
+            self.assertLess(q["q05"], q["q25"])
+            self.assertLess(q["q25"], q["q50"])
+            self.assertLess(q["q50"], q["q75"])
+            self.assertLess(q["q75"], q["q95"])
+
+    def test_99_wp_h_governance_scorecard_and_decision_log(self):
+        """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
+        import tempfile
+        from forecast_engine import ForecastEngine
+        from portfolio_manager import PortfolioManager
+
+        # 1. learning_enabled is False when thresholds are NOT met
+        sc_off = ForecastEngine.build_governance_scorecard(
+            dist_backtest={"n_oos": 100, "headline_allowed": False, "outcome": "NO_MODEL_BEATS_BASELINE"},
+            horizon_stats=[{"underlying": "NIFTY", "horizon_tag": "W1", "promotion_ready": False}],
+        )
+        self.assertFalse(sc_off["distribution_forecast"]["learning_enabled"])
+        self.assertFalse(sc_off["horizon_book"]["learning_enabled"])
+        self.assertFalse(sc_off["overall_learning_enabled"])
+
+        # 2. learning_enabled flips to True ONLY when committed thresholds are met
+        sc_on = ForecastEngine.build_governance_scorecard(
+            dist_backtest={"n_oos": 260, "headline_allowed": True, "champion": "blend_iv_rv", "outcome": "CHAMPION:blend_iv_rv"},
+            horizon_stats=[{"underlying": "NIFTY", "horizon_tag": "W1", "promotion_ready": True}],
+        )
+        self.assertTrue(sc_on["distribution_forecast"]["learning_enabled"])
+        self.assertTrue(sc_on["horizon_book"]["learning_enabled"])
+        self.assertTrue(sc_on["overall_learning_enabled"])
+
+        # 3. decision_log table stores replayable inputs & actions in temp DB
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "wp_h.db"))
+            row_id = pm.record_decision_log(
+                trading_date="2026-12-04",
+                timestamp="11:30 AM",
+                model_versions="Black-76|GARCH(1,1)",
+                inputs_dict={"nifty_spot": 25500.0, "vix": 14.2},
+                actions_list=[{"action": "HOLD", "instrument": "NIFTY"}],
+            )
+            self.assertGreater(row_id, 0)
+            logs = pm.get_decision_logs(trading_date="2026-12-04")
+            self.assertEqual(len(logs), 1)
+            self.assertIn("25500.0", logs[0]["inputs_json"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

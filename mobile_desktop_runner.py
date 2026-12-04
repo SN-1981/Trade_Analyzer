@@ -2247,6 +2247,8 @@ def _run_phase_render_and_dispatch(
     volatility_context: Optional[Dict[str, Any]] = None,
 ) -> None:
     """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
+    from forecast_engine import ForecastEngine
+    _gov_sc = ForecastEngine.build_governance_scorecard(horizon_stats=horizon_feedback_stats)
     try:
         report_md, push_alert = CanonicalReportAssembler.assemble_report(
             timestamp_str=timestamp_str,
@@ -2275,6 +2277,7 @@ def _run_phase_render_and_dispatch(
             horizon_feedback_stats=horizon_feedback_stats,
             data_health_slos=portfolio.compute_data_health_slos(current_date_str),
             volatility_context=volatility_context,
+            governance_scorecard=_gov_sc,
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -2462,6 +2465,17 @@ def _run_phase_render_and_dispatch(
 
     with open("current_interval.html", "w", encoding="utf-8") as f:
         f.write(html_content)
+
+    try:
+        portfolio.record_decision_log(
+            trading_date=current_date_str,
+            timestamp=timestamp_str,
+            model_versions="Black-76|GARCH(1,1)|WP-C-Shadow",
+            inputs_dict={"nifty_spot": nifty_spot, "banknifty_spot": banknifty_spot, "vix": macro.get("india_vix"), "learning_enabled": _gov_sc.get("overall_learning_enabled")},
+            actions_list=[{"push_alert": push_alert}],
+        )
+    except (ValueError, TypeError, OSError) as _dle:
+        _logger.debug("decision_log skipped: %s", _dle)
 
     _run_phase_distribute(
         timestamp_str=timestamp_str,

@@ -1396,6 +1396,7 @@ class CanonicalReportAssembler:
         opt_sum: Dict[str, Any],
         swing_sum: Dict[str, Any],
         push_summary_note: str,
+        governance_scorecard: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """ENH-16 WP-E: Builds Tier 1 (<=200B action-first push) and Tier 2 (one-screen action-first summary)."""
         pg_legs = (portfolio_greeks or {}).get("legs", []) if isinstance(portfolio_greeks, dict) else []
@@ -1496,6 +1497,10 @@ class CanonicalReportAssembler:
         else:
             fc_line = "`n=0` (un-evaluated)"
 
+        gov = governance_scorecard or {}
+        learn_flag = bool(gov.get("overall_learning_enabled", False))
+        fc_line += f" | **Learning Enabled:** `{learn_flag}`"
+
         actions_table = (
             "| Instrument | Action | Rule Trigger | Trigger Level | ₹ at Stake |\n"
             "| :--- | :---: | :--- | :--- | :---: |\n"
@@ -1548,6 +1553,7 @@ class CanonicalReportAssembler:
         horizon_feedback_stats: Optional[List[Dict[str, Any]]] = None,
         data_health_slos: Optional[Dict[str, Any]] = None,
         volatility_context: Optional[Dict[str, Any]] = None,
+        governance_scorecard: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1651,6 +1657,7 @@ class CanonicalReportAssembler:
             opt_sum=opt_sum,
             swing_sum=swing_sum,
             push_summary_note=push_summary_note,
+            governance_scorecard=governance_scorecard,
         )
         byte_len = len(push_msg.encode("utf-8"))
 
