@@ -2151,6 +2151,279 @@ def _run_phase_forecasts_and_paper_horizons(
     return latest_forecast, rolling_metrics, fwd_strikes_analysis, fwd_learning_stats, paper_horizon_legs, horizon_feedback_stats, horizon_fb_eval, options_legs
 
 
+def _run_phase_render_and_dispatch(
+    timestamp_str: str,
+    interval_num: int,
+    nifty_spot: float,
+    banknifty_spot: float,
+    options_legs: List[Dict[str, Any]],
+    heavyweights: List[Dict[str, Any]],
+    swing_assets: List[Dict[str, Any]],
+    macro: Dict[str, Any],
+    base_push_note: str,
+    data_source_label: str,
+    data_is_stale: bool,
+    feedback_md: str,
+    nifty_ohlc: Dict[str, Any],
+    banknifty_ohlc: Dict[str, Any],
+    snapshot_dict: Dict[str, Any],
+    latest_forecast: Optional[Dict[str, Any]],
+    latest_eval: Optional[Dict[str, Any]],
+    rolling_metrics: Optional[Dict[str, Any]],
+    stock_decisions: List[Dict[str, Any]],
+    fwd_strikes_analysis: Optional[Dict[str, Any]],
+    fwd_learning_stats: Optional[Dict[str, Any]],
+    current_date_str: str,
+    feedback: Dict[str, Any],
+    paper_horizon_legs: List[Dict[str, Any]],
+    horizon_feedback_stats: List[Dict[str, Any]],
+    portfolio_greeks: Dict[str, Any],
+    tech_bundle: Dict[str, Any],
+    nifty_fut_val: float,
+    curr_nifty_oi: float,
+    n_basis: float,
+    active_thresholds: Dict[str, Any],
+    pre_market_audit: Optional[Dict[str, Any]],
+) -> None:
+    """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
+    try:
+        report_md, push_alert = CanonicalReportAssembler.assemble_report(
+            timestamp_str=timestamp_str,
+            interval_num=interval_num,
+            nifty_spot=nifty_spot,
+            banknifty_spot=banknifty_spot,
+            options_legs=options_legs,
+            heavyweights=heavyweights,
+            swing_assets=swing_assets,
+            macro_indicators=macro,
+            push_summary_note=base_push_note,
+            data_source_label=data_source_label,
+            feedback_markdown=feedback_md,
+            nifty_ohlc=nifty_ohlc,
+            banknifty_ohlc=banknifty_ohlc,
+            derivatives_snapshot=snapshot_dict,
+            forecast_data=latest_forecast,
+            forecast_eval=latest_eval,
+            rolling_forecast_metrics=rolling_metrics,
+            stock_decisions=stock_decisions,
+            forward_strikes_data=fwd_strikes_analysis,
+            forward_learning_stats=fwd_learning_stats,
+            realized_swings=portfolio.get_realized_swing_trades(current_date_str),
+            feedback=feedback,
+            paper_horizon_legs=paper_horizon_legs,
+            horizon_feedback_stats=horizon_feedback_stats,
+        )
+    except AssertionError as _ae:
+        log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
+        short_note = base_push_note[:80]
+        try:
+            report_md, push_alert = CanonicalReportAssembler.assemble_report(
+                timestamp_str=timestamp_str,
+                interval_num=interval_num,
+                nifty_spot=nifty_spot,
+                banknifty_spot=banknifty_spot,
+                options_legs=options_legs,
+                heavyweights=heavyweights,
+                swing_assets=swing_assets,
+                macro_indicators=macro,
+                push_summary_note=short_note,
+                data_source_label=data_source_label,
+                feedback_markdown=feedback_md,
+                nifty_ohlc=nifty_ohlc,
+                banknifty_ohlc=banknifty_ohlc,
+                derivatives_snapshot=snapshot_dict,
+                forecast_data=latest_forecast,
+                forecast_eval=latest_eval,
+                rolling_forecast_metrics=rolling_metrics,
+                stock_decisions=stock_decisions,
+                forward_strikes_data=fwd_strikes_analysis,
+                forward_learning_stats=fwd_learning_stats,
+                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
+            )
+        except AssertionError as _ae2:
+            log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
+            report_md, push_alert = CanonicalReportAssembler.assemble_report(
+                timestamp_str=timestamp_str,
+                interval_num=interval_num,
+                nifty_spot=nifty_spot,
+                banknifty_spot=banknifty_spot,
+                options_legs=options_legs,
+                heavyweights=heavyweights,
+                swing_assets=swing_assets,
+                macro_indicators=macro,
+                push_summary_note="OK",
+                data_source_label=data_source_label,
+                feedback_markdown=feedback_md,
+                nifty_ohlc=nifty_ohlc,
+                banknifty_ohlc=banknifty_ohlc,
+                derivatives_snapshot=snapshot_dict,
+                forecast_data=latest_forecast,
+                forecast_eval=latest_eval,
+                rolling_forecast_metrics=rolling_metrics,
+                stock_decisions=stock_decisions,
+                forward_strikes_data=fwd_strikes_analysis,
+                forward_learning_stats=fwd_learning_stats,
+                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
+            )
+
+    analyst = LLMMarketAnalyst(logger=log_telemetry)
+    llm_commentary = analyst.synthesize_interval(
+        report_md,
+        timestamp_str,
+        feedback_summary=feedback.get("summary")
+    )
+    report_md = report_md + llm_commentary
+
+    daily_dir = get_or_create_daily_output_dir()
+    time_tag = get_24h_time_tag(timestamp_str)
+    out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
+    out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
+    out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
+
+    with open(out_md, "w", encoding="utf-8") as f:
+        f.write(report_md)
+    size_md = round(os.path.getsize(out_md) / 1024, 1)
+    log_telemetry("FILE_WRITTEN", f"Saved Markdown Ledger: {out_md} ({size_md} KB)")
+
+    with open("current_interval.md", "w", encoding="utf-8") as f:
+        f.write(report_md)
+
+    _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(options_legs)
+    _, swing_sum = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
+    _, heavy_sum = CanonicalReportAssembler.build_heavyweights_table(heavyweights)
+
+    n_g = CanonicalReportAssembler.format_index_gap_strings(nifty_spot, nifty_ohlc)
+    n_open = n_g["open_val"]
+    n_move_open_pts, n_move_open_pct = n_g["open_diff"], n_g["open_diff_pct"]
+    n_change_str, n_open_str = n_g["change_str"], n_g["open_str"]
+
+    bn_g = CanonicalReportAssembler.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
+    bn_open = bn_g["open_val"]
+    bn_move_open_pts, bn_move_open_pct = bn_g["open_diff"], bn_g["open_diff_pct"]
+    bn_change_str, bn_open_str = bn_g["change_str"], bn_g["open_str"]
+
+    opt_net_delta = portfolio_greeks.get("net_delta", 0.0) if portfolio_greeks else 0.0
+    opt_daily_theta = portfolio_greeks.get("total_daily_theta", 0.0) if portfolio_greeks else 0.0
+    tot_realized_net = opt_sum.get("total_realized_net", 0.0)
+    options_detail_str = f"Net Δ: {opt_net_delta:+.1f} shs | Θ: +₹{opt_daily_theta:,.0f}/day | Realized: ₹{tot_realized_net:,.0f}"
+
+    sw_adv = sum(1 for s in swing_assets if float(s.get("current_spot", 0)) >= float(s.get("callout_price", s.get("entry_price", 0))))
+    sw_dec = len(swing_assets) - sw_adv
+    top_sw = "None"
+    top_gain = -999.0
+    for s in swing_assets:
+        sp = float(s.get("current_spot", 0))
+        ep = float(s.get("callout_price", s.get("entry_price", sp)))
+        if ep > 0:
+            g = ((sp - ep) / ep) * 100.0
+            if g > top_gain:
+                top_gain = g
+                top_sw = f"{s.get('ticker', '')} ({g:+.1f}%)"
+    swings_detail_str = f"Breadth: {sw_adv}🟢 {sw_dec}🔴 | Top: {top_sw}"
+
+    interval_kpis = {
+        "timestamp": timestamp_str,
+        "interval_num": interval_num,
+        "session_date": datetime.now().strftime("%A, %d-%B-%Y"),
+        "nifty_spot": nifty_spot,
+        "nifty_open": n_open,
+        "nifty_change": n_change_str,
+        "nifty_open_change": n_open_str,
+        "nifty_open_diff_pts": n_move_open_pts,
+        "nifty_open_diff_pct": n_move_open_pct,
+        "banknifty_spot": banknifty_spot,
+        "banknifty_open": bn_open,
+        "banknifty_change": bn_change_str,
+        "banknifty_open_change": bn_open_str,
+        "banknifty_open_diff_pts": bn_move_open_pts,
+        "banknifty_open_diff_pct": bn_move_open_pct,
+        "data_source": data_source_label,
+        "data_is_stale": data_is_stale,
+        "push_alert": push_alert,
+        "options_net": opt_sum.get("total_net", 0.0),
+        "options_gross": opt_sum.get("total_gross", 0.0),
+        "realized_swings": portfolio.get_realized_swing_trades(current_date_str),
+        "options_tax": opt_sum.get("total_tax", 0.0),
+        "options_roi": f"{opt_sum.get('net_roi_pct', 0.0):+.2f}%",
+        "options_detail": options_detail_str,
+        "swings_net": swing_sum.get("total_net", 0.0),
+        "swings_gross": swing_sum.get("total_gross", 0.0),
+        "swings_tax": swing_sum.get("total_tax", 0.0),
+        "swings_capital": swing_sum.get("total_capital", 0.0),
+        "swings_roi": f"{swing_sum.get('net_roi_pct', 0.0):+.2f}%",
+        "swings_detail": swings_detail_str,
+        "heavyweights_net": heavy_sum.get("total_net", 0.0),
+        "heavyweights_gross": heavy_sum.get("total_gross", 0.0),
+        "heavyweights_tax": heavy_sum.get("total_tax", 0.0),
+        "heavyweights_capital": heavy_sum.get("total_capital", 0.0),
+        "heavyweights_roi": f"{heavy_sum.get('net_roi_pct', 0.0):+.2f}%",
+        "portfolio_total_net": round(opt_sum.get("total_net", 0.0) + swing_sum.get("total_net", 0.0) + heavy_sum.get("total_net", 0.0), 2),
+        "portfolio_total_capital": round(opt_sum.get("total_margin", 0.0) + swing_sum.get("total_capital", 0.0) + heavy_sum.get("total_capital", 0.0), 2),
+        "heavyweights": heavyweights,
+        "options_legs": options_legs,
+        "swing_assets": swing_assets,
+        "inter_interval_feedback": feedback,
+        "technical_indicators": tech_bundle,
+        "options_greeks": portfolio_greeks,
+        "derivatives_snapshot": snapshot_dict,
+        "nifty_fut": nifty_fut_val,
+        "nifty_fut_oi": curr_nifty_oi,
+        "nifty_basis": n_basis,
+        "adaptive_thresholds": active_thresholds,
+        "stock_decisions": stock_decisions,
+        "forecast_data": latest_forecast,
+        "forecast_evaluation": latest_eval,
+        "rolling_forecast_metrics": rolling_metrics,
+        "pre_market_audit": pre_market_audit,
+        "paper_horizon_book": paper_horizon_legs,
+        "horizon_feedback_stats": horizon_feedback_stats,
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump(interval_kpis, f, indent=2)
+    size_json = round(os.path.getsize(out_json) / 1024, 1)
+    log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
+
+    with open("current_interval.json", "w", encoding="utf-8") as f:
+        json.dump(interval_kpis, f, indent=2)
+
+    html_content = convert_report_markdown_to_html(
+        report_md,
+        filename_hint=f"{timestamp_str} Report",
+        kpis=interval_kpis
+    )
+    with open(out_html, "w", encoding="utf-8") as f:
+        f.write(html_content)
+    size_html = round(os.path.getsize(out_html) / 1024, 1)
+    log_telemetry("FILE_WRITTEN", f"Saved Cockpit HTML: {out_html} ({size_html} KB)")
+
+    with open("current_interval.html", "w", encoding="utf-8") as f:
+        f.write(html_content)
+
+    _run_phase_distribute(
+        timestamp_str=timestamp_str,
+        interval_num=interval_num,
+        nifty_spot=nifty_spot,
+        banknifty_spot=banknifty_spot,
+        options_legs=options_legs,
+        swing_assets=swing_assets,
+        heavyweights=heavyweights,
+        data_source_label=data_source_label,
+        current_date_str=current_date_str,
+        push_alert=push_alert,
+        report_md=report_md,
+        html_content=html_content,
+        out_md=out_md,
+        out_html=out_html,
+        latest_eval=latest_eval,
+        latest_forecast=latest_forecast,
+        rolling_metrics=rolling_metrics,
+        pre_market_audit=pre_market_audit,
+        tech_bundle=tech_bundle,
+        stock_decisions=stock_decisions,
+    )
+
+
 def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
     """
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
@@ -2427,251 +2700,40 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         feedback_loop=feedback_loop,
     )
 
-    # FIX H9 — Wrap assemble_report in try/except AssertionError for push size overflow.
-    # On failure, truncate push_summary_note and retry once.
-    try:
-        report_md, push_alert = CanonicalReportAssembler.assemble_report(
-            timestamp_str=timestamp_str,
-            interval_num=interval_num,
-            nifty_spot=nifty_spot,
-            banknifty_spot=banknifty_spot,
-            options_legs=options_legs,
-            heavyweights=heavyweights,
-            swing_assets=swing_assets,
-            macro_indicators=macro,
-            push_summary_note=base_push_note,
-            data_source_label=data_source_label,
-            feedback_markdown=feedback_md,
-            nifty_ohlc=nifty_ohlc,
-            banknifty_ohlc=banknifty_ohlc,
-            derivatives_snapshot=snapshot_dict,
-            forecast_data=latest_forecast,
-            forecast_eval=latest_eval,
-            rolling_forecast_metrics=rolling_metrics,
-            stock_decisions=stock_decisions,
-            forward_strikes_data=fwd_strikes_analysis,
-            forward_learning_stats=fwd_learning_stats,
-            realized_swings=portfolio.get_realized_swing_trades(current_date_str),
-            feedback=feedback,
-            paper_horizon_legs=paper_horizon_legs,
-            horizon_feedback_stats=horizon_feedback_stats,
-        )
-    except AssertionError as _ae:
-        log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
-        # Truncate push_summary_note to ≤80 chars to give assembler room to fit ≤200 bytes
-        short_note = base_push_note[:80]
-        try:
-            report_md, push_alert = CanonicalReportAssembler.assemble_report(
-                timestamp_str=timestamp_str,
-                interval_num=interval_num,
-                nifty_spot=nifty_spot,
-                banknifty_spot=banknifty_spot,
-                options_legs=options_legs,
-                heavyweights=heavyweights,
-                swing_assets=swing_assets,
-                macro_indicators=macro,
-                push_summary_note=short_note,
-                data_source_label=data_source_label,
-                feedback_markdown=feedback_md,
-                nifty_ohlc=nifty_ohlc,
-                banknifty_ohlc=banknifty_ohlc,
-                derivatives_snapshot=snapshot_dict,
-                forecast_data=latest_forecast,
-                forecast_eval=latest_eval,
-                rolling_forecast_metrics=rolling_metrics,
-                stock_decisions=stock_decisions,
-                forward_strikes_data=fwd_strikes_analysis,
-                forward_learning_stats=fwd_learning_stats,
-                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
-            )
-        except AssertionError as _ae2:
-            log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
-            report_md, push_alert = CanonicalReportAssembler.assemble_report(
-                timestamp_str=timestamp_str,
-                interval_num=interval_num,
-                nifty_spot=nifty_spot,
-                banknifty_spot=banknifty_spot,
-                options_legs=options_legs,
-                heavyweights=heavyweights,
-                swing_assets=swing_assets,
-                macro_indicators=macro,
-                push_summary_note="OK",
-                data_source_label=data_source_label,
-                feedback_markdown=feedback_md,
-                nifty_ohlc=nifty_ohlc,
-                banknifty_ohlc=banknifty_ohlc,
-                derivatives_snapshot=snapshot_dict,
-                forecast_data=latest_forecast,
-                forecast_eval=latest_eval,
-                rolling_forecast_metrics=rolling_metrics,
-                stock_decisions=stock_decisions,
-                forward_strikes_data=fwd_strikes_analysis,
-                forward_learning_stats=fwd_learning_stats,
-                realized_swings=portfolio.get_realized_swing_trades(current_date_str)
-            )
-
-    # 4. LLM Qualitative Layer with telemetry & Adaptive Feedback
-    analyst = LLMMarketAnalyst(logger=log_telemetry)
-    llm_commentary = analyst.synthesize_interval(
-        report_md, 
-        timestamp_str, 
-        feedback_summary=feedback.get("summary")
-    )
-    report_md = report_md + llm_commentary
-
-    daily_dir = get_or_create_daily_output_dir()
-    time_tag = get_24h_time_tag(timestamp_str)
-    out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
-    out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
-    out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
-
-    with open(out_md, "w", encoding="utf-8") as f:
-        f.write(report_md)
-    size_md = round(os.path.getsize(out_md) / 1024, 1)
-    log_telemetry("FILE_WRITTEN", f"Saved Markdown Ledger: {out_md} ({size_md} KB)")
-    
-    with open("current_interval.md", "w", encoding="utf-8") as f:
-        f.write(report_md)
-
-    # Phase C1: Structured JSON Interval Emission
-    _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(options_legs)
-    _, swing_sum = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
-    _, heavy_sum = CanonicalReportAssembler.build_heavyweights_table(heavyweights)
-
-    # Movement from Open & Previous Close for Nifty & Bank Nifty (V-45: n/a when missing)
-    n_g = CanonicalReportAssembler.format_index_gap_strings(nifty_spot, nifty_ohlc)
-    n_open = n_g["open_val"]
-    n_move_open_pts, n_move_open_pct = n_g["open_diff"], n_g["open_diff_pct"]
-    n_change_str, n_open_str = n_g["change_str"], n_g["open_str"]
-
-    bn_g = CanonicalReportAssembler.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
-    bn_open = bn_g["open_val"]
-    bn_move_open_pts, bn_move_open_pct = bn_g["open_diff"], bn_g["open_diff_pct"]
-    bn_change_str, bn_open_str = bn_g["change_str"], bn_g["open_str"]
-
-    # Options detail string (Net Delta, Expected Daily Theta, Realized Net)
-    opt_net_delta = portfolio_greeks.get("net_delta", 0.0) if portfolio_greeks else 0.0
-    opt_daily_theta = portfolio_greeks.get("total_daily_theta", 0.0) if portfolio_greeks else 0.0
-    tot_realized_net = opt_sum.get("total_realized_net", 0.0)
-    options_detail_str = f"Net Δ: {opt_net_delta:+.1f} shs | Θ: +₹{opt_daily_theta:,.0f}/day | Realized: ₹{tot_realized_net:,.0f}"
-
-    # Swings detail string (Breadth, Top Mover)
-    sw_adv = sum(1 for s in swing_assets if float(s.get("current_spot", 0)) >= float(s.get("callout_price", s.get("entry_price", 0))))
-    sw_dec = len(swing_assets) - sw_adv
-    top_sw = "None"
-    top_gain = -999.0
-    for s in swing_assets:
-        sp = float(s.get("current_spot", 0))
-        ep = float(s.get("callout_price", s.get("entry_price", sp)))
-        if ep > 0:
-            g = ((sp - ep) / ep) * 100.0
-            if g > top_gain:
-                top_gain = g
-                top_sw = f"{s.get('ticker', '')} ({g:+.1f}%)"
-    swings_detail_str = f"Breadth: {sw_adv}🟢 {sw_dec}🔴 | Top: {top_sw}"
-
-    interval_kpis = {
-        "timestamp": timestamp_str,
-        "interval_num": interval_num,
-        "session_date": datetime.now().strftime("%A, %d-%B-%Y"),
-        "nifty_spot": nifty_spot,
-        "nifty_open": n_open,
-        "nifty_change": n_change_str,
-        "nifty_open_change": n_open_str,
-        "nifty_open_diff_pts": n_move_open_pts,
-        "nifty_open_diff_pct": n_move_open_pct,
-        "banknifty_spot": banknifty_spot,
-        "banknifty_open": bn_open,
-        "banknifty_change": bn_change_str,
-        "banknifty_open_change": bn_open_str,
-        "banknifty_open_diff_pts": bn_move_open_pts,
-        "banknifty_open_diff_pct": bn_move_open_pct,
-        "data_source": data_source_label,
-        "data_is_stale": data_is_stale,
-        "push_alert": push_alert,
-        "options_net": opt_sum.get("total_net", 0.0),
-        "options_gross": opt_sum.get("total_gross", 0.0),
-        "realized_swings": portfolio.get_realized_swing_trades(current_date_str),
-        "options_tax": opt_sum.get("total_tax", 0.0),
-        "options_roi": f"{opt_sum.get('net_roi_pct', 0.0):+.2f}%",
-        "options_detail": options_detail_str,
-        "swings_net": swing_sum.get("total_net", 0.0),
-        "swings_gross": swing_sum.get("total_gross", 0.0),
-        "swings_tax": swing_sum.get("total_tax", 0.0),
-        "swings_capital": swing_sum.get("total_capital", 0.0),
-        "swings_roi": f"{swing_sum.get('net_roi_pct', 0.0):+.2f}%",
-        "swings_detail": swings_detail_str,
-        "heavyweights_net": heavy_sum.get("total_net", 0.0),
-        "heavyweights_gross": heavy_sum.get("total_gross", 0.0),
-        "heavyweights_tax": heavy_sum.get("total_tax", 0.0),
-        "heavyweights_capital": heavy_sum.get("total_capital", 0.0),
-        "heavyweights_roi": f"{heavy_sum.get('net_roi_pct', 0.0):+.2f}%",
-        "portfolio_total_net": round(opt_sum.get("total_net", 0.0) + swing_sum.get("total_net", 0.0) + heavy_sum.get("total_net", 0.0), 2),
-        "portfolio_total_capital": round(opt_sum.get("total_margin", 0.0) + swing_sum.get("total_capital", 0.0) + heavy_sum.get("total_capital", 0.0), 2),
-        "heavyweights": heavyweights,
-        "options_legs": options_legs,
-        "swing_assets": swing_assets,
-        "inter_interval_feedback": feedback,
-        "technical_indicators": tech_bundle,
-        "options_greeks": portfolio_greeks,
-        "derivatives_snapshot": snapshot_dict,
-        "nifty_fut": nifty_fut_val,
-        "nifty_fut_oi": curr_nifty_oi,
-        "nifty_basis": n_basis,
-        "adaptive_thresholds": active_thresholds,
-        "stock_decisions": stock_decisions,
-        "forecast_data": latest_forecast,
-        "forecast_evaluation": latest_eval,
-        "rolling_forecast_metrics": rolling_metrics,
-        "pre_market_audit": pre_market_audit,
-        "paper_horizon_book": paper_horizon_legs,
-        "horizon_feedback_stats": horizon_feedback_stats,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    with open(out_json, "w", encoding="utf-8") as f:
-        json.dump(interval_kpis, f, indent=2)
-    size_json = round(os.path.getsize(out_json) / 1024, 1)
-    log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
-
-    with open("current_interval.json", "w", encoding="utf-8") as f:
-        json.dump(interval_kpis, f, indent=2)
-
-    # Phase C2: Render Cockpit HTML using structured KPIs
-    html_content = convert_report_markdown_to_html(
-        report_md, 
-        filename_hint=f"{timestamp_str} Report",
-        kpis=interval_kpis
-    )
-    with open(out_html, "w", encoding="utf-8") as f:
-        f.write(html_content)
-    size_html = round(os.path.getsize(out_html) / 1024, 1)
-    log_telemetry("FILE_WRITTEN", f"Saved Cockpit HTML: {out_html} ({size_html} KB)")
-    
-    with open("current_interval.html", "w", encoding="utf-8") as f:
-        f.write(html_content)
-
-    # 5. Distribute phase (native push, V-40 event alerts, milestone email)
-    _run_phase_distribute(
+    # 6. Render MD/JSON/HTML artifacts and distribute alerts/email
+    _run_phase_render_and_dispatch(
         timestamp_str=timestamp_str,
         interval_num=interval_num,
         nifty_spot=nifty_spot,
         banknifty_spot=banknifty_spot,
         options_legs=options_legs,
-        swing_assets=swing_assets,
         heavyweights=heavyweights,
+        swing_assets=swing_assets,
+        macro=macro,
+        base_push_note=base_push_note,
         data_source_label=data_source_label,
-        current_date_str=current_date_str,
-        push_alert=push_alert,
-        report_md=report_md,
-        html_content=html_content,
-        out_md=out_md,
-        out_html=out_html,
-        latest_eval=latest_eval,
+        data_is_stale=data_is_stale,
+        feedback_md=feedback_md,
+        nifty_ohlc=nifty_ohlc,
+        banknifty_ohlc=banknifty_ohlc,
+        snapshot_dict=snapshot_dict,
         latest_forecast=latest_forecast,
+        latest_eval=latest_eval,
         rolling_metrics=rolling_metrics,
-        pre_market_audit=pre_market_audit,
-        tech_bundle=tech_bundle if "tech_bundle" in locals() else None,
         stock_decisions=stock_decisions,
+        fwd_strikes_analysis=fwd_strikes_analysis,
+        fwd_learning_stats=fwd_learning_stats,
+        current_date_str=current_date_str,
+        feedback=feedback,
+        paper_horizon_legs=paper_horizon_legs,
+        horizon_feedback_stats=horizon_feedback_stats,
+        portfolio_greeks=portfolio_greeks,
+        tech_bundle=tech_bundle,
+        nifty_fut_val=nifty_fut_val,
+        curr_nifty_oi=curr_nifty_oi,
+        n_basis=n_basis,
+        active_thresholds=active_thresholds,
+        pre_market_audit=pre_market_audit,
     )
 
 def convert_all_markdown_reports():
