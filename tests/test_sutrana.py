@@ -283,22 +283,25 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("bank_nifty", bridge)
 
     def test_12_email_trigger_criteria(self):
-        """Verifies that email notifications fire on scheduled milestones and during --test runs."""
-        from mobile_desktop_runner import EMAIL_SCHEDULE
+        """V-39: Verifies HH:MM set-membership email schedule matching and --test trigger."""
+        from mobile_desktop_runner import EMAIL_SCHEDULE, is_email_milestone
 
-        # 1. Scheduled milestones must include major checkpoints
+        # 1. Scheduled milestones must include major checkpoints and match every entry
         self.assertIn("08:45 PM", EMAIL_SCHEDULE)
         self.assertIn("09:02 AM", EMAIL_SCHEDULE)
         self.assertIn("03:30 PM", EMAIL_SCHEDULE)
+        for slot in EMAIL_SCHEDULE:
+            self.assertTrue(is_email_milestone(slot), f"Expected schedule slot {slot} to match")
+        self.assertTrue(is_email_milestone("15:30"))
 
         # 2. Test mode trigger evaluation
         test_args = ["mobile_desktop_runner.py", "--test"]
         force_test_flag = any(arg in test_args for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
         self.assertTrue(force_test_flag)
 
-        # 3. Off-schedule timestamp without --test should not email
-        off_schedule_time = "05:59 PM"
-        self.assertFalse(any(m in off_schedule_time for m in EMAIL_SCHEDULE))
+        # 3. Off-schedule timestamps (including 09:20 calibration & 05:59 PM) must not match
+        self.assertFalse(is_email_milestone("05:59 PM"))
+        self.assertFalse(is_email_milestone("09:20 AM"))
 
     def test_13_index_pillars_tax_and_options_directives(self):
         """Verifies Index Pillars taxation accounting and Options loss-cutting strike migration directives."""
@@ -2631,6 +2634,30 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertGreater(bt1["summary"]["total_forecasts"], 200)
         self.assertIsNotNone(bt1["summary"]["pinball_loss"])
         self.assertIsNotNone(bt1["summary"]["interval_coverage_pct"])
+
+    def test_72_v35_report_disclaimer_footer(self):
+        """V-35: Standing disclaimer footer present in both Markdown and HTML reports."""
+        from trading_automation_engine import CanonicalReportAssembler
+        from report_html_renderer import convert_report_markdown_to_html
+
+        md, _ = CanonicalReportAssembler.assemble_report(
+            timestamp_str="10:00 AM",
+            interval_num=4,
+            nifty_spot=25650.0,
+            banknifty_spot=63250.0,
+            options_legs=[],
+            heavyweights=[],
+            swing_assets=[],
+            macro_indicators={"india_vix": "14.5", "vix_source": "LIVE_MCP"},
+            data_source_label="MCP_BRIDGE",
+        )
+        self.assertIn("not investment advice", md)
+        self.assertIn("indicative estimates", md)
+        self.assertIn("Data Sources: MCP_BRIDGE", md)
+
+        html_out = convert_report_markdown_to_html(md)
+        self.assertIn("not investment advice", html_out)
+        self.assertIn("indicative estimates", html_out)
 
 
 if __name__ == "__main__":

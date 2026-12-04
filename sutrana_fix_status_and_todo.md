@@ -657,9 +657,9 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 - [x] **V-23** ✅ Added `ForecastEngine.run_historical_walkforward_backtest` (multi-year causal walk-forward on Nifty daily series, fixed seed `42`, `726` out-of-sample days) and committed summary CSV/MD in `docs/backtests/nifty_walkforward_backtest.{csv,md}`. Verified: `test_71` (`71/71` OK).
 
 #### Phase 6: small clean-ups (V-39, V-35, V-36)
-- [ ] **V-39** parse `HH:MM` and test membership in a set instead of substring matching (`mobile_desktop_runner.py` ~1833-1837); decide deliberately whether the 09:20 calibration milestone emails; update `tests/test_sutrana.py` ~283-297.
-- [ ] **V-35** add the standing disclaimer footer (model output, not investment advice; costs and tax indicative; data sources and model used) to the markdown and HTML reports.
-- [ ] **V-36** delete `execute_0845pm_analysis.py` (frozen 13-Nov narrative; nothing imports it).
+- [x] **V-39** ✅ Added `_normalize_hhmm` & `is_email_milestone` (`HH:MM` set membership in `mobile_desktop_runner.py`, replacing substring matching); kept `09:20 AM` excluded pending user confirmation on schedule changes. Verified: `test_12` (`72/72` OK in `4.157s`).
+- [x] **V-35** ✅ Added standing disclaimer footer (model output, not investment advice; indicative costs/tax; data sources & models used) to both Markdown (`trading_automation_engine.py`) and HTML (`report_html_renderer.py`). Verified: `test_72` (`72/72` OK).
+- [ ] **V-36** ⚠️ Verified zero imports of `execute_0845pm_analysis.py` (`Select-String` returned 0 matches); awaiting user confirmation before deleting the file.
 
 #### Phase 7: alerts and push (V-40, V-41, V-42) — needs your channel decision
 - [ ] Decide the push channel (ntfy, Telegram or Pushover) and keep its token in `.env`.
