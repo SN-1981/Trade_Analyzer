@@ -1917,6 +1917,240 @@ def _run_phase_stocks_and_morning_reconcile(
     return active_thresholds, stock_decisions, swing_assets, latest_eval, pre_market_audit
 
 
+def _run_phase_forecasts_and_paper_horizons(
+    current_date_str: str,
+    timestamp_str: str,
+    interval_num: int,
+    time_tag: str,
+    latest_eval: Optional[Dict[str, Any]],
+    mcp_data: Dict[str, Any],
+    nifty_spot: float,
+    banknifty_spot: float,
+    nifty_fut_val: float,
+    n_basis: float,
+    heavyweights_confluence: Dict[str, Any],
+    fut_buildup: Dict[str, Any],
+    n_vwap_spread: float,
+    snapshot_dict: Dict[str, Any],
+    hist_closes: List[float],
+    live_vix_val: Optional[float],
+    is_trading_day: bool,
+    feedback: Dict[str, Any],
+    options_legs: List[Dict[str, Any]],
+    forecast_engine: Any,
+    feedback_loop: Any,
+) -> Tuple[
+    Optional[Dict[str, Any]],
+    Optional[Dict[str, Any]],
+    Optional[Dict[str, Any]],
+    Optional[Dict[str, Any]],
+    List[Dict[str, Any]],
+    List[Dict[str, Any]],
+    Dict[str, Any],
+    List[Dict[str, Any]],
+]:
+    """V-28: Generate overnight forecast, multi-horizon strike analysis, and ENH-14 paper horizon tracking."""
+    latest_forecast = None
+    rolling_metrics = portfolio.get_rolling_forecast_metrics(current_date_str)
+    bias_offset = (float(latest_eval["new_bias_offset"]) if latest_eval and latest_eval.get("new_bias_offset") is not None else None)
+    if bias_offset is None:
+        bias_offset = float(rolling_metrics.get("current_bias_offset", 0.0)) if rolling_metrics else 0.0
+
+    is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str) and ("--test" not in sys.argv)
+    if is_overnight_prod or "--test" in sys.argv:
+        macro_shifts = {
+            "us_10y_change_bp": float(mcp_data.get("us_10y_change_bp", 0.0) or 0.0),
+            "brent_pct": float(mcp_data.get("brent_pct", 0.0) or 0.0),
+            "dxy_pct": float(mcp_data.get("dxy_pct", 0.0) or 0.0),
+        }
+        gift_nifty_live = mcp_data.get("gift_nifty")
+        if not gift_nifty_live:
+            try:
+                from kite_mcp_server import query_nse_gift_nifty_mcp
+                gift_nifty_live = query_nse_gift_nifty_mcp(timeout=5)
+            except Exception:
+                gift_nifty_live = None
+
+        latest_forecast = forecast_engine.generate_overnight_gap_forecast(
+            nifty_spot=nifty_spot,
+            nifty_fut=nifty_fut_val,
+            basis=n_basis,
+            gift_nifty_price=gift_nifty_live,
+            global_macro=macro_shifts,
+            iv_skew=1.20,
+            rolling_bias_offset=bias_offset,
+            forecast_id=f"FCST_{current_date_str.replace('-', '')}_{time_tag}",
+            heavyweights_confluence=heavyweights_confluence,
+            futures_buildup=fut_buildup,
+            vwap_spread_pct=n_vwap_spread,
+            pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
+            close_series=hist_closes,
+            india_vix=live_vix_val,
+        )
+        try:
+            clean_pairs = portfolio.get_clean_eval_pairs(limit=30)
+            ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
+            if ols_cal:
+                latest_forecast["ols_calibration"] = ols_cal
+        except Exception:
+            pass
+
+        if is_overnight_prod:
+            try:
+                portfolio.record_forecast(latest_forecast)
+                log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
+            except Exception as _fge:
+                log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
+
+    fwd_strikes_analysis = None
+    fwd_learning_stats = None
+    _fresh_horizon_quotes: Dict[str, float] = {}
+    try:
+        due_fwd = portfolio.evaluate_due_forward_strike_forecasts(current_date_str, nifty_spot)
+        for _df in due_fwd:
+            log_telemetry(
+                "FWD_STRIKE_EVAL",
+                f"Evaluated {_df['horizon_label']} ({_df['target_expiry']}): Contained={_df['contained']} | Net={_df['realized_net_pts']:+.2f} pts"
+            )
+        fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
+        is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "09:20", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
+        _paper_enabled = os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes")
+        _existing_paper_open = portfolio.get_paper_horizon_legs(status="PAPER_OPEN") if _paper_enabled else []
+        _needs_paper_bootstrap = _paper_enabled and (not _existing_paper_open) and ("--test" not in sys.argv)
+        if (is_fwd_milestone or _needs_paper_bootstrap) and (is_trading_day or "--test" in sys.argv):
+            from kite_mcp_server import fetch_forward_horizon_chains
+            _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="NIFTY")
+            if _horizons:
+                _cycle_h = float((latest_forecast or {}).get("hurst_exponent") or (feedback.get("cycle_regime") or {}).get("hurst_exponent") or 0.5)
+                _daily_sig = float((latest_forecast or {}).get("daily_sigma") or 0.008)
+                fwd_strikes_analysis = forecast_engine.build_forward_horizon_analysis(
+                    spot_price=nifty_spot,
+                    horizons_data=_horizons,
+                    hurst_h=_cycle_h,
+                    daily_sigma=_daily_sig,
+                    safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
+                    india_vix=live_vix_val,
+                    underlying="NIFTY",
+                )
+                fwd_strikes_analysis["horizons_raw"] = _horizons
+                for _hl, _ho in _horizons.items():
+                    for _hr in (_ho.get("chain") or []):
+                        if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
+                            _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
+                if "--test" not in sys.argv:
+                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
+                        portfolio.record_forward_strike_forecast({
+                            "created_date": current_date_str,
+                            **_sf,
+                        })
+                fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
+                log_telemetry(
+                    "FWD_STRIKE_FORECAST",
+                    f"Generated {len(fwd_strikes_analysis.get('strike_forecasts', []))} forward strike horizons & "
+                    f"{len(fwd_strikes_analysis.get('far_walls', []))} M2/M3 institutional walls (Mult: {fwd_learning_stats.get('safety_multiplier', 1.0):.2f}x)"
+                )
+                if _paper_enabled:
+                    _h_map = {"WK1_NEXT": "W1", "M1_MONTHLY": "M1", "M2_FAR": "M2"}
+                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
+                        _ptag = _h_map.get(str(_sf.get("horizon_label", "")).upper())
+                        if _ptag:
+                            portfolio.open_paper_horizon_strangle(
+                                underlying="NIFTY",
+                                horizon_tag=_ptag,
+                                expiry_date=str(_sf.get("target_expiry", ""))[:10],
+                                ce_strike=float(_sf.get("ce_strike", 0.0)),
+                                ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
+                                pe_strike=float(_sf.get("pe_strike", 0.0)),
+                                pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
+                                ce_inst=str(_sf.get("ce_instrument") or ""),
+                                pe_inst=str(_sf.get("pe_instrument") or ""),
+                                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                            )
+            if _paper_enabled:
+                try:
+                    _bn_horizons = fetch_forward_horizon_chains(banknifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="BANKNIFTY")
+                    if _bn_horizons:
+                        _bn_fwd = forecast_engine.build_forward_horizon_analysis(
+                            spot_price=banknifty_spot,
+                            horizons_data=_bn_horizons,
+                            hurst_h=float((latest_forecast or {}).get("hurst_exponent") or 0.5),
+                            daily_sigma=0.010,
+                            safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
+                            india_vix=live_vix_val,
+                            underlying="BANKNIFTY",
+                        )
+                        for _hl, _ho in _bn_horizons.items():
+                            for _hr in (_ho.get("chain") or []):
+                                if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
+                                    _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
+                        for _sf in _bn_fwd.get("strike_forecasts", []):
+                            if str(_sf.get("horizon_label", "")).upper() == "M2_FAR":
+                                portfolio.open_paper_horizon_strangle(
+                                    underlying="BANKNIFTY",
+                                    horizon_tag="M2",
+                                    expiry_date=str(_sf.get("target_expiry", ""))[:10],
+                                    ce_strike=float(_sf.get("ce_strike", 0.0)),
+                                    ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
+                                    pe_strike=float(_sf.get("pe_strike", 0.0)),
+                                    pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
+                                    ce_inst=str(_sf.get("ce_instrument") or ""),
+                                    pe_inst=str(_sf.get("pe_instrument") or ""),
+                                    now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                                )
+                except Exception as _bnfe:
+                    log_telemetry("BN_FWD_STRIKE_WARN", f"Bank Nifty forward chain notice: {_bnfe}", level="WARN")
+    except Exception as _fwde:
+        log_telemetry("FWD_STRIKE_WARN", f"Forward strike analysis notice: {_fwde}", level="WARN")
+
+    paper_horizon_legs: List[Dict[str, Any]] = []
+    horizon_feedback_stats: List[Dict[str, Any]] = []
+    horizon_fb_eval: Dict[str, Any] = {}
+    if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
+        try:
+            _paper_quotes: Dict[str, float] = dict(_fresh_horizon_quotes)
+            for _pk, _pv in (mcp_data.get("paper_quotes") or {}).items():
+                if float(_pv or 0) > 0:
+                    _paper_quotes[str(_pk)] = float(_pv)
+            for _row in (mcp_data.get("option_chain") or []) + (mcp_data.get("banknifty_option_chain") or []):
+                if isinstance(_row, dict) and _row.get("instrument") and float(_row.get("ltp") or 0) > 0:
+                    _paper_quotes[str(_row["instrument"])] = float(_row["ltp"])
+            _closed_paper = portfolio.mark_and_manage_paper_horizon_legs(
+                quotes_by_inst=_paper_quotes,
+                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
+                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            for _cp_leg in _closed_paper:
+                log_telemetry("PAPER_HORIZON_EXIT", f"Closed {_cp_leg['name']} ({_cp_leg['exit_reason']})", level="INFO")
+            paper_horizon_legs = portfolio.get_paper_horizon_legs(status="PAPER_OPEN")
+            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            _comp_sc = float(((feedback.get("composite_regime") or {}).get("composite_score")) or 0.0)
+            horizon_fb_eval = feedback_loop.evaluate_horizon_feedback(
+                paper_legs=paper_horizon_legs,
+                active_legs=options_legs,
+                horizon_stats=horizon_feedback_stats,
+                vix_val=live_vix_val,
+                composite_score=_comp_sc,
+                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
+            )
+            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            for _psig in horizon_fb_eval.get("promotion_signals", []):
+                log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
+                if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
+                    _raw_cap = os.getenv("TOTAL_FNO_CAPITAL_CAP", "").strip()
+                    if _raw_cap:
+                        _prom = portfolio.promote_paper_horizon_to_active(
+                            _psig["horizon_tag"], _psig["underlying"],
+                            live_quote_map=_paper_quotes, capital_cap=float(_raw_cap),
+                        )
+                        if _prom:
+                            options_legs = portfolio.get_options_legs()
+                            log_telemetry("HORIZON_PROMOTED_ACTIVE", f"Graduated {len(_prom)} PAPER leg(s) on {_psig['underlying']} {_psig['horizon_tag']} to ACTIVE.", level="SUCCESS")
+        except Exception as _phe:
+            log_telemetry("PAPER_HORIZON_WARN", f"Paper horizon tracking notice: {_phe}", level="WARN")
+
+    return latest_forecast, rolling_metrics, fwd_strikes_analysis, fwd_learning_stats, paper_horizon_legs, horizon_feedback_stats, horizon_fb_eval, options_legs
+
+
 def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
     """
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
@@ -2159,213 +2393,39 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         forecast_engine=forecast_engine,
     )
 
-    # 5. Overnight Forecast Generation (08:45 PM / 20:45 / Interval #25 / Test Runs)
-    latest_forecast = None
-    rolling_metrics = portfolio.get_rolling_forecast_metrics(current_date_str)
-    bias_offset = (float(latest_eval["new_bias_offset"]) if latest_eval and latest_eval.get("new_bias_offset") is not None else None)
-    if bias_offset is None:
-        bias_offset = float(rolling_metrics.get("current_bias_offset", 0.0)) if rolling_metrics else 0.0
-
-    is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str) and ("--test" not in sys.argv)
-    if is_overnight_prod or "--test" in sys.argv:
-        # ENH-06: Source macro_shifts & GIFT Nifty from live feed (no hardcoded positive bias)
-        macro_shifts = {
-            "us_10y_change_bp": float(mcp_data.get("us_10y_change_bp", 0.0) or 0.0),
-            "brent_pct": float(mcp_data.get("brent_pct", 0.0) or 0.0),
-            "dxy_pct": float(mcp_data.get("dxy_pct", 0.0) or 0.0),
-        }
-        gift_nifty_live = mcp_data.get("gift_nifty")
-        if not gift_nifty_live:
-            try:
-                from kite_mcp_server import query_nse_gift_nifty_mcp
-                gift_nifty_live = query_nse_gift_nifty_mcp(timeout=5)
-            except Exception:
-                gift_nifty_live = None
-
-        latest_forecast = forecast_engine.generate_overnight_gap_forecast(
-            nifty_spot=nifty_spot,
-            nifty_fut=nifty_fut_val,
-            basis=n_basis,
-            gift_nifty_price=gift_nifty_live,
-            global_macro=macro_shifts,
-            iv_skew=1.20,
-            rolling_bias_offset=bias_offset,
-            forecast_id=f"FCST_{current_date_str.replace('-', '')}_{time_tag}",
-            heavyweights_confluence=heavyweights_confluence,
-            futures_buildup=fut_buildup,
-            vwap_spread_pct=n_vwap_spread,
-            pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
-            close_series=hist_closes,
-            india_vix=live_vix_val,
-        )
-        # ENH-09: Activate Walk-Forward OLS audit when >=5 clean eval pairs exist
-        try:
-            clean_pairs = portfolio.get_clean_eval_pairs(limit=30)
-            ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
-            if ols_cal:
-                latest_forecast["ols_calibration"] = ols_cal
-        except Exception:
-            pass
-
-        # ENH-05: Only persist to forecast_ledger on clean 20:45 production runs (never --test)
-        if is_overnight_prod:
-            try:
-                portfolio.record_forecast(latest_forecast)
-                log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
-            except Exception as _fge:
-                log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
-
-    # 5B. Forward Multi-Horizon Strike Forecast & 2-3M Institutional Walls (Additive — intraday untouched)
-    fwd_strikes_analysis = None
-    fwd_learning_stats = None
-    try:
-        due_fwd = portfolio.evaluate_due_forward_strike_forecasts(current_date_str, nifty_spot)
-        for _df in due_fwd:
-            log_telemetry(
-                "FWD_STRIKE_EVAL",
-                f"Evaluated {_df['horizon_label']} ({_df['target_expiry']}): Contained={_df['contained']} | Net={_df['realized_net_pts']:+.2f} pts"
-            )
-        fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
-        is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "09:20", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
-        _paper_enabled = os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes")
-        _existing_paper_open = portfolio.get_paper_horizon_legs(status="PAPER_OPEN") if _paper_enabled else []
-        _needs_paper_bootstrap = _paper_enabled and (not _existing_paper_open) and ("--test" not in sys.argv)
-        _fresh_horizon_quotes: Dict[str, float] = {}
-        if (is_fwd_milestone or _needs_paper_bootstrap) and (is_trading_day or "--test" in sys.argv):
-            from kite_mcp_server import fetch_forward_horizon_chains
-            _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="NIFTY")
-            if _horizons:
-                _cycle_h = float((latest_forecast or {}).get("hurst_exponent") or (feedback.get("cycle_regime") or {}).get("hurst_exponent") or 0.5)
-                _daily_sig = float((latest_forecast or {}).get("daily_sigma") or 0.008)
-                fwd_strikes_analysis = forecast_engine.build_forward_horizon_analysis(
-                    spot_price=nifty_spot,
-                    horizons_data=_horizons,
-                    hurst_h=_cycle_h,
-                    daily_sigma=_daily_sig,
-                    safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
-                    india_vix=live_vix_val,
-                    underlying="NIFTY",
-                )
-                fwd_strikes_analysis["horizons_raw"] = _horizons
-                for _hl, _ho in _horizons.items():
-                    for _hr in (_ho.get("chain") or []):
-                        if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
-                            _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
-                if "--test" not in sys.argv:
-                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
-                        portfolio.record_forward_strike_forecast({
-                            "created_date": current_date_str,
-                            **_sf,
-                        })
-                fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
-                log_telemetry(
-                    "FWD_STRIKE_FORECAST",
-                    f"Generated {len(fwd_strikes_analysis.get('strike_forecasts', []))} forward strike horizons & "
-                    f"{len(fwd_strikes_analysis.get('far_walls', []))} M2/M3 institutional walls (Mult: {fwd_learning_stats.get('safety_multiplier', 1.0):.2f}x)"
-                )
-                # ENH-14 Phase 2: Auto-open PAPER strangles on W1 / M1 / M2 from live forward quotes
-                if _paper_enabled:
-                    _h_map = {"WK1_NEXT": "W1", "M1_MONTHLY": "M1", "M2_FAR": "M2"}
-                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
-                        _ptag = _h_map.get(str(_sf.get("horizon_label", "")).upper())
-                        if _ptag:
-                            portfolio.open_paper_horizon_strangle(
-                                underlying="NIFTY",
-                                horizon_tag=_ptag,
-                                expiry_date=str(_sf.get("target_expiry", ""))[:10],
-                                ce_strike=float(_sf.get("ce_strike", 0.0)),
-                                ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
-                                pe_strike=float(_sf.get("pe_strike", 0.0)),
-                                pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
-                                ce_inst=str(_sf.get("ce_instrument") or ""),
-                                pe_inst=str(_sf.get("pe_instrument") or ""),
-                                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
-                            )
-            # Also fetch BANKNIFTY forward monthly/M2/M3 horizons for PAPER M2 tracking
-            if _paper_enabled:
-                try:
-                    _bn_horizons = fetch_forward_horizon_chains(banknifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="BANKNIFTY")
-                    if _bn_horizons:
-                        _bn_fwd = forecast_engine.build_forward_horizon_analysis(
-                            spot_price=banknifty_spot,
-                            horizons_data=_bn_horizons,
-                            hurst_h=float((latest_forecast or {}).get("hurst_exponent") or 0.5),
-                            daily_sigma=0.010,
-                            safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
-                            india_vix=live_vix_val,
-                            underlying="BANKNIFTY",
-                        )
-                        for _hl, _ho in _bn_horizons.items():
-                            for _hr in (_ho.get("chain") or []):
-                                if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
-                                    _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
-                        for _sf in _bn_fwd.get("strike_forecasts", []):
-                            if str(_sf.get("horizon_label", "")).upper() == "M2_FAR":
-                                portfolio.open_paper_horizon_strangle(
-                                    underlying="BANKNIFTY",
-                                    horizon_tag="M2",
-                                    expiry_date=str(_sf.get("target_expiry", ""))[:10],
-                                    ce_strike=float(_sf.get("ce_strike", 0.0)),
-                                    ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
-                                    pe_strike=float(_sf.get("pe_strike", 0.0)),
-                                    pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
-                                    ce_inst=str(_sf.get("ce_instrument") or ""),
-                                    pe_inst=str(_sf.get("pe_instrument") or ""),
-                                    now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
-                                )
-                except Exception as _bnfe:
-                    log_telemetry("BN_FWD_STRIKE_WARN", f"Bank Nifty forward chain notice: {_bnfe}", level="WARN")
-    except Exception as _fwde:
-        log_telemetry("FWD_STRIKE_WARN", f"Forward strike analysis notice: {_fwde}", level="WARN")
-
-    # ENH-14 Phase 2: Mark open PAPER horizon legs & run per-horizon feedback loop
-    paper_horizon_legs: List[Dict[str, Any]] = []
-    horizon_feedback_stats: List[Dict[str, Any]] = []
-    horizon_fb_eval: Dict[str, Any] = {}
-    if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
-        try:
-            _paper_quotes: Dict[str, float] = dict(_fresh_horizon_quotes)
-            for _pk, _pv in (mcp_data.get("paper_quotes") or {}).items():
-                if float(_pv or 0) > 0:
-                    _paper_quotes[str(_pk)] = float(_pv)
-            for _row in (mcp_data.get("option_chain") or []) + (mcp_data.get("banknifty_option_chain") or []):
-                if isinstance(_row, dict) and _row.get("instrument") and float(_row.get("ltp") or 0) > 0:
-                    _paper_quotes[str(_row["instrument"])] = float(_row["ltp"])
-            _closed_paper = portfolio.mark_and_manage_paper_horizon_legs(
-                quotes_by_inst=_paper_quotes,
-                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
-                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
-            )
-            for _cp_leg in _closed_paper:
-                log_telemetry("PAPER_HORIZON_EXIT", f"Closed {_cp_leg['name']} ({_cp_leg['exit_reason']})", level="INFO")
-            paper_horizon_legs = portfolio.get_paper_horizon_legs(status="PAPER_OPEN")
-            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
-            _comp_sc = float(((feedback.get("composite_regime") or {}).get("composite_score")) or 0.0)
-            horizon_fb_eval = feedback_loop.evaluate_horizon_feedback(
-                paper_legs=paper_horizon_legs,
-                active_legs=options_legs,
-                horizon_stats=horizon_feedback_stats,
-                vix_val=live_vix_val,
-                composite_score=_comp_sc,
-                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
-            )
-            # V-47: Closed paper trades are recorded inside mark_and_manage_paper_horizon_legs();
-            # never call record_horizon_feedback() on 15-minute open snapshots.
-            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
-            for _psig in horizon_fb_eval.get("promotion_signals", []):
-                log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
-                if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
-                    _raw_cap = os.getenv("TOTAL_FNO_CAPITAL_CAP", "").strip()
-                    if _raw_cap:
-                        _prom = portfolio.promote_paper_horizon_to_active(
-                            _psig["horizon_tag"], _psig["underlying"],
-                            live_quote_map=_paper_quotes, capital_cap=float(_raw_cap),
-                        )
-                        if _prom:
-                            options_legs = portfolio.get_options_legs()
-                            log_telemetry("HORIZON_PROMOTED_ACTIVE", f"Graduated {len(_prom)} PAPER leg(s) on {_psig['underlying']} {_psig['horizon_tag']} to ACTIVE.", level="SUCCESS")
-        except Exception as _phe:
-            log_telemetry("PAPER_HORIZON_WARN", f"Paper horizon tracking notice: {_phe}", level="WARN")
+    # 5-5B. Overnight forecast, multi-horizon strike analysis, & ENH-14 paper horizon tracking
+    (
+        latest_forecast,
+        rolling_metrics,
+        fwd_strikes_analysis,
+        fwd_learning_stats,
+        paper_horizon_legs,
+        horizon_feedback_stats,
+        horizon_fb_eval,
+        options_legs,
+    ) = _run_phase_forecasts_and_paper_horizons(
+        current_date_str=current_date_str,
+        timestamp_str=timestamp_str,
+        interval_num=interval_num,
+        time_tag=time_tag,
+        latest_eval=latest_eval,
+        mcp_data=mcp_data,
+        nifty_spot=nifty_spot,
+        banknifty_spot=banknifty_spot,
+        nifty_fut_val=nifty_fut_val,
+        n_basis=n_basis,
+        heavyweights_confluence=heavyweights_confluence,
+        fut_buildup=fut_buildup,
+        n_vwap_spread=n_vwap_spread,
+        snapshot_dict=snapshot_dict,
+        hist_closes=hist_closes,
+        live_vix_val=live_vix_val,
+        is_trading_day=is_trading_day,
+        feedback=feedback,
+        options_legs=options_legs,
+        forecast_engine=forecast_engine,
+        feedback_loop=feedback_loop,
+    )
 
     # FIX H9 — Wrap assemble_report in try/except AssertionError for push size overflow.
     # On failure, truncate push_summary_note and retry once.
