@@ -1321,6 +1321,57 @@ class CanonicalReportAssembler:
 
         return tech_radar_md, term_md, deriv_md, forecast_audit_md, forward_strikes_md
 
+    @staticmethod
+    def build_paper_horizon_table(
+        paper_legs: Optional[List[Dict[str, Any]]] = None,
+        horizon_stats: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """
+        ENH-14 Phase 2: Renders Table 2.3 (Paper / Shadow Multi-Horizon Tracker for W1/M1/M2).
+        Strictly isolated from Active F&O Margin & 31.20% Tax.
+        """
+        legs = paper_legs or []
+        stats = horizon_stats or []
+        if not legs and not stats:
+            return ""
+        lines = [
+            "#### TABLE 2.3 — PAPER / SHADOW MULTI-HORIZON TRACKER (`W1 / M1 / M2` — Excluded from Real F&O Margin & Tax)",
+            "| Contract | Horizon | Mode | Expiry | Qty | Entry → Curr (₹) | Decay % | Paper Gross (₹) | Status / Exit Reason |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+        ]
+        tot_paper_gross = 0.0
+        for leg in legs:
+            ep = float(leg.get("entry_prem") or 0.0)
+            cp = float(leg.get("curr_prem") or ep)
+            qty = int(leg.get("lot_qty") or leg.get("lot_size") or 0)
+            decay_pct = ((ep - cp) / ep) * 100.0 if ep > 0 else 0.0
+            gross = round((ep - cp) * qty, 2)
+            tot_paper_gross += gross
+            st = str(leg.get("status") or "PAPER_OPEN")
+            er = str(leg.get("exit_reason") or "").strip()
+            st_disp = f"`{st} ({er})`" if er else f"`{st}`"
+            lines.append(
+                f"| **{leg.get('name', '')}** | `{leg.get('horizon_tag', 'W1')}` | 🧪 `PAPER` | "
+                f"{str(leg.get('expiry_date', ''))[:10]} | {qty} | ₹{ep:.2f} → **₹{cp:.2f}** | "
+                f"{decay_pct:+.2f}% | **₹{gross:+,.2f}** | {st_disp} |"
+            )
+        if legs:
+            lines.append(
+                f"| **PAPER HORIZON TOTAL ({len(legs)} Legs)** | — | 🧪 `PAPER` | — | — | — | — | **₹{tot_paper_gross:+,.2f}** | `ISOLATED_FROM_REAL_TAX` |"
+            )
+        if stats:
+            stat_bits = []
+            for s in stats:
+                promo_tag = " 🚀`PROMOTE_READY`" if s.get("promotion_ready") else ""
+                stat_bits.append(
+                    f"`{s['underlying']} {s['horizon_tag']}`: Win {float(s.get('containment_win_rate', 0)):.0f}% "
+                    f"({int(s.get('sample_count', 0))}n) | AvgDecay {float(s.get('avg_decay_pct', 0)):+.1f}% | Mult {float(s.get('safety_multiplier', 1.0)):.2f}x{promo_tag}"
+                )
+            lines.append("")
+            lines.append("* **Horizon Learning Loop:** " + " • ".join(stat_bits))
+        lines.append("")
+        return "\n".join(lines)
+
     @classmethod
     def assemble_report(
         cls,
@@ -1346,7 +1397,9 @@ class CanonicalReportAssembler:
         forward_strikes_data: Optional[Dict[str, Any]] = None,
         forward_learning_stats: Optional[Dict[str, Any]] = None,
         realized_swings: Optional[List[Dict[str, Any]]] = None,
-        feedback: Optional[Dict[str, Any]] = None
+        feedback: Optional[Dict[str, Any]] = None,
+        paper_horizon_legs: Optional[List[Dict[str, Any]]] = None,
+        horizon_feedback_stats: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1497,6 +1550,8 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 {opt_table}
 * **Combined Options Book:** Margin: **₹{opt_sum['total_margin']:,.0f}** | Active MTM Net: **{opt_net_str}** | Realized Closed Net: **{realized_net_str}** | **Session F&O Net Take-Home: {comb_fno_net_str}**
+
+{cls.build_paper_horizon_table(paper_horizon_legs, horizon_feedback_stats)}
 
 ---
 

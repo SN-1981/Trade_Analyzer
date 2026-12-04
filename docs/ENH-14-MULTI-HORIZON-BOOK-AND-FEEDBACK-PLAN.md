@@ -62,7 +62,7 @@ To ensure profitable opportunities on `W1`, `M1`, and `M2` are never missed as d
   - Idempotent migration adding `horizon_tag` & `execution_mode` to `options_legs` / `options_realized_trades`, plus `paper_horizon_legs` & `horizon_feedback_stats` tables.
 - **Test (`test_80`):** Verify schema migration preserves existing `W0` legs, Table 4 renders explicit mode badges and live forward-chain OI when present, and falls back cleanly without breaking `test_01..test_79`.
 
-### Phase 2 — Paper/Shadow Horizon Engine (`W1`, `M1`, `M2`) & Embedded Feedback Loop
+### Phase 2 — Paper/Shadow Horizon Engine (`W1`, `M1`, `M2`) & Embedded Feedback Loop (`COMPLETE`)
 - **`portfolio_manager.py` & `mobile_desktop_runner.py`:**
   - Auto-open `PAPER` strangles on `W1` (`WK1_NEXT`) and `M1` (`M1_MONTHLY`) (and optional `M2` benchmark) using live Kite option-chain quotes from `build_forward_horizon_analysis()` (strictly skipping if live quote is absent — never synthetic).
   - Mark `paper_horizon_legs` to live Kite quotes every 15m; auto-exit at `50%` credit harvest, `2.0x` hard stop, or expiry settlement.

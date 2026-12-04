@@ -2110,8 +2110,68 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                     f"Generated {len(fwd_strikes_analysis.get('strike_forecasts', []))} forward strike horizons & "
                     f"{len(fwd_strikes_analysis.get('far_walls', []))} M2/M3 institutional walls (Mult: {fwd_learning_stats.get('safety_multiplier', 1.0):.2f}x)"
                 )
+                # ENH-14 Phase 2: Auto-open PAPER strangles on W1 / M1 / M2 from live forward quotes
+                if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
+                    _h_map = {"WK1_NEXT": "W1", "M1_MONTHLY": "M1", "M2_FAR": "M2"}
+                    for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
+                        _ptag = _h_map.get(str(_sf.get("horizon_label", "")).upper())
+                        if _ptag:
+                            portfolio.open_paper_horizon_strangle(
+                                underlying="NIFTY",
+                                horizon_tag=_ptag,
+                                expiry_date=str(_sf.get("target_expiry", ""))[:10],
+                                ce_strike=float(_sf.get("ce_strike", 0.0)),
+                                ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
+                                pe_strike=float(_sf.get("pe_strike", 0.0)),
+                                pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
+                                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                            )
     except Exception as _fwde:
         log_telemetry("FWD_STRIKE_WARN", f"Forward strike analysis notice: {_fwde}", level="WARN")
+
+    # ENH-14 Phase 2: Mark open PAPER horizon legs & run per-horizon feedback loop
+    paper_horizon_legs: List[Dict[str, Any]] = []
+    horizon_feedback_stats: List[Dict[str, Any]] = []
+    horizon_fb_eval: Dict[str, Any] = {}
+    if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
+        try:
+            _paper_quotes: Dict[str, float] = {}
+            for _row in (mcp_data.get("option_chain") or []) + (mcp_data.get("banknifty_option_chain") or []):
+                if isinstance(_row, dict) and _row.get("instrument") and float(_row.get("ltp") or 0) > 0:
+                    _paper_quotes[str(_row["instrument"])] = float(_row["ltp"])
+            _closed_paper = portfolio.mark_and_manage_paper_horizon_legs(
+                quotes_by_inst=_paper_quotes,
+                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
+                now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            for _cp_leg in _closed_paper:
+                log_telemetry("PAPER_HORIZON_EXIT", f"Closed {_cp_leg['name']} ({_cp_leg['exit_reason']})", level="INFO")
+            paper_horizon_legs = portfolio.get_paper_horizon_legs(status="PAPER_OPEN")
+            horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            _comp_sc = float(((feedback.get("composite_regime") or {}).get("composite_score")) or 0.0)
+            horizon_fb_eval = feedback_loop.evaluate_horizon_feedback(
+                paper_legs=paper_horizon_legs,
+                active_legs=options_legs,
+                horizon_stats=horizon_feedback_stats,
+                vix_val=live_vix_val,
+                composite_score=_comp_sc,
+                spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
+            )
+            if "--test" not in sys.argv:
+                for _hs in horizon_fb_eval.get("horizon_summaries", []):
+                    portfolio.record_horizon_feedback(
+                        horizon_tag=_hs["horizon_tag"],
+                        underlying=_hs["underlying"],
+                        contained=_hs["contained"],
+                        decay_pct=_hs["decay_pct"],
+                        promotion_ready=_hs["promotion_ready"],
+                        reason=_hs["reason"],
+                    )
+                horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            for _psig in horizon_fb_eval.get("promotion_signals", []):
+                log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
+        except Exception as _phe:
+            log_telemetry("PAPER_HORIZON_WARN", f"Paper horizon tracking notice: {_phe}", level="WARN")
 
     # FIX H9 — Wrap assemble_report in try/except AssertionError for push size overflow.
     # On failure, truncate push_summary_note and retry once.
@@ -2138,7 +2198,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             forward_strikes_data=fwd_strikes_analysis,
             forward_learning_stats=fwd_learning_stats,
             realized_swings=portfolio.get_realized_swing_trades(current_date_str),
-            feedback=feedback
+            feedback=feedback,
+            paper_horizon_legs=paper_horizon_legs,
+            horizon_feedback_stats=horizon_feedback_stats,
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -2308,6 +2370,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         "forecast_evaluation": latest_eval,
         "rolling_forecast_metrics": rolling_metrics,
         "pre_market_audit": pre_market_audit,
+        "paper_horizon_book": paper_horizon_legs,
+        "horizon_feedback_stats": horizon_feedback_stats,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
     with open(out_json, "w", encoding="utf-8") as f:
