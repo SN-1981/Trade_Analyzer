@@ -1001,6 +1001,7 @@ class ForecastEngine:
         daily_sigma: float = 0.008,
         safety_multiplier: float = 1.0,
         india_vix: float = 15.0,
+        underlying: str = "NIFTY",
     ) -> Dict[str, Any]:
         """
         Builds strictly factual multi-horizon strike forecasts (WK1_NEXT, WK2_MID, M1_MONTHLY)
@@ -1063,7 +1064,9 @@ class ForecastEngine:
                     "put_wall_ltp": float(put_wall["ltp"]),
                     "pcr_oi": pcr_oi,
                 })
-                continue
+                # M3_FAR stays MONITOR_ONLY; M2_FAR also proceeds to strike selection for PAPER tracking
+                if label == "M3_FAR":
+                    continue
 
             # Hurst-scaled + VIX-blended expected range for WK1 / WK2 / M1
             expected_move = float(spot_price) * effective_sigma * (dte ** h_exp) * 1.45 * mult
@@ -1082,12 +1085,12 @@ class ForecastEngine:
             pe_delta = 0.0
             if OptionGreeksEngine is not None:
                 from exchange_specs import current_lot_size
-                _nifty_lot = current_lot_size("NIFTY")
+                _u_lot = current_lot_size("BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY")
                 g_ce = OptionGreeksEngine.calculate_leg_greeks(
-                    spot_price, float(best_ce["strike"]), dte, "CE", float(best_ce["ltp"]), lot_qty=_nifty_lot, default_vix=india_vix
+                    spot_price, float(best_ce["strike"]), dte, "CE", float(best_ce["ltp"]), lot_qty=_u_lot, default_vix=india_vix
                 )
                 g_pe = OptionGreeksEngine.calculate_leg_greeks(
-                    spot_price, float(best_pe["strike"]), dte, "PE", float(best_pe["ltp"]), lot_qty=_nifty_lot, default_vix=india_vix
+                    spot_price, float(best_pe["strike"]), dte, "PE", float(best_pe["ltp"]), lot_qty=_u_lot, default_vix=india_vix
                 )
                 ce_theta = abs(float(g_ce.get("contract_theta_daily", 0.0)))
                 pe_theta = abs(float(g_pe.get("contract_theta_daily", 0.0)))
@@ -1107,6 +1110,8 @@ class ForecastEngine:
                 "safety_multiplier": round(mult, 2),
                 "ce_strike": float(best_ce["strike"]),
                 "pe_strike": float(best_pe["strike"]),
+                "ce_instrument": str(best_ce.get("instrument") or ""),
+                "pe_instrument": str(best_pe.get("instrument") or ""),
                 "ce_entry_prem": round(float(best_ce["ltp"]), 2),
                 "pe_entry_prem": round(float(best_pe["ltp"]), 2),
                 "total_credit_pts": total_credit,

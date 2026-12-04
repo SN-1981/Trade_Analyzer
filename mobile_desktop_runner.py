@@ -387,6 +387,15 @@ def refresh_mcp_bridge() -> bool:
             kite_instruments.append(f"NSE:{t}")
         for sym in opt_sym_map.keys():
             kite_instruments.append(sym)
+        _paper_insts = []
+        try:
+            for _pl in portfolio.get_paper_horizon_legs(status="PAPER_OPEN"):
+                _pi = str(_pl.get("instrument_id") or "").strip()
+                if _pi and _pi not in kite_instruments:
+                    kite_instruments.append(_pi)
+                    _paper_insts.append(_pi)
+        except Exception:
+            pass
 
         # 2. Try Primary Batch Query via Kite Remote MCP
         remote_quotes = {}
@@ -509,6 +518,10 @@ def refresh_mcp_bridge() -> bool:
         for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
             if _fk in index_futs and index_futs[_fk] is not None:
                 payload[_fk] = index_futs[_fk]
+        if _paper_insts:
+            _pq = {pi: float(remote_quotes[pi]) for pi in _paper_insts if pi in remote_quotes and float(remote_quotes[pi] or 0) > 0}
+            if _pq:
+                payload["paper_quotes"] = _pq
         if _section_is_same_day("macro") and "market_breadth" in existing_data:
             payload["market_breadth"] = existing_data["market_breadth"]
         if gift_nifty is not None:
@@ -2101,9 +2114,13 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
             )
         fwd_learning_stats = portfolio.get_forward_strike_learning_stats()
         is_fwd_milestone = any(m in timestamp_str for m in ("09:15", "09:20", "15:30", "16:30", "20:45", "03:30", "04:30", "08:45")) or interval_num in (1, 24, 25) or ("--test" in sys.argv)
-        if is_fwd_milestone and (is_trading_day or "--test" in sys.argv):
+        _paper_enabled = os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes")
+        _existing_paper_open = portfolio.get_paper_horizon_legs(status="PAPER_OPEN") if _paper_enabled else []
+        _needs_paper_bootstrap = _paper_enabled and (not _existing_paper_open) and ("--test" not in sys.argv)
+        _fresh_horizon_quotes: Dict[str, float] = {}
+        if (is_fwd_milestone or _needs_paper_bootstrap) and (is_trading_day or "--test" in sys.argv):
             from kite_mcp_server import fetch_forward_horizon_chains
-            _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15)
+            _horizons = fetch_forward_horizon_chains(nifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="NIFTY")
             if _horizons:
                 _cycle_h = float((latest_forecast or {}).get("hurst_exponent") or (feedback.get("cycle_regime") or {}).get("hurst_exponent") or 0.5)
                 _daily_sig = float((latest_forecast or {}).get("daily_sigma") or 0.008)
@@ -2114,7 +2131,13 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                     daily_sigma=_daily_sig,
                     safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
                     india_vix=live_vix_val,
+                    underlying="NIFTY",
                 )
+                fwd_strikes_analysis["horizons_raw"] = _horizons
+                for _hl, _ho in _horizons.items():
+                    for _hr in (_ho.get("chain") or []):
+                        if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
+                            _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
                 if "--test" not in sys.argv:
                     for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
                         portfolio.record_forward_strike_forecast({
@@ -2128,7 +2151,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                     f"{len(fwd_strikes_analysis.get('far_walls', []))} M2/M3 institutional walls (Mult: {fwd_learning_stats.get('safety_multiplier', 1.0):.2f}x)"
                 )
                 # ENH-14 Phase 2: Auto-open PAPER strangles on W1 / M1 / M2 from live forward quotes
-                if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
+                if _paper_enabled:
                     _h_map = {"WK1_NEXT": "W1", "M1_MONTHLY": "M1", "M2_FAR": "M2"}
                     for _sf in fwd_strikes_analysis.get("strike_forecasts", []):
                         _ptag = _h_map.get(str(_sf.get("horizon_label", "")).upper())
@@ -2141,8 +2164,44 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
                                 ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
                                 pe_strike=float(_sf.get("pe_strike", 0.0)),
                                 pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
+                                ce_inst=str(_sf.get("ce_instrument") or ""),
+                                pe_inst=str(_sf.get("pe_instrument") or ""),
                                 now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
                             )
+            # Also fetch BANKNIFTY forward monthly/M2/M3 horizons for PAPER M2 tracking
+            if _paper_enabled:
+                try:
+                    _bn_horizons = fetch_forward_horizon_chains(banknifty_spot, ref_date=get_ist_now().date(), timeout=15, underlying="BANKNIFTY")
+                    if _bn_horizons:
+                        _bn_fwd = forecast_engine.build_forward_horizon_analysis(
+                            spot_price=banknifty_spot,
+                            horizons_data=_bn_horizons,
+                            hurst_h=float((latest_forecast or {}).get("hurst_exponent") or 0.5),
+                            daily_sigma=0.010,
+                            safety_multiplier=float(fwd_learning_stats.get("safety_multiplier", 1.0)),
+                            india_vix=live_vix_val,
+                            underlying="BANKNIFTY",
+                        )
+                        for _hl, _ho in _bn_horizons.items():
+                            for _hr in (_ho.get("chain") or []):
+                                if isinstance(_hr, dict) and _hr.get("instrument") and float(_hr.get("ltp") or 0) > 0:
+                                    _fresh_horizon_quotes[str(_hr["instrument"])] = float(_hr["ltp"])
+                        for _sf in _bn_fwd.get("strike_forecasts", []):
+                            if str(_sf.get("horizon_label", "")).upper() == "M2_FAR":
+                                portfolio.open_paper_horizon_strangle(
+                                    underlying="BANKNIFTY",
+                                    horizon_tag="M2",
+                                    expiry_date=str(_sf.get("target_expiry", ""))[:10],
+                                    ce_strike=float(_sf.get("ce_strike", 0.0)),
+                                    ce_prem=float(_sf.get("ce_entry_prem", 0.0)),
+                                    pe_strike=float(_sf.get("pe_strike", 0.0)),
+                                    pe_prem=float(_sf.get("pe_entry_prem", 0.0)),
+                                    ce_inst=str(_sf.get("ce_instrument") or ""),
+                                    pe_inst=str(_sf.get("pe_instrument") or ""),
+                                    now_str=get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                                )
+                except Exception as _bnfe:
+                    log_telemetry("BN_FWD_STRIKE_WARN", f"Bank Nifty forward chain notice: {_bnfe}", level="WARN")
     except Exception as _fwde:
         log_telemetry("FWD_STRIKE_WARN", f"Forward strike analysis notice: {_fwde}", level="WARN")
 
@@ -2152,7 +2211,10 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     horizon_fb_eval: Dict[str, Any] = {}
     if os.getenv("ENABLE_PAPER_HORIZON_TRACKING", "true").lower() in ("true", "1", "yes"):
         try:
-            _paper_quotes: Dict[str, float] = {}
+            _paper_quotes: Dict[str, float] = dict(_fresh_horizon_quotes)
+            for _pk, _pv in (mcp_data.get("paper_quotes") or {}).items():
+                if float(_pv or 0) > 0:
+                    _paper_quotes[str(_pk)] = float(_pv)
             for _row in (mcp_data.get("option_chain") or []) + (mcp_data.get("banknifty_option_chain") or []):
                 if isinstance(_row, dict) and _row.get("instrument") and float(_row.get("ltp") or 0) > 0:
                     _paper_quotes[str(_row["instrument"])] = float(_row["ltp"])

@@ -1188,7 +1188,7 @@ def _fetch_spot_from_bridge(logger: Optional[Callable[[str, str, str], None]] = 
                 "stocks_ltp", "options_data", "india_vix", "market_breadth",
                 "nifty_ohlc", "banknifty_ohlc", "option_chain", "banknifty_option_chain",
                 "stock_derivatives", "nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi",
-                "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct",
+                "paper_quotes", "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct",
             ):
                 if _extra_k in bridge_data:
                     ret_payload[_extra_k] = bridge_data[_extra_k]
