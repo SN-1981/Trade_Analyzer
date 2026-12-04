@@ -14,6 +14,7 @@ Features:
 ========================================================================================
 """
 
+import math
 from typing import Dict, Any, List, Optional, Tuple
 
 
@@ -488,33 +489,141 @@ class DerivativesEngine:
         }
 
     @staticmethod
+    def compute_iv_rank_and_percentile(current_val: Optional[float], history_vals: List[float]) -> Dict[str, Any]:
+        """ENH-16 WP-B: Computes 252-day IV Rank and IV Percentile from historical VIX or ATM IV series."""
+        clean = [float(v) for v in (history_vals or []) if v is not None and float(v) > 0][-252:]
+        if current_val is None or float(current_val) <= 0 or len(clean) < 2:
+            return {"iv_rank": None, "iv_percentile": None, "sample_size": len(clean)}
+        cur = float(current_val)
+        lo, hi = min(clean), max(clean)
+        iv_rank = round(max(0.0, min(100.0, ((cur - lo) / (hi - lo)) * 100.0)), 1) if hi > lo else 50.0
+        iv_pct = round((sum(1 for v in clean if v <= cur) / len(clean)) * 100.0, 1)
+        return {"iv_rank": iv_rank, "iv_percentile": iv_pct, "sample_size": len(clean)}
+
+    @classmethod
+    def compute_volatility_context(
+        cls,
+        india_vix: Optional[float],
+        vix_history: Optional[List[float]] = None,
+        iv_snapshots: Optional[List[Dict[str, Any]]] = None,
+        realized_vol_row: Optional[Dict[str, Any]] = None,
+        spot_price: Optional[float] = None,
+        dte_days: float = 7.0,
+    ) -> Dict[str, Any]:
+        """ENH-16 WP-B: Synthesizes VIX rank/percentile, VRP (IV - RV), term-structure slope, skew, and expected move."""
+        vix_stats = cls.compute_iv_rank_and_percentile(india_vix, vix_history or [])
+        rv_row = realized_vol_row or {}
+        rv_10 = rv_row.get("rv_10d")
+        rv_20 = rv_row.get("garman_klass_20d") if rv_row.get("garman_klass_20d") is not None else rv_row.get("rv_20d")
+
+        by_horizon: Dict[str, Dict[str, Any]] = {}
+        for snap in (iv_snapshots or []):
+            htag = str(snap.get("horizon_tag") or "").upper()
+            if htag and htag not in by_horizon:
+                by_horizon[htag] = snap
+
+        w0_iv = (by_horizon.get("W0") or {}).get("atm_iv")
+        m1_iv = (by_horizon.get("M1") or {}).get("atm_iv")
+        m2_iv = (by_horizon.get("M2") or {}).get("atm_iv")
+        ref_iv = float(w0_iv) if w0_iv is not None and float(w0_iv) > 0 else (float(india_vix) if india_vix and float(india_vix) > 0 else None)
+
+        vrp_10d = round(ref_iv - float(rv_10), 2) if (ref_iv is not None and rv_10 is not None) else None
+        vrp_20d = round(ref_iv - float(rv_20), 2) if (ref_iv is not None and rv_20 is not None) else None
+        if vrp_20d is None:
+            vrp_regime = "NO_DATA"
+        elif vrp_20d >= 1.0:
+            vrp_regime = "HARVEST_PAID"
+        elif vrp_20d < 0.0:
+            vrp_regime = "NEGATIVE_VRP_CAUTION"
+        else:
+            vrp_regime = "NEUTRAL_VRP"
+
+        far_iv = m1_iv if m1_iv is not None else m2_iv
+        term_slope = round(float(far_iv) - float(w0_iv), 2) if (w0_iv is not None and far_iv is not None) else None
+        if term_slope is None:
+            term_structure = "NO_DATA"
+        elif term_slope < -0.5:
+            term_structure = "BACKWARDATION_INVERSION"
+        else:
+            term_structure = "CONTANGO"
+
+        w0_snap = by_horizon.get("W0") or {}
+        p25, c25 = w0_snap.get("put_25d_iv"), w0_snap.get("call_25d_iv")
+        skew_25d = round(float(p25) - float(c25), 2) if (p25 is not None and c25 is not None) else None
+
+        expected_move_pts = None
+        if spot_price and float(spot_price) > 0 and ref_iv is not None:
+            expected_move_pts = round(float(spot_price) * (ref_iv / 100.0) * math.sqrt(max(0.5, dte_days) / 365.0), 2)
+
+        return {
+            "india_vix": round(float(india_vix), 2) if india_vix is not None else None,
+            "vix_iv_rank": vix_stats["iv_rank"],
+            "vix_iv_percentile": vix_stats["iv_percentile"],
+            "vix_history_n": vix_stats["sample_size"],
+            "ref_iv_pct": round(ref_iv, 2) if ref_iv is not None else None,
+            "rv_10d_pct": rv_10,
+            "rv_20d_pct": rv_20,
+            "vrp_10d": vrp_10d,
+            "vrp_20d": vrp_20d,
+            "vrp_regime": vrp_regime,
+            "term_slope_pts": term_slope,
+            "term_structure": term_structure,
+            "skew_25d_pts": skew_25d,
+            "expected_move_pts": expected_move_pts,
+            "horizon_atm_iv": {k: v.get("atm_iv") for k, v in by_horizon.items()},
+        }
+
+    @classmethod
     def evaluate_macro_regime(
+        cls,
         india_vix: float,
         vix_percentile: float = 50.0,
         ad_ratio: float = 1.0,
-        breadth_reading: str = "mixed"
+        breadth_reading: str = "mixed",
+        vix_history: Optional[List[float]] = None,
     ) -> Dict[str, Any]:
         """
         Synthesizes Macro Volatility & Market Breadth (NSE Bhavcopy / Market Mood):
-        - Detects High Vega Expansion Risk when VIX spikes or sits in high percentiles (>70%).
-        - Detects Breadth Divergence when index surges but stock advance/decline ratio < 0.70.
+        - WP-B: Uses 252-day VIX percentile regimes when >=20 historical points exist (replacing fixed 16.5 threshold).
+        - Falls back to VIX level only when historical sample < 20.
         """
-        is_vega_expansion = (vix_percentile >= 70.0 or india_vix >= 16.5)
-        is_breadth_divergence = (ad_ratio < 0.70 or "decline" in breadth_reading.lower())
+        regime_basis = "STATIC_FALLBACK"
+        if vix_history and len([v for v in vix_history if v and float(v) > 0]) >= 20:
+            stats = cls.compute_iv_rank_and_percentile(india_vix, vix_history)
+            if stats["iv_percentile"] is not None:
+                vix_percentile = float(stats["iv_percentile"])
+                regime_basis = "VIX_PERCENTILE_252D"
 
-        # Strangle buffer multiplier: widen corridors in elevated volatility
-        if india_vix >= 18.0 or vix_percentile >= 80.0:
-            strangle_mult = 1.35
-            vix_regime = "EXTREME_VOLATILITY_EXPANSION"
-        elif is_vega_expansion:
-            strangle_mult = 1.20
-            vix_regime = "ELEVATED_VEGA_EXPANSION"
-        elif india_vix <= 12.5:
-            strangle_mult = 0.85
-            vix_regime = "LOW_VOLATILITY_COMPRESSION"
+        if regime_basis == "VIX_PERCENTILE_252D":
+            is_vega_expansion = vix_percentile >= 70.0
+            if vix_percentile >= 85.0:
+                strangle_mult = 1.35
+                vix_regime = "EXTREME_VOLATILITY_EXPANSION"
+            elif vix_percentile >= 70.0:
+                strangle_mult = 1.20
+                vix_regime = "ELEVATED_VEGA_EXPANSION"
+            elif vix_percentile <= 25.0:
+                strangle_mult = 0.85
+                vix_regime = "LOW_VOLATILITY_COMPRESSION"
+            else:
+                strangle_mult = 1.00
+                vix_regime = "NORMAL_VOLATILITY_EQUILIBRIUM"
         else:
-            strangle_mult = 1.00
-            vix_regime = "NORMAL_VOLATILITY_EQUILIBRIUM"
+            is_vega_expansion = (vix_percentile >= 70.0 or india_vix >= 16.5)
+            if india_vix >= 18.0 or vix_percentile >= 80.0:
+                strangle_mult = 1.35
+                vix_regime = "EXTREME_VOLATILITY_EXPANSION"
+            elif is_vega_expansion:
+                strangle_mult = 1.20
+                vix_regime = "ELEVATED_VEGA_EXPANSION"
+            elif india_vix <= 12.5:
+                strangle_mult = 0.85
+                vix_regime = "LOW_VOLATILITY_COMPRESSION"
+            else:
+                strangle_mult = 1.00
+                vix_regime = "NORMAL_VOLATILITY_EQUILIBRIUM"
+
+        is_breadth_divergence = (ad_ratio < 0.70 or "decline" in breadth_reading.lower())
 
         if ad_ratio >= 1.50:
             breadth_state = "BROAD_BASED_ACCUMULATION"
@@ -527,6 +636,7 @@ class DerivativesEngine:
             "india_vix": round(india_vix, 2),
             "vix_percentile": round(vix_percentile, 1),
             "vix_regime": vix_regime,
+            "regime_basis": regime_basis,
             "is_vega_expansion": is_vega_expansion,
             "strangle_width_multiplier": strangle_mult,
             "ad_ratio": round(ad_ratio, 2),
