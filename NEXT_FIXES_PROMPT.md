@@ -1,46 +1,42 @@
-# SuTrAna: sequenced fix prompt (updated for commit `b82c76b`)
+# SuTrAna: sequenced fix prompt (updated 04-Dec-2026, after the CAS / settlement-safety patches)
 
 Paste everything below the line into your coding agent, in your local clone of `Trade_Analyzer`.
 
 ---
 
-You are working in my local clone of the SuTrAna repository (`Trade_Analyzer`). Read first: `sutrana_fix_status_and_todo.md` sections **10.13** (independently verified status at `b82c76b`), **10.14** (new findings V-47 to V-53) and **10.15** (work order), then `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`. **Section 10.15 is the source of truth for the order of work.**
+You are working in my local clone of the SuTrAna repository (`Trade_Analyzer`). Read first: `sutrana_fix_status_and_todo.md` sections **10.13** to **10.16a** (verified status, new findings, and the progress log), and `docs/ENH-17-CAS-VWAP-SETTLEMENT-PLAN.md` (new NSE closing-auction and VWAP-settlement rules from Monday 7 Dec 2026; the first expiry under them is Tuesday 8 Dec).
 
 ## Step 0: sync and report (no code changes yet)
 
-1. Run `git fetch`, `git status`, `git log -5 --stat`. Tell me what changed since `b82c76b`, and whether it affects any open item.
-2. Run `python -m pytest -q`. Report pass and fail counts (103 expected at `b82c76b`). If anything fails, stop and show me.
-3. Run `git ls-files | grep -Ei "\.db|bak|state\.json|current_interval|llm_usage|\.eml"` and report what is tracked.
-4. Show me your plan for **Phase 1C** and wait for me to say **go**.
+1. `git fetch`, `git status`, `git log -5 --stat`. Tell me what changed since commit `6dada96`.
+2. Check that the two settlement-safety commits are present: `git log --oneline | grep -E "ENH-17|V-54"`. They add `exchange_specs.py` rules (`settlement_basis`, `session_times`), the `expiry_settlement` table, `PENDING_SETTLEMENT` handling, and `tests/test_settlement_safety.py`. **If they are missing, stop and tell me.**
+3. `python -m pytest -q` (137 expected). If anything fails, stop and show me.
+4. Show me your plan for **Phase A** and wait for me to say **go**.
 
 ## Rules
 
 - **One phase at a time.** Finish, run the full suite, then stop and report: tests passing, files changed, any deviation. Do not start the next phase until I say **go**.
-- **Phases 1 and 9 are mine** (git history and my live `portfolio.db`). Do not run `git filter-repo`, force-push, or modify my live database. A read-only dry run is fine.
+- **Never book or settle P&L from uncertain data.** Booking an expired leg is irreversible. If a price is stale, missing or not tied to the expiry date, the correct result is "pending", never a guess.
+- **Phases mine:** the git-history cleanup (V-01 and V-31) and anything that modifies my live `portfolio.db`. Do not run `git filter-repo`, force-push, or write to my live database. A read-only dry run is fine.
 - **Commit locally, do not push.** One commit per item: `fix(V-xx): <what>`.
-- **Never commit** databases, `portfolio_state.json`, `current_interval.*`, `llm_usage.json`, `alert_state.json`, `outbox/`, tokens or real email addresses.
-- **Every fix gets a test** that runs in a temp directory and leaves `git status` clean.
-- **Be honest in the todo file.** Mark ✅ only when the "Done when" check passes and show the command and result. Otherwise mark ⚠️ and say what remains. Do not mark something complete because code exists. Measure sizes the same way I do (AST def-to-end) when you report function lengths.
+- **Never commit** databases, `portfolio_state.json`, `current_interval.*`, `llm_usage.json`, `alert_state.json`, `settlement_prices.json`, `outbox/`, tokens or real email addresses.
+- **Every fix gets a test** that runs in a temp directory and leaves `git status` clean. Test the failure path (feed down, missing price, empty premium), not only the happy path.
+- **Be honest in the todo file.** Mark ✅ only when the "Done when" check passes and show the command and result. Otherwise ⚠️ with what remains.
 - **Stay in scope.** If you find a new problem, add it as a new V-number and carry on.
-- **Do not enable** `ENABLE_AUTO_PROMOTION` or `ENABLE_CALENDAR_ROLL_W0_TO_W1`, and do not change their defaults.
-- **Ask me** before deleting files, choosing a data source for history, or changing the email schedule.
+- **Do not enable** `ENABLE_AUTO_PROMOTION` or `ENABLE_CALENDAR_ROLL_W0_TO_W1`.
+- **Ask me** before choosing where to fetch NSE's published settlement price, changing the email schedule, or deleting files.
 
 ## Sequence
 
 0. **Sync and report** (above).
-1. **Phase 1 (mine):** V-01 remainder and V-31. Prepare exact commands and wait.
-2. **Phase 1C, make the multi-horizon learning honest** (start here):
-   - **V-47** record one observation per **closed paper trade**, not per 15-minute snapshot; require n ≥ 30 closed trades per horizon and underlying, a Wilson lower bound above the baseline containment, positive expectancy and a tail check before `promotion_ready`.
-   - **V-48** update `safety_multiplier` once per closed trade, with shrinkage and a daily cap.
-   - **V-49** promotion must require a live quote and spread check, never overwrite a same-name ACTIVE leg, and read margin and capital cap from config or the broker endpoint with no hardcoded default.
-   - **V-52** stop `INSERT OR REPLACE` on `options_legs` from overwriting history (use a collision check or a composite key).
-   - **V-44** use `None` as the "no quote" signal in the put-roll path; remove the `45.0` / `140.0` sentinels.
-3. **Phase 1D, measurement honesty:** **V-50** (real `daily_bars` for the backtest; label generated runs `SYNTHETIC SMOKE TEST`; retitle or remove the current backtest doc), **V-51** (hit rate shown with the base rate; do not count flat days as directional hits).
-4. **Phase 4 remainder:** V-05 stored per-trade tax (cross-trade set-off; rebate and surcharge bands, confirm rules with my CA), then audit V-35 and V-43.
-5. **Phase 8 remainder:** V-27, V-28 (`run_interval` to ≤ 150 lines, one function per commit with characterization tests first), V-53.
-6. **Phase 9 (mine):** V-17 and V-02 data checks.
-7. **Enhancements, only after steps 2 and 3 are done and I say go:** follow `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md` in the order of its section 4 (WP-A data foundation first). Do not start WP-C before WP-A.
+1. **Phase A, finish the stale-data handling (V-56 remainder).** When the feed is stale or missing, the report body must withhold the overnight forecast block and show the technical regime as `NO_DATA` (today it still prints "BULLISH_GAP_UP +56 pts" and "STRONG_BULLISH at 0.00%" from the cached price). Test with a feed-down run of the 08:45 PM interval.
+2. **Phase B, CAS timetable and labels (V-57, ENH-17 CAS-4).** Replace the hardcoded 15:15 "Terminal Square-Off", 15:30 "Cash Market Close" and the F&O boundaries (about `portfolio_manager.py` 2242-2244, `mobile_desktop_runner.py` 2980 and 3013) with values from `exchange_specs.session_times`. From 7 Dec the 03:30 PM figure is **provisional** (official close comes after the auction); the 04:30 PM and 08:45 PM runs use the official close. **Ask me** whether to keep a self-imposed exit time on expiry day.
+3. **Phase C, expiry-day report block (CAS-5) and the VWAP estimator (CAS-3).** A "Settlement mechanics" section on expiry days (basis, status PENDING / FINAL, published price when known). The 15:00 to 15:30 window VWAP estimate is for display only, labelled `ESTIMATE`, and never used for booking.
+4. **Phase D, automatic fetch of the published settlement price.** Only after I confirm the source and timing for weekly index options. Until then the entry path is `settlement_prices.json`.
+5. **Phase E, make the multi-horizon learning honest** (V-47, V-48, V-49, V-52, V-44), then **measurement honesty** (V-50, V-51), as described in todo section 10.14.
+6. **Remaining items** from todo 10.15 in order: V-05 stored per-trade tax, V-27, V-28, V-53.
+7. **Enhancements** (`docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`) only after Phases A to E and I say go.
 
 ## What to start with right now
 
-Do **Step 0** and stop. After I say **go**, do **Phase 1C** in this order: V-47, V-48, V-49, V-52, V-44. Wait for **go** before Phase 1D.
+Do **Step 0** and stop. After I say **go**, do **Phase A**.
