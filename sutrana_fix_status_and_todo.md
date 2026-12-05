@@ -734,3 +734,25 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 5. **Phase 8 remainder: V-27, V-28, V-53** (`run_interval` to ≤ 150 lines; `print` and `except Exception`; import-time side effects).
 6. **Phase 9 (yours): live-data checks** (V-17, V-02 data).
 7. **Enhancements:** ✅ `ENH-16` (`WP-A` to `WP-H`) implemented in sequence per `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md` (`test_94`–`test_101`, `101/101` tests passing).
+
+
+### 10.16 Tonight-critical findings and CAS accommodation (04-Dec-2026, against `6dada96`)
+
+**Method:** the full production path for the 08:45 PM interval (interval 25) was run in a sandbox against a copy of an older live-schema database (13 tables, 103 option legs, 63 realized trades), with the clock set to Fri 04-Dec-2026 20:45 IST, no network (feeds down), a fake SMTP server, and no `--test` flag. 121 of 121 tests pass at this commit.
+
+**What held up:** the run completed with no exception; the old database migrated cleanly (13 to 20 tables, all 103 legs and 63 realized trades preserved); the Data Health block, the execution guard and the CRITICAL "Data Feed Degraded" alert all fired; one email was delivered. This simulation cannot test Kite/NSE reachability, your scheduler, or real SMTP.
+
+| ID | Pri | Where | Problem | Required fix | Done when |
+|---|---|---|---|---|---|
+| **V-54** | **P0** | `portfolio_manager.py` `settle_expiring_options` (~1858); call site `mobile_desktop_runner.py` ~1458-1471 | Expired legs are settled at intrinsic value from **whatever spot the run passes**. In the feeds-down run the stale cached Bank Nifty price (63,063) settled an expired leg at ₹0 and booked **₹28,509 gross profit** (entry 950.3, exit 0.0). The booking is irreversible (leg archived, realized trade and tax written). It also uses today's spot for legs that expired on an earlier date, and ignores the Data Health guard. | Refuse to book when the data is stale, missing, or not tied to the expiry date; leave the leg ACTIVE as `PENDING_SETTLEMENT` and alert. Accept an explicit per-expiry settlement price. | A feed-down run books nothing; a supplied price is used |
+| **V-55** | **P0** | Same function; `exchange_specs.py` | Settlement basis is the index close. From **7 Dec** expiring contracts settle on the constituent VWAP over 15:00 to 15:30, which can differ from the close. The first affected expiry is **Tue 8 Dec**; the snapshot I tested holds two Nifty legs (26,000 CE and 25,350 PE) expiring that day. | See `docs/ENH-17-CAS-VWAP-SETTLEMENT-PLAN.md`, work packages CAS-1 and CAS-2: effective-dated basis; after 7 Dec book only a published final settlement price. | Test: 8-Dec expiry without a published price stays pending |
+| **V-56** | P1 | `mobile_desktop_runner.py` `build_email_subject` (~804); report assembler | With the feed on a stale cache, the 08:45 PM email subject still says "NO ACTION | Nifty 25,514.30 | Next Open: BULLISH_GAP_UP (+56 pts)" and the report shows an overnight forecast built from that stale price (target BULLISH_GAP_UP, +56.05 pts, confidence 68.4%). "Spot Status" reads OK while the feed is STALE, and both indices are labelled STRONG_BULLISH at 0.00% change. | When the feed is stale or missing: subject prefix `DATA DEGRADED` (not "NO ACTION"), no forecast in the subject, spot status shows the staleness, and the technical regime shows `NO_DATA`. | Feed-down subject starts with `DATA DEGRADED` |
+| **V-57** | P1 | `mobile_desktop_runner.py` ~2980, 3013, 814; `portfolio_manager.py` ~2242-2244 | Hardcoded 15:15 "Terminal Square-Off", 15:30 "Cash Market Close" and F&O boundaries 15:30/15:40. From 7 Dec cash runs to 15:30, the official close comes after the auction, and F&O runs to 15:45 (expiring index contracts 15:30). | CAS-1 and CAS-4 in the ENH-17 plan. | Labels and boundaries come from `exchange_specs` |
+| **V-58** | P2 | `forecast_engine.py` (forecast generation) | The stored bias offset (+20.79 pts in the old DB) is still applied to the new forecast even though the significance gate would now return 0 for 36 samples. The gate runs at update time, not at read time. | Apply the n ≥ 30 and 2 × standard-error rule when the offset is read. | Forecast with n = 36 noise history uses offset 0 |
+
+**Date note:** the sandbox clock read Saturday 5 Dec 09:04 IST when I started this simulation, so the Friday 4 Dec 20:45 run may already have happened. The findings apply to every 08:45 PM run; the next trading-day run is Monday 7 Dec, the first day under the new rules, and the first expiry settlement under them is Tuesday 8 Dec.
+
+**Revised first actions (replaces the start of 10.15):**
+1. **V-54** now, then **V-56**: these protect tonight's and every following run.
+2. **V-55 with ENH-17 CAS-1 and CAS-2** before Tuesday 8 Dec.
+3. **V-57, V-58**, then the rest of 10.15.
