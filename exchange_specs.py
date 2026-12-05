@@ -232,3 +232,80 @@ def session_times(trading_date: DateLike, expiring: bool = False) -> dict:
 def official_close_time(trading_date: DateLike) -> str:
     """Earliest 'HH:MM' at which the official (auction) close can be treated as final."""
     return session_times(trading_date).get("cas_end") or "15:30"
+
+
+def compute_constituent_window_vwap(bars: list) -> Optional[float]:
+    """
+    ENH-17 CAS-3 (display-only ESTIMATE): computes constituent window VWAP from 1-minute bars:
+      sum(typical_price * volume) / sum(volume)
+    where typical_price = bar['typical_price'] or (high + low + close) / 3.0.
+    Returns None when bars are empty or total volume <= 0.
+    """
+    if not bars:
+        return None
+    pv_sum = 0.0
+    v_sum = 0.0
+    for b in bars:
+        vol = float(b.get("volume") or 0.0)
+        if vol <= 0.0:
+            continue
+        if b.get("typical_price") is not None:
+            tp = float(b["typical_price"])
+        else:
+            tp = (float(b["high"]) + float(b["low"]) + float(b["close"])) / 3.0
+        pv_sum += tp * vol
+        v_sum += vol
+    if v_sum <= 0.0:
+        return None
+    return pv_sum / v_sum
+
+
+def estimate_index_vwap_settlement(
+    constituent_bars: dict,
+    weights: dict,
+    ref_index_spot: Optional[float] = None,
+    ref_constituent_prices: Optional[dict] = None,
+    divisor: Optional[float] = None,
+) -> dict:
+    """
+    ENH-17 CAS-3: Display-only 15:00-15:30 window VWAP index settlement estimator.
+    Supports either:
+      - FFMC/shares + `divisor`: sum(vwap_i * shares_i) / divisor
+      - Index weights + `ref_index_spot` + `ref_constituent_prices`:
+        ref_index_spot * sum(w_i * (vwap_i / ref_px_i)) / sum(w_i)
+    Always returns `status='ESTIMATE'`, `display_only=True`, `never_use_for_booking=True`.
+    """
+    vwaps = {}
+    missing = []
+    for sym in weights:
+        v = compute_constituent_window_vwap(constituent_bars.get(sym) or [])
+        if v is None:
+            missing.append(sym)
+        else:
+            vwaps[sym] = v
+
+    est_price = None
+    if vwaps:
+        if divisor and float(divisor) > 0:
+            num = sum(vwaps[s] * float(weights[s]) for s in vwaps)
+            est_price = round(num / float(divisor), 2)
+        elif ref_index_spot and float(ref_index_spot) > 0 and ref_constituent_prices:
+            w_sum = 0.0
+            ratio_sum = 0.0
+            for s, v in vwaps.items():
+                ref_px = float(ref_constituent_prices.get(s) or 0.0)
+                w = float(weights.get(s) or 0.0)
+                if ref_px > 0.0 and w > 0.0:
+                    w_sum += w
+                    ratio_sum += w * (v / ref_px)
+            if w_sum > 0.0:
+                est_price = round(float(ref_index_spot) * (ratio_sum / w_sum), 2)
+
+    return {
+        "estimate_price": est_price,
+        "status": "ESTIMATE",
+        "display_only": True,
+        "never_use_for_booking": True,
+        "constituents_used": len(vwaps),
+        "missing_constituents": missing,
+    }

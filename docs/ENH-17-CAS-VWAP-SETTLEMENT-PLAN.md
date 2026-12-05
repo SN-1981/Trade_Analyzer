@@ -68,18 +68,18 @@ On expiry days add a **Settlement mechanics** block: basis (close vs window VWAP
 ## 4. Open questions to close before 8 Dec
 1. Exact CAS start (15:30 or 15:31) and the random end time. Does not change settlement, only labels.
 2. Where and when NSE publishes the final settlement price for **weekly** index options, and in what format, so it can be fetched automatically.
-3. Whether you want a self-imposed expiry-day exit time.
+3. Expiry exit policy: **Closed (05-Dec-2026)** — hold expiring legs to official VWAP settlement (no self-imposed early square-off).
 4. Broker square-off times for your broker (the 15:25/15:26 figures are Zerodha's).
 
-## 5. Progress (04-Dec-2026)
+## 5. Progress (05-Dec-2026)
 
 | Package | Status | Notes |
 |---|---|---|
 | CAS-1 Rules as data | ✅ | `exchange_specs.py`: `settlement_basis`, `session_times`, `official_close_time`, `is_cas_regime`; tests for 4 Dec, 7 Dec, 8 Dec |
 | CAS-2 Safe settlement | ✅ | `settle_expiring_options` books only against a trustworthy price; `PENDING_SETTLEMENT` otherwise; `expiry_settlement` table; `settlement_prices.json` and `--settlement-price` entry; date-specific prices |
-| CAS-3 VWAP estimator | open | display only, labelled estimate |
+| CAS-3 VWAP estimator | ✅ | `exchange_specs.compute_constituent_window_vwap` & `estimate_index_vwap_settlement` (display-only `ESTIMATE`, never used for booking; verified by `test_105`) |
 | CAS-4 Timetable and labels | ✅ | `V-57`: `PortfolioManager._get_market_phase`, `mobile_desktop_runner.get_schedule_description`, and `trading_automation_engine` use `exchange_specs.session_times`; 03:30 PM marked `PROVISIONAL`, 04:30 PM / 08:45 PM `OFFICIAL_CLOSE`, F&O 15:45 (`15:30` expiring) |
-| CAS-5 Report block | ⚠️ partly | `V-56` forecast withholding & `NO_DATA` tech radar done; expiry-day Settlement mechanics block pending (Phase C) |
+| CAS-5 Report block | ✅ | `V-56` forecast withholding & `NO_DATA` tech radar done; `CanonicalReportAssembler.build_settlement_mechanics_section` renders expiry-day basis, status (`PENDING`/`FINAL`), published price, and display-only `ESTIMATE` (`test_105`) |
 | CAS-6 Runbook | ✅ | in the todo, section 10.16a |
 
 **Entering the published price:** create `settlement_prices.json` beside the runner, for example `{"2026-12-08": {"NIFTY": 25040.0}}`. The next interval run records it and books the pending legs.

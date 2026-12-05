@@ -2365,6 +2365,20 @@ def _run_phase_render_and_dispatch(
     """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
     from forecast_engine import ForecastEngine
     _gov_sc = ForecastEngine.build_governance_scorecard(horizon_stats=horizon_feedback_stats)
+    _settlement_ctx = None
+    try:
+        from exchange_specs import is_valid_expiry as _is_exp_sm, normalize_underlying as _norm_und_sm
+        _seen_sm = {}
+        for _leg in (options_legs or []):
+            _exp_d = str(_leg.get("expiry_date") or "")[:10]
+            if _exp_d and _exp_d <= str(current_date_str)[:10]:
+                _und = _norm_und_sm(_leg.get("underlying") or ("BANKNIFTY" if "BANK" in str(_leg.get("name", "")).upper() else "NIFTY"))
+                if (_und, _exp_d) not in _seen_sm:
+                    _seen_sm[(_und, _exp_d)] = portfolio.get_expiry_settlement_status(_exp_d, _und)
+        if _seen_sm:
+            _settlement_ctx = {"underlyings": list(_seen_sm.values()), "vwap_estimates": {}}
+    except (ImportError, OSError, ValueError, TypeError):
+        _settlement_ctx = None
     try:
         report_md, push_alert = CanonicalReportAssembler.assemble_report(
             timestamp_str=timestamp_str,
@@ -2394,6 +2408,7 @@ def _run_phase_render_and_dispatch(
             data_health_slos=portfolio.compute_data_health_slos(current_date_str),
             volatility_context=volatility_context,
             governance_scorecard=_gov_sc,
+            settlement_context=_settlement_ctx,
         )
     except AssertionError as _ae:
         log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")

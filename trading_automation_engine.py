@@ -1560,6 +1560,80 @@ class CanonicalReportAssembler:
         return "\n".join(lines) + "\n"
 
     @classmethod
+    def build_settlement_mechanics_section(
+        cls,
+        session_date: str,
+        options_legs: List[Dict[str, Any]],
+        settlement_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """ENH-17 CAS-5: Renders Settlement mechanics block on expiry days (basis, status, published price, display-only ESTIMATE)."""
+        ctx = settlement_context or {}
+        exp_legs = [
+            l for l in (options_legs or [])
+            if str(l.get("status", "ACTIVE")).upper() == "ACTIVE"
+            and str(l.get("expiry_date") or "")[:10] <= str(session_date)[:10]
+        ]
+        entries = list(ctx.get("underlyings") or [])
+        if not exp_legs and not entries:
+            return ""
+
+        if not entries:
+            seen = {}
+            for l in exp_legs:
+                exp_d = str(l.get("expiry_date") or session_date)[:10]
+                und = "BANKNIFTY" if "BANK" in str(l.get("underlying") or l.get("name", "")).upper() else "NIFTY"
+                if (und, exp_d) not in seen:
+                    basis = "CONSTITUENT_VWAP_30M"
+                    try:
+                        from exchange_specs import settlement_basis
+                        basis = settlement_basis(exp_d)
+                    except ImportError:
+                        pass
+                    seen[(und, exp_d)] = {
+                        "underlying": und,
+                        "expiry_date": exp_d,
+                        "basis": basis,
+                        "status": "PENDING",
+                        "price": None,
+                        "source": None,
+                    }
+            entries = list(seen.values())
+
+        lines = [
+            "### SETTLEMENT MECHANICS (EXPIRY DAY)",
+            "* **Expiry Exit Policy:** Hold expiring legs to official VWAP settlement (no self-imposed early square-off).",
+        ]
+        vwap_ests = ctx.get("vwap_estimates") or {}
+        for item in entries:
+            und = item.get("underlying", "NIFTY")
+            exp_d = item.get("expiry_date", session_date)
+            basis = item.get("basis", "CONSTITUENT_VWAP_30M")
+            status = item.get("status", "PENDING")
+            px = item.get("price")
+            src = item.get("source") or "Exchange"
+            px_str = f"₹{float(px):,.2f} (`{src}`)" if px is not None else "Awaiting exchange publication (never guessed)"
+            lines.append(
+                f"* **{und} ({exp_d}):** Basis: `{basis}` | Status: `{status}` | Published Settlement Price: {px_str}"
+            )
+            est = vwap_ests.get(und)
+            if isinstance(est, dict) and est.get("estimate_price") is not None:
+                est_px = float(est["estimate_price"])
+                strikes = [
+                    f"{l.get('strike_price', 0):.0f} {l.get('option_type', '')}"
+                    for l in exp_legs
+                    if (
+                        ("BANK" in str(l.get("underlying") or l.get("name", "")).upper())
+                        == (und == "BANKNIFTY")
+                    )
+                ]
+                strikes_str = f" vs active strikes ({', '.join(strikes)})" if strikes else ""
+                lines.append(
+                    f"  * **15:00–15:30 Window VWAP `ESTIMATE` (Display Only — never used for booking):** "
+                    f"**₹{est_px:,.2f}**{strikes_str}"
+                )
+        return "\n".join(lines) + "\n\n---\n\n"
+
+    @classmethod
     def assemble_report(
         cls,
         timestamp_str: str,
@@ -1590,6 +1664,7 @@ class CanonicalReportAssembler:
         data_health_slos: Optional[Dict[str, Any]] = None,
         volatility_context: Optional[Dict[str, Any]] = None,
         governance_scorecard: Optional[Dict[str, Any]] = None,
+        settlement_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1751,6 +1826,13 @@ class CanonicalReportAssembler:
         except (ImportError, ValueError, TypeError):
             pass
 
+        _session_d_sm = datetime.now().strftime("%Y-%m-%d")
+        settlement_mechanics_md = cls.build_settlement_mechanics_section(
+            session_date=_session_d_sm,
+            options_legs=options_legs,
+            settlement_context=settlement_context,
+        )
+
         # Assemble full report
         report = f"""# {timestamp_str}: Interval #{interval_num} / 25 Operational Audit & Telemetry
 **Trading Session Date:** {datetime.now().strftime('%A, %d-%B-%Y')}  
@@ -1785,7 +1867,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ---
 
-### OPTIONS ENGINE: ACTIVE OPEN STRANGLE BOOK (31.20% F&O Business Tax)
+{settlement_mechanics_md}### OPTIONS ENGINE: ACTIVE OPEN STRANGLE BOOK (31.20% F&O Business Tax)
 *Parameters: 1-Lot SPAN + Exposure Margin | F&O Business Tax: 30% slab + 4% cess = **31.20%***  
 *Interval Target Band: 4.0% – 5.0% premium decay per 15-minute slice | Active MTM positions currently running in market.*
 

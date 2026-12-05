@@ -1866,6 +1866,37 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def get_expiry_settlement_status(self, expiry_date: str, underlying: str) -> Dict[str, Any]:
+        """ENH-17 CAS-5: Returns stored settlement status (FINAL / PROVISIONAL / PENDING) and basis for an expiry."""
+        exp_d = str(expiry_date)[:10]
+        und = normalize_underlying(underlying)
+        basis = settlement_basis(exp_d)
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT price, source, status, recorded_at FROM expiry_settlement WHERE expiry_date = ? AND underlying = ?",
+                (exp_d, und),
+            ).fetchone()
+        if row:
+            return {
+                "expiry_date": exp_d,
+                "underlying": und,
+                "basis": basis,
+                "status": str(row["status"] or "PENDING"),
+                "price": float(row["price"]) if row["price"] is not None else None,
+                "source": row["source"],
+                "recorded_at": row["recorded_at"],
+            }
+        return {
+            "expiry_date": exp_d,
+            "underlying": und,
+            "basis": basis,
+            "status": "PENDING",
+            "price": None,
+            "source": None,
+            "recorded_at": None,
+        }
+
     def record_expiry_settlement(self, expiry_date: str, underlying: str, price: float, source: str,
                                  status: str = "FINAL", conn: Optional[sqlite3.Connection] = None) -> None:
         """ENH-17: stores the exchange-published final settlement price for an expiry date (status FINAL)."""
