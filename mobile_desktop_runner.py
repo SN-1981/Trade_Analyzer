@@ -1212,13 +1212,20 @@ def _run_phase_ingest(
         if banknifty_spot is None:
             banknifty_spot = float(bridge_snap.get("bank_nifty") or 0.0)
 
-    mcp_status = mcp_data.get("status", "")
-    data_is_stale = (mcp_status == "GROUNDED_SETTLEMENT_BASELINE")
+    mcp_status = str(mcp_data.get("status", "") or "")
     mcp_source_label = mcp_data.get("source", "NSE LIVE SETTLEMENT & REAL-TIME BENCHMARK TELEMETRY")
+    _src_up = str(mcp_source_label).upper()
+    data_is_stale = (
+        mcp_status in ("GROUNDED_SETTLEMENT_BASELINE", "NO_DATA", "STALE_BRIDGE_CACHE")
+        or ("STALE" in _src_up)
+        or ("NO_DATA" in _src_up)
+        or float(nifty_spot or 0.0) <= 0.0
+        or float(banknifty_spot or 0.0) <= 0.0
+    )
     mcp_timestamp = mcp_data.get("timestamp", timestamp_str)
     if data_is_stale:
-        data_source_label = f"{mcp_source_label} [STALE - prior close]"
-        log_telemetry("DATA_STALENESS", f"MCP status={mcp_status!r} — data is prior-close settlement baseline.", level="WARN")
+        data_source_label = mcp_source_label if ("STALE" in _src_up or "NO_DATA" in _src_up) else f"{mcp_source_label} [STALE - prior close]"
+        log_telemetry("DATA_STALENESS", f"MCP status={mcp_status!r} — data is stale or missing.", level="WARN")
     else:
         data_source_label = mcp_source_label
 
@@ -2089,6 +2096,7 @@ def _run_phase_forecasts_and_paper_horizons(
     options_legs: List[Dict[str, Any]],
     forecast_engine: Any,
     feedback_loop: Any,
+    data_is_stale: bool = False,
 ) -> Tuple[
     Optional[Dict[str, Any]],
     Optional[Dict[str, Any]],
@@ -2108,49 +2116,57 @@ def _run_phase_forecasts_and_paper_horizons(
 
     is_overnight_prod = ("08:45" in timestamp_str or "20:45" in timestamp_str) and ("--test" not in sys.argv)
     if is_overnight_prod or "--test" in sys.argv:
-        macro_shifts = {
-            "us_10y_change_bp": float(mcp_data.get("us_10y_change_bp", 0.0) or 0.0),
-            "brent_pct": float(mcp_data.get("brent_pct", 0.0) or 0.0),
-            "dxy_pct": float(mcp_data.get("dxy_pct", 0.0) or 0.0),
-        }
-        gift_nifty_live = mcp_data.get("gift_nifty")
-        if not gift_nifty_live:
-            try:
-                from kite_mcp_server import query_nse_gift_nifty_mcp
-                gift_nifty_live = query_nse_gift_nifty_mcp(timeout=5)
-            except Exception:
-                gift_nifty_live = None
+        if data_is_stale or not nifty_spot or float(nifty_spot) <= 0.0:
+            latest_forecast = {
+                "status": "WITHHELD_STALE_DATA",
+                "withheld": True,
+                "reason": "Live feed is stale or missing; overnight gap forecast withheld.",
+            }
+            log_telemetry("FORECAST_WITHHELD", "Overnight forecast withheld: feed is stale or missing.", level="WARN")
+        else:
+            macro_shifts = {
+                "us_10y_change_bp": float(mcp_data.get("us_10y_change_bp", 0.0) or 0.0),
+                "brent_pct": float(mcp_data.get("brent_pct", 0.0) or 0.0),
+                "dxy_pct": float(mcp_data.get("dxy_pct", 0.0) or 0.0),
+            }
+            gift_nifty_live = mcp_data.get("gift_nifty")
+            if not gift_nifty_live:
+                try:
+                    from kite_mcp_server import query_nse_gift_nifty_mcp
+                    gift_nifty_live = query_nse_gift_nifty_mcp(timeout=5)
+                except Exception:
+                    gift_nifty_live = None
 
-        latest_forecast = forecast_engine.generate_overnight_gap_forecast(
-            nifty_spot=nifty_spot,
-            nifty_fut=nifty_fut_val,
-            basis=n_basis,
-            gift_nifty_price=gift_nifty_live,
-            global_macro=macro_shifts,
-            iv_skew=1.20,
-            rolling_bias_offset=bias_offset,
-            forecast_id=f"FCST_{current_date_str.replace('-', '')}_{time_tag}",
-            heavyweights_confluence=heavyweights_confluence,
-            futures_buildup=fut_buildup,
-            vwap_spread_pct=n_vwap_spread,
-            pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
-            close_series=hist_closes,
-            india_vix=live_vix_val,
-        )
-        try:
-            clean_pairs = portfolio.get_clean_eval_pairs(limit=30)
-            ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
-            if ols_cal:
-                latest_forecast["ols_calibration"] = ols_cal
-        except (ValueError, TypeError, KeyError) as _e:
-            _logger.debug("OLS calibration skipped: %s", _e)
-
-        if is_overnight_prod:
+            latest_forecast = forecast_engine.generate_overnight_gap_forecast(
+                nifty_spot=nifty_spot,
+                nifty_fut=nifty_fut_val,
+                basis=n_basis,
+                gift_nifty_price=gift_nifty_live,
+                global_macro=macro_shifts,
+                iv_skew=1.20,
+                rolling_bias_offset=bias_offset,
+                forecast_id=f"FCST_{current_date_str.replace('-', '')}_{time_tag}",
+                heavyweights_confluence=heavyweights_confluence,
+                futures_buildup=fut_buildup,
+                vwap_spread_pct=n_vwap_spread,
+                pcr_oi=snapshot_dict.get("pcr_oi", 1.05),
+                close_series=hist_closes,
+                india_vix=live_vix_val,
+            )
             try:
-                portfolio.record_forecast(latest_forecast)
-                log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
-            except Exception as _fge:
-                log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
+                clean_pairs = portfolio.get_clean_eval_pairs(limit=30)
+                ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
+                if ols_cal:
+                    latest_forecast["ols_calibration"] = ols_cal
+            except (ValueError, TypeError, KeyError) as _e:
+                _logger.debug("OLS calibration skipped: %s", _e)
+
+            if is_overnight_prod:
+                try:
+                    portfolio.record_forecast(latest_forecast)
+                    log_telemetry("FORECAST_GENERATED", f"Generated forecast: {latest_forecast['directional_bias']} ({latest_forecast['predicted_gap_pts']:+.2f} pts | Confidence: {latest_forecast['confidence_score']}%)")
+                except Exception as _fge:
+                    log_telemetry("FORECAST_GEN_WARN", f"record_forecast notice: {_fge}", level="WARN")
 
     fwd_strikes_analysis = None
     fwd_learning_stats = None
@@ -2602,6 +2618,7 @@ def _run_phase_derivatives_and_feedback(
     options_legs: List[Dict[str, Any]],
     heavyweights: List[Dict[str, Any]],
     swing_assets: List[Dict[str, Any]],
+    data_is_stale: bool = False,
 ) -> Dict[str, Any]:
     """V-28: Evaluate technicals, VIX regime, derivatives buildup, Greeks, and inter-interval feedback."""
     live_vix = mcp_data.get("india_vix") or "NO_DATA"
@@ -2622,8 +2639,8 @@ def _run_phase_derivatives_and_feedback(
 
     nifty_ohlc = mcp_data.get("nifty_ohlc")
     banknifty_ohlc = mcp_data.get("banknifty_ohlc")
-    nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc)
-    banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc)
+    nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc, feed_stale=data_is_stale)
+    banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc, feed_stale=data_is_stale)
     tech_bundle = {
         "nifty": nifty_tech,
         "nifty_50": nifty_tech,
@@ -2955,6 +2972,7 @@ def _run_phase_execute_and_render(
         options_legs=options_legs,
         forecast_engine=forecast_engine,
         feedback_loop=feedback_loop,
+        data_is_stale=data_is_stale,
     )
 
     _run_phase_render_and_dispatch(
@@ -3020,6 +3038,7 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
         options_legs=_ing["options_legs"],
         heavyweights=_ing["heavyweights"],
         swing_assets=_ing["swing_assets"],
+        data_is_stale=_ing["data_is_stale"],
     )
 
     # 3-6. Options defense, OI snapshot, stock matrix, forecasts, render & dispatch

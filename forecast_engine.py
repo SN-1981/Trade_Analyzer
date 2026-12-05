@@ -972,7 +972,12 @@ class ForecastEngine:
                 f"All-Time Hit Rate: {dall} (Non-Flat: {d_nf} | Base Rate Up: {base_up} | Flat-Day Rate: {flat_r} | 7d CSS: {c7}) |"
             )
 
-        if latest_forecast:
+        if latest_forecast and (latest_forecast.get("withheld") or latest_forecast.get("status") == "WITHHELD_STALE_DATA"):
+            reason = latest_forecast.get("reason", "Live feed is stale or missing; cached prices are never used for gap predictions.")
+            md.append(
+                f"| **Current Forecast** | Status: `WITHHELD` | Feed Stale / Missing | {reason} |"
+            )
+        elif latest_forecast:
             bias_offset = latest_forecast.get("bias_offset_applied", 0.0)
             offset_str = f"{bias_offset:+.2f} pts offset" if bias_offset != 0 else "0.00 pts (Balanced)"
             hw_p = latest_forecast.get("heavyweights_points")

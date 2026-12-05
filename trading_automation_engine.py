@@ -1110,7 +1110,7 @@ class CanonicalReportAssembler:
         """V-32: Builds Data Health header and flags degraded feed to suppress ENTRY/EXIT directives."""
         macro = macro_indicators or {}
         src_upper = str(data_source_label or "UNKNOWN").upper()
-        is_stale = "STALE" in src_upper
+        is_stale = ("STALE" in src_upper) or ("NO_DATA" in src_upper) or ("MISSING" in src_upper)
         spot_ok = float(nifty_spot or 0.0) > 0.0 and float(banknifty_spot or 0.0) > 0.0
 
         raw_vix = str(macro.get("india_vix") or "").strip().replace("%", "")
@@ -1267,14 +1267,15 @@ class CanonicalReportAssembler:
         forward_strikes_data: Optional[Dict[str, Any]],
         forward_learning_stats: Optional[Dict[str, Any]],
         feedback: Optional[Dict[str, Any]],
+        feed_stale: bool = False,
     ) -> Tuple[str, str, str, str, str]:
         """V-28: Extracted quantitative appendix builders (Tech Radar, Term Structure, Derivatives, Forecast)."""
         try:
             from technical_indicators import technical_engine
             nifty_hist = (price_history or {}).get("NIFTY 50", [])
             bn_hist = (price_history or {}).get("NIFTY BANK", [])
-            nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc, price_history=nifty_hist)
-            banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc, price_history=bn_hist)
+            nifty_tech = technical_engine.evaluate_technical_direction("NIFTY 50", nifty_spot, ohlc=nifty_ohlc, price_history=nifty_hist, feed_stale=feed_stale)
+            banknifty_tech = technical_engine.evaluate_technical_direction("NIFTY BANK", banknifty_spot, ohlc=banknifty_ohlc, price_history=bn_hist, feed_stale=feed_stale)
             tech_radar_md = technical_engine.render_markdown_radar(nifty_tech, banknifty_tech)
         except Exception as e:
             tech_radar_md = f"*(Technical Directional Radar calculation unavailable: {e})*\n"
@@ -1316,8 +1317,13 @@ class CanonicalReportAssembler:
 
         try:
             from forecast_engine import forecast_engine
+            effective_forecast = (
+                {"status": "WITHHELD_STALE_DATA", "withheld": True}
+                if feed_stale
+                else forecast_data
+            )
             forecast_audit_md = forecast_engine.render_markdown_forecast_audit(
-                latest_forecast=forecast_data, latest_eval=forecast_eval, rolling_metrics=rolling_forecast_metrics,
+                latest_forecast=effective_forecast, latest_eval=forecast_eval, rolling_metrics=rolling_forecast_metrics,
             )
             forward_strikes_md = forecast_engine.render_markdown_forward_strikes(
                 fwd_analysis=forward_strikes_data, learning_stats=forward_learning_stats,
@@ -1650,6 +1656,14 @@ class CanonicalReportAssembler:
         swing_table, swing_sum = cls.build_swing_stcg_table(swing_assets, stock_decisions=effective_stock_decisions, realized_swings=realized_swings)
         heavy_table, heavy_sum = cls.build_heavyweights_table(heavyweights)
 
+        _src_up = str(data_source_label or "").upper()
+        _feed_stale = (
+            ("STALE" in _src_up)
+            or ("NO_DATA" in _src_up)
+            or ("MISSING" in _src_up)
+            or float(nifty_spot or 0.0) <= 0.0
+            or float(banknifty_spot or 0.0) <= 0.0
+        )
         tech_radar_md, term_md, deriv_md, forecast_audit_md, forward_strikes_md = cls._build_report_quantitative_sections(
             timestamp_str=timestamp_str, nifty_spot=nifty_spot, banknifty_spot=banknifty_spot,
             options_legs=options_legs, nifty_ohlc=nifty_ohlc, banknifty_ohlc=banknifty_ohlc,
@@ -1657,6 +1671,7 @@ class CanonicalReportAssembler:
             forecast_data=forecast_data, forecast_eval=forecast_eval,
             rolling_forecast_metrics=rolling_forecast_metrics, forward_strikes_data=forward_strikes_data,
             forward_learning_stats=forward_learning_stats, feedback=feedback,
+            feed_stale=_feed_stale,
         )
 
         # 0. Multi-Factor Stock Decision Table
