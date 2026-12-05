@@ -247,12 +247,30 @@ class TechnicalIndicatorEngine:
         symbol: str,
         current_spot: float,
         ohlc: Optional[Dict[str, float]] = None,
-        price_history: Optional[List[float]] = None
+        price_history: Optional[List[float]] = None,
+        feed_stale: bool = False,
     ) -> Dict[str, Any]:
         """
         Synthesizes RSI, Bollinger Bands, Heikin-Ashi, and VWAP into a composite technical regime.
         Generates actionable directional guidance and short strangle skew recommendations.
+        Returns NO_DATA when feed_stale is True or spot is missing/non-positive (V-56).
         """
+        if feed_stale or current_spot is None or float(current_spot or 0.0) <= 0.0:
+            spot_val = float(current_spot or 0.0)
+            return {
+                "symbol": symbol,
+                "spot": spot_val,
+                "rsi": None,
+                "bollinger": {"upper_band": None, "lower_band": None, "percent_b": None},
+                "heikin_ashi": {"signal": "NO_DATA"},
+                "vwap": {"vwap": None, "diff_pct": None, "is_proxy": True, "status": "NO_DATA"},
+                "composite_score": 0,
+                "regime": "NO_DATA",
+                "bias_badge": "⚪ NO_DATA",
+                "strangle_skew": "NO_DATA",
+                "skew_note": "Technical regime withheld — live spot feed is stale or unavailable.",
+            }
+
         ohlc = ohlc or {}
         open_p = float(ohlc["open"]) if ohlc.get("open") is not None else float(current_spot)
         high_p = float(ohlc["high"]) if ohlc.get("high") is not None else max(open_p, float(current_spot))
@@ -373,19 +391,30 @@ class TechnicalIndicatorEngine:
         for d in [nifty_tech, banknifty_tech]:
             sym = d.get("symbol", "INDEX")
             spot = d.get("spot", 0.0)
-            vwap = d.get("vwap", {}).get("vwap", spot)
-            v_spread = d.get("vwap", {}).get("diff_pct", 0.0)
-            rsi = d.get("rsi", 50.0)
-            bb_u = d.get("bollinger", {}).get("upper_band", spot)
-            bb_l = d.get("bollinger", {}).get("lower_band", spot)
-            bb_pct = d.get("bollinger", {}).get("percent_b", 0.5)
+            is_no_data = d.get("regime") == "NO_DATA"
+            vwap_d = d.get("vwap", {})
+            vwap = vwap_d.get("vwap")
+            v_spread = vwap_d.get("diff_pct")
+            rsi = d.get("rsi")
+            bb_d = d.get("bollinger", {})
+            bb_u = bb_d.get("upper_band")
+            bb_l = bb_d.get("lower_band")
+            bb_pct = bb_d.get("percent_b")
             ha_state = d.get("heikin_ashi", {}).get("signal", "NEUTRAL")
-            ha_color = "🟢" if "BULLISH" in ha_state else ("🔴" if "BEARISH" in ha_state else "⚪")
+            ha_color = "⚪" if is_no_data or ha_state == "NO_DATA" else ("🟢" if "BULLISH" in ha_state else ("🔴" if "BEARISH" in ha_state else "⚪"))
             badge = d.get("bias_badge", "NEUTRAL")
 
+            spot_s = f"**₹{spot:,.2f}**" if spot and not is_no_data else ("`NO_DATA`" if not spot else f"₹{spot:,.2f} *(stale)*")
+            vwap_s = f"₹{vwap:,.2f}" if vwap is not None else "`NO_DATA`"
+            v_spread_s = f"**{v_spread:+.2f}%**" if v_spread is not None else "`NO_DATA`"
+            rsi_s = f"**{rsi:.1f}**" if rsi is not None else "`NO_DATA`"
+            bb_u_s = f"₹{bb_u:,.2f}" if bb_u is not None else "`NO_DATA`"
+            bb_l_s = f"₹{bb_l:,.2f}" if bb_l is not None else "`NO_DATA`"
+            bb_pct_s = f"{bb_pct:.2f}" if bb_pct is not None else "`NO_DATA`"
+
             rows.append(
-                f"| **{sym}** | **₹{spot:,.2f}** | ₹{vwap:,.2f} | **{v_spread:+.2f}%** | "
-                f"**{rsi:.1f}** | ₹{bb_u:,.2f} | ₹{bb_l:,.2f} | {bb_pct:.2f} | "
+                f"| **{sym}** | {spot_s} | {vwap_s} | {v_spread_s} | "
+                f"{rsi_s} | {bb_u_s} | {bb_l_s} | {bb_pct_s} | "
                 f"{ha_color} `{ha_state}` | **{badge}** |"
             )
 

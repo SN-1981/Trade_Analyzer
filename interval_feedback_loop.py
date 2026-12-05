@@ -430,22 +430,19 @@ class InterIntervalFeedbackLoop:
         # 6. Technical Consensus & Directional Shifts (RSI, Bollinger Bands, Heikin-Ashi, VWAP)
         tech_signals = []
         if technical_indicators:
-            n_tech = technical_indicators.get("nifty", {})
-            bn_tech = technical_indicators.get("banknifty", {})
-            if n_tech:
-                n_badge = n_tech.get("bias_badge", "NEUTRAL")
-                n_rsi = n_tech.get("rsi", 50.0)
-                n_vwap_d = n_tech.get("vwap", {}).get("diff_pct", 0.0)
-                n_ha = n_tech.get("heikin_ashi", {}).get("signal", "NEUTRAL")
-                n_skew = n_tech.get("strangle_skew", "SYMMETRIC_STRANGLE")
-                tech_signals.append(f"Nifty 50: {n_badge} (RSI {n_rsi:.1f}, VWAP Spread {n_vwap_d:+.2f}%, HA `{n_ha}`) | Skew: `{n_skew}`")
-            if bn_tech:
-                bn_badge = bn_tech.get("bias_badge", "NEUTRAL")
-                bn_rsi = bn_tech.get("rsi", 50.0)
-                bn_vwap_d = bn_tech.get("vwap", {}).get("diff_pct", 0.0)
-                bn_ha = bn_tech.get("heikin_ashi", {}).get("signal", "NEUTRAL")
-                bn_skew = bn_tech.get("strangle_skew", "SYMMETRIC_STRANGLE")
-                tech_signals.append(f"Bank Nifty: {bn_badge} (RSI {bn_rsi:.1f}, VWAP Spread {bn_vwap_d:+.2f}%, HA `{bn_ha}`) | Skew: `{bn_skew}`")
+            for label, key in (("Nifty 50", "nifty"), ("Bank Nifty", "banknifty")):
+                t_d = technical_indicators.get(key, {})
+                if not t_d:
+                    continue
+                if t_d.get("regime") == "NO_DATA" or t_d.get("rsi") is None:
+                    tech_signals.append(f"{label}: NO_DATA (feed stale/unavailable) | Skew: `{t_d.get('strangle_skew', 'NO_DATA')}`")
+                else:
+                    t_badge = t_d.get("bias_badge", "NEUTRAL")
+                    t_rsi = float(t_d.get("rsi", 50.0))
+                    t_vwap_d = float((t_d.get("vwap") or {}).get("diff_pct") or 0.0)
+                    t_ha = (t_d.get("heikin_ashi") or {}).get("signal", "NEUTRAL")
+                    t_skew = t_d.get("strangle_skew", "SYMMETRIC_STRANGLE")
+                    tech_signals.append(f"{label}: {t_badge} (RSI {t_rsi:.1f}, VWAP Spread {t_vwap_d:+.2f}%, HA `{t_ha}`) | Skew: `{t_skew}`")
 
         # 7. Directional Confluence & Proactive Strangle Defense (Phase U - TODO-U4)
         comp_regime = None
@@ -719,8 +716,10 @@ class InterIntervalFeedbackLoop:
             return False, ""
 
         tech = tech_dict or {}
-        rsi = float(tech.get("rsi", 50.0) or 50.0)
-        pct_b = float((tech.get("bollinger") or {}).get("percent_b", 0.5) or 0.5)
+        if tech.get("regime") == "NO_DATA" or tech.get("rsi") is None:
+            return False, ""
+        rsi = float(tech.get("rsi", 50.0))
+        pct_b = float((tech.get("bollinger") or {}).get("percent_b") if (tech.get("bollinger") or {}).get("percent_b") is not None else 0.5)
         comp = comp_regime or {}
         comp_score = float(comp.get("composite_score", 0.0) or 0.0)
         comps = comp.get("components") or {}

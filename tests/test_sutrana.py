@@ -3992,6 +3992,69 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertTrue(callable(getattr(mdr, "run_scheduler_loop", None)))
         self.assertTrue(callable(getattr(mdr, "main", None)))
 
+    def test_103_v56_stale_feed_0845pm_withholds_forecast_and_sets_tech_no_data(self):
+        """V-56 Phase A: Feed-down / stale 08:45 PM run must withhold overnight forecast and set technical regime to NO_DATA."""
+        import sqlite3
+        import tempfile
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+        from technical_indicators import TechnicalIndicatorEngine
+
+        # Direct unit check for TechnicalIndicatorEngine with feed_stale=True
+        n_no = TechnicalIndicatorEngine.evaluate_technical_direction("NIFTY 50", 25700.0, feed_stale=True)
+        bn_no = TechnicalIndicatorEngine.evaluate_technical_direction("NIFTY BANK", 64000.0, feed_stale=True)
+        self.assertEqual(n_no["regime"], "NO_DATA")
+        self.assertEqual(n_no["heikin_ashi"]["signal"], "NO_DATA")
+        radar_md = TechnicalIndicatorEngine.render_markdown_radar(n_no, bn_no)
+        self.assertIn("NO_DATA", radar_md)
+        self.assertNotIn("STRONG_BULLISH", radar_md)
+
+        # End-to-end 08:45 PM production-like run with stale settlement baseline
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            old_cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                db_p = os.path.join(td, "v56_stale.db")
+                pm_tmp = PortfolioManager(db_path=db_p)
+                stale_mcp = {
+                    "status": "GROUNDED_SETTLEMENT_BASELINE",
+                    "source": "MCP_BRIDGE_CACHE",
+                    "timestamp": "08:45 PM",
+                    "nifty_50": 25700.0,
+                    "bank_nifty": 64000.0,
+                    "india_vix": "NO_DATA",
+                    "stocks_ltp": {},
+                    "options_data": {},
+                    "option_chain": [],
+                    "banknifty_option_chain": [],
+                    "stock_derivatives": {},
+                }
+                with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}), \
+                     patch.object(mdr, "portfolio", pm_tmp), \
+                     patch.object(mdr, "get_spot_indices_impl", return_value=stale_mcp), \
+                     patch.object(mdr, "refresh_mcp_bridge", return_value=False), \
+                     patch.object(mdr, "fetch_stock_ltp", return_value=None), \
+                     patch.object(mdr, "dispatch_native_alert", return_value=True), \
+                     patch.object(mdr, "send_milestone_report", return_value=True), \
+                     patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py", "--no-email"]):
+                    mdr.run_interval(25, "08:45 PM", nifty_spot=25700.0, banknifty_spot=64000.0)
+
+                with open(os.path.join(td, "current_interval.md"), "r", encoding="utf-8") as f:
+                    report_md = f.read()
+
+                self.assertIn("WITHHELD", report_md)
+                self.assertIn("NO_DATA", report_md)
+                self.assertNotIn("BULLISH_GAP_UP", report_md)
+                self.assertNotIn("STRONG_BULLISH", report_md)
+
+                # No forecast row may be recorded when feed is stale
+                with sqlite3.connect(db_p) as conn:
+                    cnt = conn.execute("SELECT COUNT(*) FROM forecast_ledger").fetchone()[0]
+                self.assertEqual(cnt, 0)
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
