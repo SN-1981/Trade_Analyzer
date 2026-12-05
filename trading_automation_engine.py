@@ -584,9 +584,18 @@ class CanonicalReportAssembler:
         )
 
         if expiring_today_legs:
+            _sw_txt = "15:15–15:30 PM settlement/square-off"
+            try:
+                from exchange_specs import session_times as _st_exp
+                _sp = _st_exp(datetime.now().strftime("%Y-%m-%d"), expiring=True)
+                _sw = _sp.get("settlement_window")
+                if isinstance(_sw, (tuple, list)) and len(_sw) == 2:
+                    _sw_txt = f"{_sw[0]}–{_sw[1]} {_sp.get('settlement_basis', 'VWAP')} window (F&O close {_sp.get('fno_close', '15:30')})"
+            except (ImportError, ValueError, TypeError):
+                pass
             desk_advice = (
                 f"⏰ **EXPIRY SETTLEMENT WINDOW (≥ 15:00 IST)**: {len(expiring_today_legs)} contract(s) expiring today "
-                f"({', '.join(expiring_today_legs)}) — trending toward 15:15–15:30 PM settlement/square-off."
+                f"({', '.join(expiring_today_legs)}) — {_sw_txt}."
             )
         elif has_harvest_ready:
             desk_advice = "Target 4–5% post-tax decay zone reached on one or more legs. Lock profits or trail stop."
@@ -1728,6 +1737,20 @@ class CanonicalReportAssembler:
         bn_g = cls.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
         bn_open_str, bn_prev_str = bn_g["open_str"], bn_g["prev_str"]
 
+        _close_status_note = ""
+        try:
+            from exchange_specs import is_cas_regime as _is_cas_rpt, session_times as _sess_rpt
+            _today_rpt = datetime.now().strftime("%Y-%m-%d")
+            if _is_cas_rpt(_today_rpt):
+                _sp_rpt = _sess_rpt(_today_rpt)
+                _cas_w = f"{_sp_rpt.get('cas_start', '15:30')}–{_sp_rpt.get('cas_end', '15:40')}"
+                if "03:30" in str(timestamp_str) or "15:30" in str(timestamp_str):
+                    _close_status_note = f"\n* **Close Status:** `PROVISIONAL` (CAS auction {_cas_w} pending; official close reported at 04:30 PM / 08:45 PM)"
+                elif "04:30" in str(timestamp_str) or "16:30" in str(timestamp_str) or "08:45" in str(timestamp_str) or "20:45" in str(timestamp_str):
+                    _close_status_note = f"\n* **Close Status:** `OFFICIAL_CLOSE` (post-CAS {_cas_w})"
+        except (ImportError, ValueError, TypeError):
+            pass
+
         # Assemble full report
         report = f"""# {timestamp_str}: Interval #{interval_num} / 25 Operational Audit & Telemetry
 **Trading Session Date:** {datetime.now().strftime('%A, %d-%B-%Y')}  
@@ -1757,7 +1780,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ### MARKET RADAR
 * **Nifty 50 Cash Spot ({timestamp_str}):** **₹{nifty_spot:,.2f}** | **{n_open_str}** | **{n_prev_str}**
-* **Bank Nifty Cash Spot ({timestamp_str}):** **₹{banknifty_spot:,.2f}** | **{bn_open_str}** | **{bn_prev_str}**
+* **Bank Nifty Cash Spot ({timestamp_str}):** **₹{banknifty_spot:,.2f}** | **{bn_open_str}** | **{bn_prev_str}**{_close_status_note}
 * **Defensive Support Cushion:** Converted Base: **₹25,200** | Put Wall: **₹25,300** | Overhead Call Wall: **₹25,500**
 
 ---

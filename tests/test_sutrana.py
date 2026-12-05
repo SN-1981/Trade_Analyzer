@@ -4055,6 +4055,64 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_104_v57_cas_timetable_labels_and_provisional_close(self):
+        """V-57 / ENH-17 CAS-4: CAS session boundaries, milestone labels, and provisional 03:30 PM close."""
+        import tempfile
+        from datetime import date, datetime, timedelta, timezone
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v57.db"))
+            # Pre-7-Dec CAS pilot (04-Dec-2026): cash closes 15:15, CAS 15:15-15:35, F&O to 15:40
+            self.assertEqual(pm._get_market_phase(datetime(2026, 12, 4, 15, 25, tzinfo=ist))[0], "CLOSING_AUCTION")
+            self.assertEqual(pm._get_market_phase(datetime(2026, 12, 4, 15, 41, tzinfo=ist))[0], "POST_MARKET")
+            # CAS (07-Dec-2026): 15:30-15:40 auction, 15:40-15:45 non-expiring F&O, expiring stops 15:30
+            self.assertEqual(pm._get_market_phase(datetime(2026, 12, 7, 15, 35, tzinfo=ist), expiring=False)[0], "CLOSING_AUCTION")
+            self.assertEqual(pm._get_market_phase(datetime(2026, 12, 7, 15, 42, tzinfo=ist), expiring=False)[0], "FNO_EXTENDED_SESSION")
+            self.assertEqual(pm._get_market_phase(datetime(2026, 12, 7, 15, 42, tzinfo=ist), expiring=True)[0], "POST_MARKET")
+
+        # Effective-dated milestone descriptions
+        self.assertIn("Terminal Square-Off", mdr.get_schedule_description("15:15", date(2026, 12, 4)))
+        self.assertEqual(mdr.get_schedule_description("15:30", date(2026, 12, 4)), "03:30 PM Cash Market Close")
+
+        d_cas_1515 = mdr.get_schedule_description("15:15", date(2026, 12, 7))
+        d_cas_1530 = mdr.get_schedule_description("15:30", date(2026, 12, 7))
+        d_cas_1630 = mdr.get_schedule_description("16:30", date(2026, 12, 7))
+        d_cas_2045 = mdr.get_schedule_description("20:45", date(2026, 12, 7))
+        self.assertNotIn("Terminal Square-Off", d_cas_1515)
+        self.assertIn("PROVISIONAL", d_cas_1530)
+        self.assertIn("CAS", d_cas_1530)
+        self.assertIn("Official Close", d_cas_1630)
+        self.assertIn("Official Close", d_cas_2045)
+
+        # Report close status badge on CAS date (03:30 PM PROVISIONAL vs 04:30 PM OFFICIAL_CLOSE)
+        class _FakeDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 7, 15, 30, tzinfo=tz)
+
+        with patch("trading_automation_engine.datetime", _FakeDT):
+            rep_330, _ = CanonicalReportAssembler.assemble_report(
+                timestamp_str="03:30 PM", interval_num=25,
+                nifty_spot=25700.0, banknifty_spot=64000.0,
+                options_legs=[], heavyweights=[], swing_assets=[],
+                macro_indicators={"india_vix": "13.5", "vix_source": "LIVE_MCP"},
+                data_source_label="LIVE_KITE_MCP",
+            )
+            rep_430, _ = CanonicalReportAssembler.assemble_report(
+                timestamp_str="04:30 PM", interval_num=25,
+                nifty_spot=25710.0, banknifty_spot=64050.0,
+                options_legs=[], heavyweights=[], swing_assets=[],
+                macro_indicators={"india_vix": "13.5", "vix_source": "LIVE_MCP"},
+                data_source_label="LIVE_KITE_MCP",
+            )
+        self.assertIn("PROVISIONAL", rep_330)
+        self.assertIn("OFFICIAL_CLOSE", rep_430)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
