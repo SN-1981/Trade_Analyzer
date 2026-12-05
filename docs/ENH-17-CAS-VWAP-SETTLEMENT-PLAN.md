@@ -1,6 +1,6 @@
 # ENH-17: Closing Auction Session (CAS) and VWAP Expiry Settlement (effective Mon 7 Dec 2026)
 
-**Status:** `PLANNED` (04-Dec-2026, against commit `6dada96`)
+**Status:** `IN PROGRESS` (04-Dec-2026): CAS-1 and CAS-2 implemented; CAS-3 to CAS-5 open
 **Owner:** SuTrAna Core Pipeline
 **Files in scope:** `exchange_specs.py`, `portfolio_manager.py` (`settle_expiring_options`, session phases), `mobile_desktop_runner.py` (timetable, expiry block, subject), `trading_automation_engine.py`, `report_html_renderer.py`, `kite_mcp_server.py`, `tests/`
 **First impacted expiry:** Tuesday **8 Dec 2026** (Nifty weekly). The legs expiring that day settle under the new rule.
@@ -70,3 +70,17 @@ On expiry days add a **Settlement mechanics** block: basis (close vs window VWAP
 2. Where and when NSE publishes the final settlement price for **weekly** index options, and in what format, so it can be fetched automatically.
 3. Whether you want a self-imposed expiry-day exit time.
 4. Broker square-off times for your broker (the 15:25/15:26 figures are Zerodha's).
+
+## 5. Progress (04-Dec-2026)
+
+| Package | Status | Notes |
+|---|---|---|
+| CAS-1 Rules as data | ✅ | `exchange_specs.py`: `settlement_basis`, `session_times`, `official_close_time`, `is_cas_regime`; tests for 4 Dec, 7 Dec, 8 Dec |
+| CAS-2 Safe settlement | ✅ | `settle_expiring_options` books only against a trustworthy price; `PENDING_SETTLEMENT` otherwise; `expiry_settlement` table; `settlement_prices.json` and `--settlement-price` entry; date-specific prices |
+| CAS-3 VWAP estimator | open | display only, labelled estimate |
+| CAS-4 Timetable and labels | open | todo V-57 |
+| CAS-5 Report block | open | settlement mechanics on expiry days; also withhold the forecast block when data is stale (V-56) |
+| CAS-6 Runbook | ✅ | in the todo, section 10.16a |
+
+**Entering the published price:** create `settlement_prices.json` beside the runner, for example `{"2026-12-08": {"NIFTY": 25040.0}}`. The next interval run records it and books the pending legs.
+

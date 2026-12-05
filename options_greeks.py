@@ -227,6 +227,11 @@ class OptionGreeksEngine:
                 "position_theta_daily": 0.0,
                 "position_theta_15m": 0.0,
                 "position_vega": 0.0,
+                "pos_delta": 0.0,
+                "pos_gamma": 0.0,
+                "pos_theta_daily": 0.0,
+                "pos_theta_15m": 0.0,
+                "pos_vega": 0.0,
                 "sigma_distance": None,
                 "prob_itm_expiry": None,
                 "prob_touch": None,
@@ -425,16 +430,16 @@ class OptionGreeksEngine:
             leg_greeks["premium_per_margin_pct"] = round((_ent_p * lot_qty / _margin_inr) * 100.0, 2) if _margin_inr > 0 else None
             evaluated_legs.append(leg_greeks)
 
-            total_pos_delta += leg_greeks["pos_delta"]
+            total_pos_delta += (leg_greeks.get("pos_delta") or 0.0)
             if is_bn:
-                banknifty_pos_delta += leg_greeks["pos_delta"]
+                banknifty_pos_delta += (leg_greeks.get("pos_delta") or 0.0)
             else:
-                nifty_pos_delta += leg_greeks["pos_delta"]
-            notional_delta_inr += leg_greeks["pos_delta"] * spot
-            total_pos_gamma += leg_greeks["pos_gamma"]
-            total_theta_daily += leg_greeks["pos_theta_daily"]
-            total_theta_15m += leg_greeks["pos_theta_15m"]
-            total_pos_vega += leg_greeks["pos_vega"]
+                nifty_pos_delta += (leg_greeks.get("pos_delta") or 0.0)
+            notional_delta_inr += (leg_greeks.get("pos_delta") or 0.0) * spot
+            total_pos_gamma += (leg_greeks.get("pos_gamma") or 0.0)
+            total_theta_daily += (leg_greeks.get("pos_theta_daily") or 0.0)
+            total_theta_15m += (leg_greeks.get("pos_theta_15m") or 0.0)
+            total_pos_vega += (leg_greeks.get("pos_vega") or 0.0)
 
         # Delta Neutrality Classification
         if abs(total_pos_delta) <= 15.0:

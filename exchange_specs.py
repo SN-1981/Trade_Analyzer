@@ -181,3 +181,54 @@ def is_valid_expiry(underlying: str, expiry: DateLike, holidays: Optional[Iterab
                 return True
     return next_expiry(u, exp - timedelta(days=31), "monthly", hol) == exp or \
         monthly_expiry(exp.year, exp.month, hol) == exp
+
+
+# ---------------------------------------------------------------------------
+# ENH-17: Closing Auction Session (CAS) and expiry settlement rules
+# Sources: SEBI framework (15-Oct-2026), NSE circulars (06-Nov-2026), Zerodha bulletin 461085.
+# ---------------------------------------------------------------------------
+CAS_LAUNCH = date(2026, 8, 3)            # CAS introduced; closes became auction-based
+CAS_REGIME_FROM = date(2026, 12, 7)      # revised CAS timings + VWAP settlement of expiring F&O
+
+
+def is_cas_regime(on_date: DateLike) -> bool:
+    """True on or after 07-Dec-2026 (VWAP-based F&O settlement, cash trades to 15:30, F&O to 15:45)."""
+    return _d(on_date) >= CAS_REGIME_FROM
+
+
+def settlement_basis(expiry_date: DateLike) -> str:
+    """
+    How an expiring index contract is settled.
+    INDEX_CLOSE           : official index closing value (CAS-based close), expiries before 07-Dec-2026
+    CONSTITUENT_VWAP_30M  : index value recomputed from constituents' VWAP over 15:00-15:30,
+                            expiries on/after 07-Dec-2026. Can differ from the official close.
+    """
+    return "CONSTITUENT_VWAP_30M" if _d(expiry_date) >= CAS_REGIME_FROM else "INDEX_CLOSE"
+
+
+def session_times(trading_date: DateLike, expiring: bool = False) -> dict:
+    """
+    Session boundaries as 'HH:MM' strings for a trading date.
+    `expiring=True` means the index contract in question expires that day.
+    From 07-Dec-2026: cash continuous to 15:30; CAS 15:30-15:40 (exact start and random end: confirm in the
+    NSE circular); index F&O to 15:45, but expiring index contracts stop at 15:30; settlement window 15:00-15:30.
+    """
+    d = _d(trading_date)
+    if is_cas_regime(d):
+        return {
+            "cash_close": "15:30", "cas_start": "15:30", "cas_end": "15:40",
+            "fno_close": "15:30" if expiring else "15:45",
+            "settlement_window": ("15:00", "15:30"), "settlement_basis": "CONSTITUENT_VWAP_30M",
+        }
+    if d >= CAS_LAUNCH:
+        return {
+            "cash_close": "15:15", "cas_start": "15:15", "cas_end": "15:35",   # CAS-covered stocks stop at 15:15
+            "fno_close": "15:40", "settlement_window": None, "settlement_basis": "INDEX_CLOSE",
+        }
+    return {"cash_close": "15:30", "cas_start": None, "cas_end": None, "fno_close": "15:30",
+            "settlement_window": None, "settlement_basis": "INDEX_CLOSE"}
+
+
+def official_close_time(trading_date: DateLike) -> str:
+    """Earliest 'HH:MM' at which the official (auction) close can be treated as final."""
+    return session_times(trading_date).get("cas_end") or "15:30"

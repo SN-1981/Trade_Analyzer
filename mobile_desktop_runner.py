@@ -16,6 +16,7 @@ Features:
 """
 
 import os
+import re
 import sys
 import logging
 
@@ -800,14 +801,15 @@ def build_email_subject(
     action_headline: Optional[str] = None,
     vix_val: Optional[float] = None,
     vix_percentile: Optional[float] = None,
+    data_degraded: bool = False,
 ) -> str:
     """V-33 / WP-E: Builds action-first email subject with honest Wilson CI (omit CSS when n < 30)."""
-    act_prefix = action_headline.strip() if action_headline else "NO ACTION"
+    act_prefix = "DATA DEGRADED" if data_degraded else (action_headline.strip() if action_headline else "NO ACTION")
     vix_tag = ""
     if vix_val is not None and float(vix_val) > 0:
         pct_s = f" (P{float(vix_percentile):.0f})" if vix_percentile is not None else ""
         vix_tag = f"VIX {float(vix_val):.1f}{pct_s}"
-    sub_parts = [act_prefix, f"SuTrAna - {prefix}{timestamp_str}", f"Nifty {nifty_spot:,.2f}"]
+    sub_parts = [act_prefix, f"SuTrAna - {prefix}{timestamp_str}", (f"Nifty {nifty_spot:,.2f} (STALE)" if data_degraded else f"Nifty {nifty_spot:,.2f}")]
     if vix_tag:
         sub_parts.append(vix_tag)
 
@@ -831,7 +833,9 @@ def build_email_subject(
 
     n_evals = int((rolling_metrics or {}).get("total_evals") or (rolling_metrics or {}).get("n") or 0)
 
-    if "09:10" in timestamp_str or pre_market_audit:
+    if data_degraded:
+        sub_parts.append("Forecast withheld (stale data)")
+    elif "09:10" in timestamp_str or pre_market_audit:
         v_pct = pre_market_audit.get("velocity_pct", 0.0) if pre_market_audit else 0.0
         badge = pre_market_audit.get("summary_badge", "EQUILIBRIUM LOCKED") if pre_market_audit else "EQUILIBRIUM LOCKED"
         sub_parts.append(f"Pre-Open Lock: {v_pct:+.2f}% ({badge})")
@@ -1324,6 +1328,7 @@ def _run_phase_distribute(
             pre_market_audit=pre_market_audit,
             tech_bundle=tech_bundle,
             stock_decisions=stock_decisions,
+            data_degraded=_is_degraded_source(data_source_label),
         )
         log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
         send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html])
@@ -1370,6 +1375,75 @@ def _run_phase_mark_stocks(
             log_telemetry("SWING_EXIT_SETTLED", f"Swing exit settlement notice: {_swe}", level="WARN")
 
     return portfolio.get_heavyweights(), portfolio.get_swing_assets()
+
+
+def _is_degraded_source(label: Any) -> bool:
+    """ENH-17 / V-56: True when the feed label shows stale, cached or missing data."""
+    s = str(label or "").upper()
+    return (not s) or any(tok in s for tok in ("STALE", "NO_DATA", "MISSING"))
+
+
+def _parse_settlement_prices(argv: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None) -> Dict[str, float]:
+    """
+    ENH-17: exchange-published final settlement prices supplied by you, e.g.
+      --settlement-price NIFTY=25123.45 --settlement-price BANKNIFTY=58970.10
+    or environment SETTLEMENT_PRICE_NIFTY / SETTLEMENT_PRICE_BANKNIFTY. Invalid or non-positive values are ignored.
+    """
+    argv = sys.argv if argv is None else argv
+    env = os.environ if env is None else env
+    out: Dict[str, float] = {}
+    pairs: List[str] = []
+    for i, a in enumerate(argv):
+        if a == "--settlement-price" and i + 1 < len(argv):
+            pairs.extend(re.split(r"[;\s]+|,(?=[A-Za-z])", argv[i + 1]))
+        elif a.startswith("--settlement-price="):
+            pairs.extend(re.split(r"[;\s]+|,(?=[A-Za-z])", a.split("=", 1)[1]))
+    for und in ("NIFTY", "BANKNIFTY"):
+        if env.get(f"SETTLEMENT_PRICE_{und}"):
+            pairs.append(f"{und}={env[f'SETTLEMENT_PRICE_{und}']}")
+    for p in pairs:
+        if "=" not in p:
+            continue
+        k, v = p.split("=", 1)
+        try:
+            px = float(v.strip().replace(",", ""))
+            if px > 0:
+                out[k.strip().upper()] = px
+        except ValueError:
+            continue
+    return out
+
+
+def _load_settlement_file(path: Optional[str] = None) -> Dict[str, Dict[str, float]]:
+    """
+    ENH-17: reads `settlement_prices.json` (gitignored) so you can enter exchange-published final settlement prices
+    without restarting the runner. Format: {"2026-12-08": {"NIFTY": 25040.0, "BANKNIFTY": 58970.1}}.
+    Invalid dates, underlyings or non-positive prices are ignored.
+    """
+    import json as _json
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "settlement_prices.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = _json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    out: Dict[str, Dict[str, float]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for d, per in raw.items():
+        if not (isinstance(per, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))):
+            continue
+        for und, px in per.items():
+            try:
+                u = str(und).upper()
+                v = float(px)
+                if u in ("NIFTY", "BANKNIFTY") and v > 0:
+                    out.setdefault(str(d), {})[u] = v
+            except (TypeError, ValueError):
+                continue
+    return out
 
 
 def _run_phase_mark_options(
@@ -1459,10 +1533,25 @@ def _run_phase_mark_options(
     _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= (15 * 60 + 15))]
     if _expiring_now:
         try:
+            from exchange_specs import official_close_time as _official_close_time
+            for _d, _per in _load_settlement_file().items():
+                for _u, _px in _per.items():
+                    portfolio.record_expiry_settlement(_d, _u, _px, 'MANUAL_PUBLISHED_FILE', 'FINAL')
+            _oc = _official_close_time(_today_iso)
+            _oc_min = int(_oc[:2]) * 60 + int(_oc[3:5])
             _settled = portfolio.settle_expiring_options(
                 nifty_spot=nifty_spot, banknifty_spot=banknifty_spot, session_date=_today_iso,
-                is_post_close=(_now_hhmm >= (15 * 60 + 30) or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
+                is_post_close=(_now_hhmm >= _oc_min or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
+                settlement_prices=_parse_settlement_prices(),
+                data_ok=not _is_degraded_source(mcp_data.get("source")),
             )
+            for _p in getattr(portfolio, "last_settlement_pending", []) or []:
+                log_telemetry(
+                    "EXPIRY_SETTLEMENT_PENDING",
+                    f"{_p['leg_name']} (expiry {_p['expiry_date']}) NOT booked: {_p['reason']}. Supply the published final settlement price with --settlement-price {_p['underlying']}=<value>.",
+                    level="WARN",
+                )
+                dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
             for _s in _settled:
                 log_telemetry("EXPIRY_SETTLEMENT", f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})", level="SUCCESS")
             if _settled:
