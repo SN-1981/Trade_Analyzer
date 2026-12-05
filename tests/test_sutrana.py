@@ -4113,6 +4113,89 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("PROVISIONAL", rep_330)
         self.assertIn("OFFICIAL_CLOSE", rep_430)
 
+    def test_105_enh17_cas3_vwap_estimator_and_cas5_settlement_mechanics(self):
+        """ENH-17 CAS-3 & CAS-5: Hand-checked display-only VWAP estimator and expiry-day Settlement mechanics block."""
+        import tempfile
+        from datetime import datetime
+        from unittest.mock import patch
+        from exchange_specs import compute_constituent_window_vwap, estimate_index_vwap_settlement
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler
+
+        # 1. Hand calculation on a 2-constituent fixture
+        # Stock A: bar1 typical=(102+98+100)/3=100, vol=100; bar2 typical=(106+104+105)/3=105, vol=300
+        # VWAP_A = (100*100 + 105*300) / 400 = 41500 / 400 = 103.75
+        bars_a = [
+            {"high": 102.0, "low": 98.0, "close": 100.0, "volume": 100.0},
+            {"high": 106.0, "low": 104.0, "close": 105.0, "volume": 300.0},
+        ]
+        # Stock B: bar1 typical=200, vol=200 -> VWAP_B = 200.0
+        bars_b = [{"typical_price": 200.0, "volume": 200.0}]
+        self.assertAlmostEqual(compute_constituent_window_vwap(bars_a), 103.75, places=4)
+        self.assertIsNone(compute_constituent_window_vwap([]))
+
+        # Index spot = 25000, ref prices A=100, B=200, weights 0.6 / 0.4:
+        # weighted ratio = 0.6*(103.75/100) + 0.4*(200/200) = 0.6225 + 0.4 = 1.0225 -> 25000 * 1.0225 = 25562.50
+        est = estimate_index_vwap_settlement(
+            constituent_bars={"RELIANCE": bars_a, "HDFCBANK": bars_b},
+            weights={"RELIANCE": 0.6, "HDFCBANK": 0.4},
+            ref_index_spot=25000.0,
+            ref_constituent_prices={"RELIANCE": 100.0, "HDFCBANK": 200.0},
+        )
+        self.assertEqual(est["status"], "ESTIMATE")
+        self.assertTrue(est["display_only"])
+        self.assertTrue(est["never_use_for_booking"])
+        self.assertAlmostEqual(est["estimate_price"], 25562.50, places=2)
+
+        # 2. Expiry-day Settlement mechanics block (PENDING + ESTIMATE, then FINAL)
+        class _ExpDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 8, 15, 20, tzinfo=tz)
+
+        exp_legs = [{
+            "name": "NIFTY 25800 CE", "underlying": "NIFTY", "option_type": "CE",
+            "strike_price": 25800.0, "expiry_date": "2026-12-08", "status": "ACTIVE",
+            "lot_size": 65, "lot_qty": 1, "entry_prem": 120.0, "curr_prem": 90.0, "prev_prem": 95.0,
+            "margin": 120000.0, "action": "HOLD",
+        }]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "cas5.db"))
+            st_pending = pm.get_expiry_settlement_status("2026-12-08", "NIFTY")
+            self.assertEqual(st_pending["status"], "PENDING")
+            self.assertEqual(st_pending["basis"], "CONSTITUENT_VWAP_30M")
+
+            with patch("trading_automation_engine.datetime", _ExpDT):
+                rep_pend, _ = CanonicalReportAssembler.assemble_report(
+                    timestamp_str="03:20 PM", interval_num=25,
+                    nifty_spot=25560.0, banknifty_spot=64000.0,
+                    options_legs=exp_legs, heavyweights=[], swing_assets=[],
+                    macro_indicators={"india_vix": "13.5", "vix_source": "LIVE_MCP"},
+                    data_source_label="LIVE_KITE_MCP",
+                    settlement_context={"underlyings": [st_pending], "vwap_estimates": {"NIFTY": est}},
+                )
+            self.assertIn("SETTLEMENT MECHANICS (EXPIRY DAY)", rep_pend)
+            self.assertIn("CONSTITUENT_VWAP_30M", rep_pend)
+            self.assertIn("PENDING", rep_pend)
+            self.assertIn("ESTIMATE", rep_pend)
+            self.assertIn("25,562.50", rep_pend)
+            self.assertIn("never used for booking", rep_pend)
+
+            pm.record_expiry_settlement("2026-12-08", "NIFTY", 25570.0, "NSE_OFFICIAL", "FINAL")
+            st_final = pm.get_expiry_settlement_status("2026-12-08", "NIFTY")
+            self.assertEqual(st_final["status"], "FINAL")
+            with patch("trading_automation_engine.datetime", _ExpDT):
+                rep_final, _ = CanonicalReportAssembler.assemble_report(
+                    timestamp_str="04:30 PM", interval_num=25,
+                    nifty_spot=25575.0, banknifty_spot=64000.0,
+                    options_legs=exp_legs, heavyweights=[], swing_assets=[],
+                    macro_indicators={"india_vix": "13.5", "vix_source": "LIVE_MCP"},
+                    data_source_label="LIVE_KITE_MCP",
+                    settlement_context={"underlyings": [st_final], "vwap_estimates": {}},
+                )
+            self.assertIn("FINAL", rep_final)
+            self.assertIn("25,570.00", rep_final)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
