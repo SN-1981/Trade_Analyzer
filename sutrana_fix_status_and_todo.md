@@ -756,3 +756,27 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 1. **V-54** now, then **V-56**: these protect tonight's and every following run.
 2. **V-55 with ENH-17 CAS-1 and CAS-2** before Tuesday 8 Dec.
 3. **V-57, V-58**, then the rest of 10.15.
+
+
+#### 10.16a Progress in this change set (04-Dec-2026): what was fixed and how it was verified
+
+**Suite: 137 of 137 pass (was 121).** The same 20:45 simulation (old-schema DB copy, feeds down, production flags) was rerun after the fixes.
+
+| ID | Status | Result |
+|---|---|---|
+| **V-54** | ✅ fixed | **Before:** the run booked +₹28,509 gross on an expired Bank Nifty leg from a stale cached price. **After:** realized trades stay at 63, the leg stays ACTIVE with action `PENDING_SETTLEMENT`, a warning and a native alert name the exact flag to use. Settlement now needs (1) a published or stored FINAL price for that exact expiry date, (2) for pre-7-Dec expiries, a healthy live spot after the official close or a stored daily close for the expiry date, otherwise pending. |
+| **V-55** | ⚠️ partly | Done: effective-dated rules in `exchange_specs.py` (`settlement_basis`, `session_times`, `official_close_time`, `is_cas_regime`); `expiry_settlement` table; from 7 Dec an expiring index leg books **only** against a published final settlement price. Open: automatic retrieval of that price (source and timing for weekly index options still unconfirmed), the display-only 15:00-15:30 VWAP estimator (CAS-3), expiry-day report block (CAS-5). |
+| **V-56** | ⚠️ partly | Done: with a stale or missing feed the subject reads `DATA DEGRADED | ... Nifty 25,514.30 (STALE) | Forecast withheld (stale data)` (was `NO ACTION | ... Next Open: BULLISH_GAP_UP (+56 pts)`), and Spot Status shows `⚠️ STALE (cached price)`. Open: the report body still prints the forecast block and the "STRONG_BULLISH at 0.00%" technical labels from the stale cache; they should read `withheld` and `NO_DATA`. |
+| **V-57** | ❌ open | Timetable labels and session boundaries still hardcoded (ENH-17 CAS-4). |
+| **V-58** | ⬇️ P3 | The +20.79 offset came from an old database written before the significance gate existed; likely moot on your live DB. Confirm with the V-17 query. |
+| **V-59** | ✅ fixed (new, P0) | **A run-killing crash.** `evaluate_portfolio_greeks` raised `KeyError: 'pos_delta'` for any leg whose implied volatility could not be solved (VIX unavailable and a leg with no premium), because the no-data result used `position_*` keys while the caller reads `pos_*`. One such leg stopped the whole run: no report, no email. It surfaced in the simulation once V-54 left a pending leg in the book, but it is reachable without that. Fixed in both places, with a test. |
+| **V-60** | ✅ fixed (new, P1) | Found while testing the new settlement inputs: (a) `--settlement-price NIFTY=25,123.45` was parsed as 25 (thousands comma); (b) a supplied price would have been applied to every pending leg of that underlying, whatever its expiry date. Both fixed; a supplied price now applies to the session date only, and earlier expiries use stored per-date prices. |
+
+**How to enter a published settlement price (works without restarting the runner):** create `settlement_prices.json` next to `mobile_desktop_runner.py` (it is gitignored), for example `{"2026-12-08": {"NIFTY": 25040.0}}`. The next interval run records it as FINAL for that date and books the pending legs. `--settlement-price NIFTY=<value>` or `SETTLEMENT_PRICE_NIFTY` still work for the current session date but need the runner restarted to pick them up.
+
+**Not verified:** live Kite/NSE feeds, your scheduler, real SMTP, and how NSE publishes weekly index settlement prices.
+
+**Runbook for the new rules**
+- **Fri 4 Dec 20:45 and later runs:** safe against stale-data booking; check the log for `EXPIRY_SETTLEMENT_PENDING`.
+- **Mon 7 Dec:** first day of the new hours. Nothing should book settlement. The 03:30 PM figure is not the official close.
+- **Tue 8 Dec:** first expiry under VWAP settlement. After the close, find the published final settlement price, put it in `settlement_prices.json`, and let the next run book the legs. Check P&L only after that.

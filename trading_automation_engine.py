@@ -1148,7 +1148,7 @@ class CanonicalReportAssembler:
 
         degraded = is_stale or (not spot_ok) or (not vix_ok)
         staleness_badge = "⚠️ STALE" if is_stale else "✅ FRESH"
-        spot_badge = "✅ OK" if spot_ok else "❌ NO_DATA"
+        spot_badge = ("⚠️ STALE (cached price)" if is_stale else "✅ OK") if spot_ok else "❌ NO_DATA"
         vix_disp = f"{vix_num:.2f}" if vix_num is not None else "NO_DATA"
         warn_disp = "; ".join(contract_warnings) if contract_warnings else "None"
 

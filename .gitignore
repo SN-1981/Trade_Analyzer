@@ -52,3 +52,6 @@ Thumbs.db
 *.tmp
 *.bak
 scratch/
+
+# Exchange-published settlement prices entered by hand (ENH-17)
+settlement_prices.json

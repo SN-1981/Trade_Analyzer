@@ -24,7 +24,7 @@ from typing import List, Dict, Any, Optional, Tuple
 
 _logger = logging.getLogger("sutrana.portfolio")
 
-from exchange_specs import current_lot_size, lot_size as contract_lot_size, normalize_underlying
+from exchange_specs import current_lot_size, lot_size as contract_lot_size, normalize_underlying, settlement_basis
 
 # Load .env configuration
 try:
@@ -364,6 +364,17 @@ class PortfolioManager:
             source TEXT NOT NULL DEFAULT 'UNKNOWN',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        )
+        """)
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS expiry_settlement (
+            expiry_date TEXT NOT NULL,
+            underlying TEXT NOT NULL,
+            price REAL NOT NULL,
+            source TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'FINAL',
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY (expiry_date, underlying)
         )
         """)
         cur.execute("""
@@ -1855,28 +1866,59 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def record_expiry_settlement(self, expiry_date: str, underlying: str, price: float, source: str,
+                                 status: str = "FINAL", conn: Optional[sqlite3.Connection] = None) -> None:
+        """ENH-17: stores the exchange-published final settlement price for an expiry date (status FINAL)."""
+        und = normalize_underlying(underlying)
+        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        sql = ("INSERT INTO expiry_settlement (expiry_date, underlying, price, source, status, recorded_at) "
+               "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(expiry_date, underlying) DO UPDATE SET "
+               "price=excluded.price, source=excluded.source, status=excluded.status, recorded_at=excluded.recorded_at")
+        args = (str(expiry_date)[:10], und, float(price), str(source), str(status).upper(), now_str)
+        if conn is not None:
+            conn.execute(sql, args); conn.commit(); return
+        with self._get_connection() as c:
+            c.execute(sql, args); c.commit()
+
     def settle_expiring_options(
         self,
         nifty_spot: float,
         banknifty_spot: float,
         session_date: Optional[str] = None,
         is_post_close: bool = True,
-        conn: Optional[sqlite3.Connection] = None
+        conn: Optional[sqlite3.Connection] = None,
+        settlement_prices: Optional[Dict[str, float]] = None,
+        data_ok: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Settles and archives all ACTIVE option legs whose expiry_date <= session_date.
-        At/after 15:30 close (is_post_close=True), settles at intrinsic value;
-        at 15:15 terminal square-off (is_post_close=False), settles at current market premium.
-        Records realized P&L into options_realized_trades with close_reason='EXPIRED_SETTLED'.
+        Settles ACTIVE option legs whose expiry_date <= session_date.
+
+        V-54 / V-55 (ENH-17): a leg is booked ONLY against a trustworthy settlement price:
+          1. `settlement_prices` (exchange-published final price, applied to legs expiring on `session_date` only),
+             or a stored FINAL price for that exact expiry date (see `record_expiry_settlement`);
+          2. for expiries before 07-Dec-2026 (INDEX_CLOSE basis): the live spot on the expiry day once the
+             official close is final (`is_post_close`) and the feed is healthy (`data_ok`), or the stored
+             daily close of the expiry date for legs that expired on an earlier day;
+          3. otherwise the leg stays ACTIVE with action PENDING_SETTLEMENT (see `last_settlement_pending`).
+        From 07-Dec-2026 (CONSTITUENT_VWAP_30M basis) a published price is required; the index close is not used.
+        `is_post_close=False` on the expiry day is the terminal square-off: closes at the current market premium,
+        and only when the feed is healthy. Booking is irreversible, so uncertainty means "pending", never a guess.
         """
         now_ist = datetime.now(IST_OFFSET)
         now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
         today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        self.last_settlement_pending = []
+        pub_prices: Dict[str, float] = {}
+        for k, v in (settlement_prices or {}).items():
+            try:
+                if v is not None and float(v) > 0:
+                    pub_prices[normalize_underlying(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
 
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             c.row_factory = sqlite3.Row
             cur = c.cursor()
-            # Also archive any already-SETTLED seed/closed rows whose expiry_date <= today_str
             cur.execute("""
             UPDATE options_legs
             SET name = name || ' [ARCHIVED ' || ? || ']',
@@ -1893,25 +1935,68 @@ class PortfolioManager:
             if not expiring:
                 return []
 
+            def _price_for(und: str, expiry_d: str, u_spot: float):
+                if und in pub_prices and expiry_d == today_str:   # a supplied price belongs to the session date only
+                    return pub_prices[und], "PUBLISHED_INPUT"
+                row = cur.execute(
+                    "SELECT price FROM expiry_settlement WHERE expiry_date = ? AND underlying = ? AND status = 'FINAL'",
+                    (expiry_d, und)).fetchone()
+                if row:
+                    return float(row["price"]), "STORED_FINAL"
+                if settlement_basis(expiry_d) != "INDEX_CLOSE":
+                    return None, "AWAITING_PUBLISHED_VWAP_SETTLEMENT"
+                if expiry_d == today_str:
+                    if not is_post_close:
+                        return None, "OFFICIAL_CLOSE_NOT_FINAL"
+                    if not data_ok or u_spot <= 0:
+                        return None, "STALE_OR_MISSING_SPOT"
+                    return u_spot, "LIVE_SPOT_CLOSE"
+                snap = cur.execute(
+                    "SELECT nifty_close, banknifty_close, source FROM daily_market_snapshot WHERE trading_date = ?",
+                    (expiry_d,)).fetchone()
+                if snap and "STALE" not in str(snap["source"] or "").upper():
+                    px = float(snap["banknifty_close"] if und == "BANKNIFTY" else snap["nifty_close"] or 0.0)
+                    if px > 0:
+                        return px, "SNAPSHOT_CLOSE"
+                return None, "NO_SETTLEMENT_PRICE_FOR_EXPIRY_DATE"
+
             settled: List[Dict[str, Any]] = []
             for leg in expiring:
-                underlying = str(leg.get("underlying") or ("BANKNIFTY" if "BANK" in str(leg.get("name", "")).upper() else "NIFTY")).upper()
-                u_spot = float(banknifty_spot) if "BANK" in underlying else float(nifty_spot)
+                underlying = normalize_underlying(str(leg.get("underlying") or ("BANKNIFTY" if "BANK" in str(leg.get("name", "")).upper() else "NIFTY")))
+                u_spot = float(banknifty_spot or 0.0) if underlying == "BANKNIFTY" else float(nifty_spot or 0.0)
                 opt_type = str(leg.get("option_type") or ("PE" if "PE" in str(leg.get("name", "")).upper() else "CE")).upper()
                 strike = float(leg.get("strike_price") or 0.0)
                 entry_p = float(leg.get("entry_prem") or 0.0)
                 curr_p = float(leg.get("curr_prem") or 0.0)
+                expiry_d = str(leg.get("expiry_date") or today_str)[:10]
                 lot_qty = int(leg.get("lot_qty") or (int(leg.get("lot_size") or current_lot_size(leg.get("underlying", "NIFTY"))) * int(leg.get("lots", 1))))
 
-                if is_post_close and u_spot > 0 and strike > 0:
-                    exit_p = round(max(0.0, u_spot - strike) if opt_type == "CE" else max(0.0, strike - u_spot), 2)
+                if expiry_d == today_str and not is_post_close:
+                    price, src = (None, "STALE_FEED_NO_MARKET_EXIT") if not data_ok else (0.0, "MARKET_PREMIUM_SQUAREOFF")
                 else:
+                    price, src = _price_for(underlying, expiry_d, u_spot)
+
+                if price is None:
+                    cur.execute("UPDATE options_legs SET action = 'PENDING_SETTLEMENT', updated_at = ? WHERE name = ?",
+                                (now_str, leg["name"]))
+                    self.last_settlement_pending.append({
+                        "leg_name": leg["name"], "underlying": underlying, "expiry_date": expiry_d, "reason": src,
+                    })
+                    continue
+
+                if src == "MARKET_PREMIUM_SQUAREOFF":
                     exit_p = round(max(0.0, curr_p), 2)
+                elif strike > 0:
+                    exit_p = round(max(0.0, price - strike) if opt_type == "CE" else max(0.0, strike - price), 2)
+                else:
+                    self.last_settlement_pending.append({"leg_name": leg["name"], "underlying": underlying,
+                                                         "expiry_date": expiry_d, "reason": "MISSING_STRIKE"})
+                    continue
 
                 gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(
                     cur, leg["name"], underlying, opt_type, strike, lot_qty,
                     entry_p, exit_p, "EXPIRED_SETTLED", now_str, today_str,
-                    expiry_date=str(leg.get("expiry_date") or today_str)[:10],
+                    expiry_date=expiry_d,
                 )
 
                 cur.execute("""
@@ -1934,7 +2019,9 @@ class PortfolioManager:
                     "gross_pnl": gross_pnl,
                     "fno_tax": fno_tax,
                     "net_pnl": net_pnl,
-                    "close_reason": "EXPIRED_SETTLED"
+                    "close_reason": "EXPIRED_SETTLED",
+                    "settlement_price": price if src != "MARKET_PREMIUM_SQUAREOFF" else None,
+                    "settlement_source": src,
                 })
             c.commit()
             return settled
