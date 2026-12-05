@@ -1537,10 +1537,17 @@ def _run_phase_mark_options(
 
     options_legs = portfolio.get_options_legs()
     _today_iso = _ist_now.strftime("%Y-%m-%d")
-    _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= (15 * 60 + 15))]
+    from exchange_specs import (
+        official_close_time as _official_close_time,
+        session_times as _session_times,
+        is_cas_regime as _is_cas_regime,
+    )
+    _exp_specs = _session_times(_today_iso, expiring=True)
+    _fno_exp_close = str(_exp_specs.get("fno_close") or "15:30")
+    _fno_exp_min = int(_fno_exp_close[:2]) * 60 + int(_fno_exp_close[3:5])
+    _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= _fno_exp_min)]
     if _expiring_now:
         try:
-            from exchange_specs import official_close_time as _official_close_time
             for _d, _per in _load_settlement_file().items():
                 for _u, _px in _per.items():
                     portfolio.record_expiry_settlement(_d, _u, _px, 'MANUAL_PUBLISHED_FILE', 'FINAL')
@@ -1565,10 +1572,13 @@ def _run_phase_mark_options(
                 options_legs = portfolio.get_options_legs()
         except (OSError, ValueError, RuntimeError, KeyError) as _se:
             log_telemetry("EXPIRY_SETTLEMENT", f"Expiry settlement notice: {_se}", level="WARN")
-    elif (15 * 60) <= _now_hhmm < (15 * 60 + 15):
+    elif (15 * 60) <= _now_hhmm < _fno_exp_min:
         _due_today = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] == _today_iso]
         if _due_today:
-            log_telemetry("EXPIRY_TREND", f"15:00 PM Expiry Watch: {len(_due_today)} leg(s) trending toward 15:15–15:30 PM settlement ({', '.join(l['name'] for l in _due_today)}).", level="INFO")
+            _sw = _exp_specs.get("settlement_window")
+            _sw_str = f"{_sw[0]}–{_sw[1]}" if isinstance(_sw, (tuple, list)) and len(_sw) == 2 else f"pre-{_fno_exp_close}"
+            _basis = _exp_specs.get("settlement_basis", "INDEX_CLOSE")
+            log_telemetry("EXPIRY_TREND", f"15:00 PM Expiry Watch: {len(_due_today)} leg(s) in {_sw_str} {_basis} window ({', '.join(l['name'] for l in _due_today)}).", level="INFO")
     return options_legs
 
 
@@ -2630,7 +2640,19 @@ def _run_phase_derivatives_and_feedback(
         "vix_source": "LIVE_MCP" if live_vix != "NO_DATA" else "MISSING_NO_DATA",
     }
 
-    base_push_note = f"Closing Finality Verified | SRC: {data_source_label}"
+    _today_iso_df = get_ist_now().strftime("%Y-%m-%d")
+    try:
+        from exchange_specs import is_cas_regime as _is_cas_df, session_times as _sess_df
+        _cas_active_df = _is_cas_df(_today_iso_df)
+        _sess_info_df = _sess_df(_today_iso_df)
+    except ImportError:
+        _cas_active_df = False
+        _sess_info_df = {}
+    if _cas_active_df and ("03:30" in timestamp_str or "15:30" in timestamp_str):
+        _cas_w = f"{_sess_info_df.get('cas_start', '15:30')}–{_sess_info_df.get('cas_end', '15:40')}"
+        base_push_note = f"Provisional Close (CAS {_cas_w} pending; official close at 04:30/08:45 PM) | SRC: {data_source_label}"
+    else:
+        base_push_note = f"Closing Finality Verified | SRC: {data_source_label}"
     market_radar_note = f"Source: {data_source_label} | As of: {mcp_timestamp}"
 
     from interval_feedback_loop import feedback_loop
@@ -3119,11 +3141,45 @@ SCHEDULE_DESCRIPTIONS = {
     "14:30": "02:30 PM Intraday Slice #22",
     "14:45": "02:45 PM Intraday Slice #23",
     "15:00": "03:00 PM Pre-Close Auction #24",
-    "15:15": "03:15 PM Terminal Square-Off #25",
-    "15:30": "03:30 PM Cash Market Close",
-    "16:30": "04:30 PM Closing Settlement & Rollover Spectrum",
-    "20:45": "08:45 PM Overnight Global Macro Regression"
+    "15:15": "03:15 PM Intraday Slice #25 (Pre-Close)",
+    "15:30": "03:30 PM Cash Close [PROVISIONAL] & CAS Start",
+    "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
+    "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
+    "20:45": "08:45 PM Official Close & Overnight Global Macro Regression"
 }
+
+
+def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
+    """Returns effective-dated milestone description from exchange_specs.session_times (V-57 / CAS-4)."""
+    try:
+        from exchange_specs import is_cas_regime, session_times
+        d = trading_date or get_ist_now().date()
+        specs = session_times(d)
+        if not is_cas_regime(d):
+            legacy = {
+                "15:15": "03:15 PM Terminal Square-Off #25",
+                "15:30": "03:30 PM Cash Market Close",
+                "16:30": "04:30 PM Closing Settlement & Rollover Spectrum",
+                "20:45": "08:45 PM Overnight Global Macro Regression",
+            }
+            if trigger_hm in legacy:
+                return legacy[trigger_hm]
+        else:
+            cas_w = f"{specs.get('cas_start', '15:30')}–{specs.get('cas_end', '15:40')}"
+            fno_end = specs.get("fno_close", "15:45")
+            cas_labels = {
+                "15:15": "03:15 PM Intraday Slice #25 (Pre-Close / VWAP Window)",
+                "15:30": f"03:30 PM Cash Close [PROVISIONAL] & CAS {cas_w} (Expiring F&O Close)",
+                "15:45": f"{fno_end} F&O Session Close (Non-Expiring)",
+                "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
+                "20:45": "08:45 PM Official Close & Overnight Global Macro Regression",
+            }
+            if trigger_hm in cas_labels:
+                return cas_labels[trigger_hm]
+    except (ImportError, ValueError, TypeError):
+        pass
+    return SCHEDULE_DESCRIPTIONS.get(trigger_hm, trigger_hm)
+
 
 def get_next_scheduled_event(now_ist: datetime):
     """Calculates exact next scheduled trigger datetime, description, and time delta."""
@@ -3139,7 +3195,7 @@ def get_next_scheduled_event(now_ist: datetime):
             cand_dt = datetime(target_date.year, target_date.month, target_date.day, h, m, 0, tzinfo=IST_OFFSET)
             if cand_dt > now_ist:
                 delta = cand_dt - now_ist
-                desc = SCHEDULE_DESCRIPTIONS.get(trigger_hm, trigger_hm)
+                desc = get_schedule_description(trigger_hm, target_date)
                 return cand_dt, desc, delta
     return None, None, None
 

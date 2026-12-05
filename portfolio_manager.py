@@ -2312,24 +2312,42 @@ class PortfolioManager:
                 result.append(d)
         return result
 
-    def _get_market_phase(self) -> Tuple[str, bool]:
+    def _get_market_phase(
+        self,
+        now_dt: Optional[datetime] = None,
+        expiring: bool = False,
+    ) -> Tuple[str, bool]:
         """
-        Determines current market phase based on IST time.
+        Determines current market phase based on IST time and exchange_specs.session_times.
         Returns tuple: (phase_name: str, should_show_active: bool)
         """
-        now = datetime.now(IST_OFFSET)
+        now = now_dt or datetime.now(IST_OFFSET)
         if now.weekday() in (5, 6):
             return ("CLOSED_WEEKEND", False)
+
+        def _hm_tuple(hhmm: Optional[str]) -> Optional[Tuple[int, int]]:
+            if not hhmm or ":" not in str(hhmm):
+                return None
+            parts = str(hhmm).split(":")
+            return (int(parts[0]), int(parts[1]))
+
+        from exchange_specs import session_times
+        specs = session_times(now.date(), expiring=expiring)
+        cash_close_hm = _hm_tuple(specs.get("cash_close")) or (15, 30)
+        cas_end_hm = _hm_tuple(specs.get("cas_end"))
+        fno_close_hm = _hm_tuple(specs.get("fno_close")) or cash_close_hm
 
         hm = (now.hour, now.minute)
         if hm < (9, 0):
             return ("PRE_MARKET", False)
         elif hm < (9, 15):
             return ("PRE_OPEN_AUCTION", True)
-        elif hm < (15, 30):
+        elif hm < cash_close_hm:
             return ("MARKET_HOURS", True)
-        elif hm < (15, 40):
+        elif cas_end_hm is not None and hm < cas_end_hm:
             return ("CLOSING_AUCTION", True)
+        elif hm < fno_close_hm:
+            return ("FNO_EXTENDED_SESSION", True)
         elif hm <= (16, 30):
             return ("POST_MARKET", False)
         else:
