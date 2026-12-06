@@ -414,6 +414,7 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | **E‑02** | Action quantizer – canonical Action Card (BUY/SELL/ROLL/HOLD/NO ACTION) with strikes, premiums, lots, margin, tax‑adjusted net P&L, breakeven, POP | `action_engine.py` (new) | Medium | High – makes every report immediately tradable | ✅ **COMPLETE** — module + `test_E02_action_quantizer_basic` |
 | **E‑03** | Finish B‑02 cell‑level CSS – complete class‑based markup inside `parse_markdown_table_to_html` so HTML email stays < 100 KB | `report_html_renderer.py` | Low | High – prevents Gmail clipping | ✅ **COMPLETE** — CSS classes (`tbl`, `tbl-th`, `pill`, `num.pos/neg`, `bg-alt`, `bold-row`), email < 100 KB |
 | **E‑04** | Ridge/Huber OLS + GARCH champion‑challenger + quantile bands | `forecast_engine.py` (`quantile_bands`, `robust_ridge_huber_ols`, `garch11_sigma`) | Medium | High – improves forecast accuracy | ✅ **COMPLETE** — `quantile_bands()` + `test_E04_quantile_bands` |
+| **E‑05** | Factor attribution & “what changed” diff — top‑3 factor Δpts in overnight gap forecast | `forecast_engine.py` (`generate_overnight_gap_forecast`, `factor_attribution`) | Medium | High — explains drivers of each gap forecast | ✅ **COMPLETE** — `factor_attribution`/`top_factor_delta_pts` + `test_E05_factor_attribution` |
 
 ### 8.2 Non‑Regression / No‑Bug Rules (apply to every implementation commit)
 1. **Branch from clean `main`** (currently at `f8b6c39`). Create `enh/<ID>-<slug>` branch.
@@ -444,6 +445,7 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | E‑02 | `T‑E02` | `test_E02_action_quantizer_basic` |
 | E‑03 | `T‑E03` | `test_97_wp_e_action_first_three_tiers_and_degraded_guard` (email size < 100 KB) |
 | E‑04 | `T‑E04` | `test_E04_quantile_bands` |
+| E‑05 | `T‑E05` | `test_E05_factor_attribution` |
 
 ### 9.3 Known API & Data-Layer Limitations (Design Constraints for `TODO-P20`–`P23`)
 - **Kite Connect v3 Rate, Depth & Historical Limits:**

@@ -66,7 +66,8 @@ Each item has a priority (P0–P3), primary files, effort, impact, and a dedicat
 - **Data flow**: Same as E‑04 but includes extra factor columns.
 - **Risks**: Table bloat; readability.
 - **Mitigations**: Truncate to top factors in report; keep full dict for internal use.
-- **Tests**: T‑E05.
+- **Tests**: `test_E05_factor_attribution`.
+- **Status**: ✅ **COMPLETE** — `factor_attribution` (top-3 by |Δ|) + `top_factor_delta_pts` added to the overnight gap forecast dict; committed in `3b2c088` (enh/E-05-factor-attribution).
 
 ### E‑06 – Actionable push alerts (<200 bytes, instruction‑level)
 - **Change**: Extend `format_decoupled_push_alert` to include `[timestamp] Nifty ₹{spot:.2f} | Decay -{decay_pct:.1f}% | {status_msg}{_tap_url}` and deep‑link via `SUTRANA_DASHBOARD_URL`.
