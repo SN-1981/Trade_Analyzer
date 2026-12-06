@@ -405,6 +405,46 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | **TODO-P30** | **HIGH** | **Bias Clamp (`±25 pts`), `09:20+` Open Calibration Deferral, Realized Dedup & Delta-Targeted Strikes** | Clamp `new_bias_offset` to `[-25.0, +25.0]` pts so outage gaps cannot hijack EMA bias; defer `09:15` open strangle calibration to `09:20–09:35` (`_now_hhmm >= 560`) to avoid opening spread slippage; prevent duplicate `options_realized_trades` rows on roll; target `|Δ| <= 0.25` via `OptionGreeksEngine` on strangle entry/roll; clean legacy duplicate/outage DB rows. | `forecast_engine.py`, `mobile_desktop_runner.py`, `portfolio_manager.py` | ✅ **COMPLETE** |
 | **TODO-P31** | **HIGH** | **Fresh-Entry `entered_at` Check, Symmetric `50%` CE/PE Profit Harvest & Underlying-Scoped OI Wall** | (1) Check `entered_at[:10] == today_str` (not `updated_at`) for `has_fresh_today_legs` so MTM ticks never block `09:20–09:35` open calibration; (2) harvest both `CE` and `PE` wings symmetrically at `>= 50%` decay; (3) scope `put_wall`/`call_wall` in `evaluate_reversal_confluence` to within `10%` of `spot` so NIFTY walls never block BANKNIFTY rolls. | `mobile_desktop_runner.py`, `interval_feedback_loop.py` | ✅ **COMPLETE** |
 
+## 8. Post‑Fix Enhancement Roadmap & Non‑Regression Rules
+
+### 8.1 Priority Matrix (P0–P3)
+| ID | Enhancement | Primary Files | Effort | Impact |
+|----|-------------|----------------|--------|--------|
+| **E‑01** | Confidence gating & `NO ACTION` suppression | `forecast_engine.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Low | High – stops noise training users |
+| **E‑02** | Action quantizer – canonical Action Card (BUY/SELL/ROLL/HOLD/NO ACTION) with strikes, premiums, lots, margin, tax‑adjusted net P&L, breakeven, POP | `action_engine.py` (new) or extend `trading_automation_engine.py` | Medium | High – makes every report immediately tradable |
+| **E‑03** | Finish B‑02 cell‑level CSS – complete class‑based markup inside `parse_markdown_table_to_html` so HTML email stays < 100 KB | `report_html_renderer.py` | Low | High – prevents Gmail clipping |
+
+### 8.2 Non‑Regression / No‑Bug Rules (apply to every implementation commit)
+1. **Branch from clean `main`** (currently at `f8b6c39`). Create `enh/<ID>-<slug>` branch.
+2. **Baseline test gate:** run `python -m unittest discover -s tests -p "test_*.py"`; record pass/fail. Do not proceed if baseline is red (except documented pre‑existing env failures).
+3. **New tests required:** each enhancement must add at least one unit test in `tests/test_sutrana.py` (or new `tests/test_enh_*.py`) that fails before the change and passes after.
+4. **Compile gate:** all modified `.py` files must pass `python -m py_compile <files>`.
+5. **Email size guard:** generated HTML email body must be `< 100_000` bytes.
+6. **Stale‑feed guard:** when `data_is_stale` is True, forecast must be `WITHHELD_STALE_DATA` and no actionables emitted.
+7. **Determinism:** same inputs → identical `current_interval.json` and report (hash check in test).
+8. **Schema safety:** no SQLite schema change without migration + backward‑compat shim.
+9. **Docs in same commit:** update `sutrana_fix_status_and_todo.md` (check off item, add test IDs) + relevant HLD/LLD/TESTING section.
+10. **Commit message format:** `enh(<ID>): <summary> | tests: <test IDs> | docs: <files>`.
+11. **Push only when green:** full suite must pass before `git push origin main`.
+12. **Rollback:** if post‑push failure, `git revert <commit>` immediately and document in todo.
+
+### 8.3 Implementation Phasing
+| Phase | Items (in order) |
+|-------|------------------|
+| **P0 – Quick wins** | E‑01, E‑03 |
+| **P1 – Model accuracy** | E‑02, E‑04, E‑05, E‑06 |
+| **P2 – Coherence & reliability** | E‑07, E‑08, E‑09 |
+| **P3 – UX & long‑term** | E‑10, E‑11 |
+
+### 8.4 Test‑ID Mapping
+| Enhancement | New test ID(s) | Existing test(s) affected |
+|-------------|----------------|--------------------------|
+| E‑01 | `T‑E01` | – |
+| E‑02 | `T‑E02` | `test_03` (tax), `test_28` (FLD) |
+| E‑03 | `T‑E03` | `test_??` (email size) |
+| **…** | **…** | **…** |
+| **(populate as each commit is made)** | | |
+
 ### 9.3 Known API & Data-Layer Limitations (Design Constraints for `TODO-P20`–`P23`)
 - **Kite Connect v3 Rate, Depth & Historical Limits:**
   - **Rate Limits:** `3 req/sec` on Historical Data, `1 req/sec` on `/quote` (max `500` instruments per batch call).

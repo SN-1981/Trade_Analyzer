@@ -68,3 +68,29 @@
 ## Known Failure
 - `test_11_startup_seeding_and_afterhours_tape`: `bridge is None` — Kite/MCP unavailable outside market hours. Not a code bug; expected behavior.
 '
+
+## Planned Enhancement Tests (T‑E01 – T‑E11)
+
+| ID | Area | Description |
+|----|------|-------------|
+| T‑E01 | Stale feed guard | No forecast emitted; `WITHHELD_STALE_DATA`; no actionable. |
+| T‑E02 | Tax computation | `compute_fno_leg_costs` + `compute_fno_aggregate_tax`; tax = 31.2% × (gross − charges). |
+| T‑E03 | Email size | Generated HTML email body < 100 KB after B‑02 CSS. |
+| T‑E04 | Ridge/Huber OLS + quantiles | Champion beats baseline on ≥250 OOS days; band coverage ≈ nominal. |
+| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. |
+| T‑E06 | Push alert payload ≤200 bytes | Assert `len(msg.encode()) ≤ 200`. |
+| T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. |
+| T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. |
+| T‑E09 | Reliability table | `forecast_rolling_metrics` stats rendered. |
+| T‑E10 | Dashboard drill‑down | Filters work; export button functional. |
+| T‑E11 | Walk‑forward backtest | Runs nightly, stores results, reports last date. |
+
+## Non‑Regression Test Gates
+
+- Full suite: `python -m unittest discover -s tests -p "test_*.py"` must pass.
+- `python -m py_compile` on all modified `.py` files.
+- HTML email body `< 100_000` bytes.
+- Stale feed → `WITHHELD_STALE_DATA`; no actionables.
+- Determinism: identical `current_interval.json` and report for identical inputs.
+- Schema safety: no SQLite schema change without migration + backward‑compat shim.
+
