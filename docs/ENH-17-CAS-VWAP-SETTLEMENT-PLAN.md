@@ -76,7 +76,7 @@ On expiry days add a **Settlement mechanics** block: basis (close vs window VWAP
 | Package | Status | Notes |
 |---|---|---|
 | CAS-1 Rules as data | ✅ | `exchange_specs.py`: `settlement_basis`, `session_times`, `official_close_time`, `is_cas_regime`; tests for 4 Dec, 7 Dec, 8 Dec |
-| CAS-2 Safe settlement | ✅ | `settle_expiring_options` books only against a trustworthy price; `PENDING_SETTLEMENT` otherwise; `expiry_settlement` table; `settlement_prices.json` and `--settlement-price` entry; date-specific prices |
+| CAS-2 Safe settlement | ✅ | `settle_expiring_options` books only against a trustworthy price; `PENDING_SETTLEMENT` otherwise; `expiry_settlement` table; `settlement_prices.json` and `--settlement-price` entry; date-specific prices. **Provisional fallback** (added after 7 Dec, still open): when no published VWAP price exists for a same-day expiry with a healthy post-close feed, the exchange closing price is used with source `CLOSING_PRICE_PROVISIONAL` (flagged WARN `EXPIRY_SETTLEMENT_WARN`). |
 | CAS-3 VWAP estimator | ✅ | `exchange_specs.compute_constituent_window_vwap` & `estimate_index_vwap_settlement` (display-only `ESTIMATE`, never used for booking; verified by `test_105`) |
 | CAS-4 Timetable and labels | ✅ | `V-57`: `PortfolioManager._get_market_phase`, `mobile_desktop_runner.get_schedule_description`, and `trading_automation_engine` use `exchange_specs.session_times`; 03:30 PM marked `PROVISIONAL`, 04:30 PM / 08:45 PM `OFFICIAL_CLOSE`, F&O 15:45 (`15:30` expiring) |
 | CAS-5 Report block | ✅ | `V-56` forecast withholding & `NO_DATA` tech radar done; `CanonicalReportAssembler.build_settlement_mechanics_section` renders expiry-day basis, status (`PENDING`/`FINAL`), published price, and display-only `ESTIMATE` (`test_105`) |
