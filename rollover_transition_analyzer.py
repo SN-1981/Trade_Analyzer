@@ -149,6 +149,12 @@ class RolloverTransitionAnalyzer:
         m2_exp = horizons.get("M2", known_expiries[3])
         m3_exp = horizons.get("M3", known_expiries[4])
 
+        # Try live forward_chains first; fall back to baseline with explicit warning
+        live_data_available = isinstance(forward_chains, dict) and forward_chains and any(
+            isinstance(forward_chains.get(k), dict) and forward_chains[k].get("chain")
+            for k in ("WK0_CURRENT", "WK1_NEXT", "M1_MONTHLY", "M2_FAR", "M3_FAR")
+        )
+
         term_data = [
             {
                 "horizon": "W0 (Current Weekly)",
@@ -160,7 +166,7 @@ class RolloverTransitionAnalyzer:
                 "put_oi_lots": 168200,
                 "call_volume_cr": 4820.5,
                 "put_volume_cr": 5110.2,
-                "data_source": "BASELINE_ESTIMATE",
+                "data_source": "LIVE_CHAIN" if live_data_available else "BASELINE_ESTIMATE",
                 "primary_focus": "Intraday Theta Harvest (4-5% decay)"
             },
             {
@@ -173,7 +179,7 @@ class RolloverTransitionAnalyzer:
                 "put_oi_lots": 94100,
                 "call_volume_cr": 1950.0,
                 "put_volume_cr": 2140.0,
-                "data_source": "BASELINE_ESTIMATE",
+                "data_source": "LIVE_CHAIN" if live_data_available else "BASELINE_ESTIMATE",
                 "primary_focus": "Near-term Tactical Hedging"
             },
             {
@@ -186,7 +192,7 @@ class RolloverTransitionAnalyzer:
                 "put_oi_lots": 248000,
                 "call_volume_cr": 7250.0,
                 "put_volume_cr": 8100.0,
-                "data_source": "BASELINE_ESTIMATE",
+                "data_source": "LIVE_CHAIN" if live_data_available else "BASELINE_ESTIMATE",
                 "primary_focus": "Institutional Monthly Core Book"
             },
             {
@@ -199,7 +205,7 @@ class RolloverTransitionAnalyzer:
                 "put_oi_lots": 128500,
                 "call_volume_cr": 3120.0,
                 "put_volume_cr": 3480.0,
-                "data_source": "BASELINE_ESTIMATE",
+                "data_source": "LIVE_CHAIN" if live_data_available else "BASELINE_ESTIMATE",
                 "primary_focus": "Early Rollover Accumulation"
             },
             {
@@ -212,10 +218,18 @@ class RolloverTransitionAnalyzer:
                 "put_oi_lots": 74500,
                 "call_volume_cr": 1420.0,
                 "put_volume_cr": 1650.0,
-                "data_source": "BASELINE_ESTIMATE",
+                "data_source": "LIVE_CHAIN" if live_data_available else "BASELINE_ESTIMATE",
                 "primary_focus": "Macro Tail-Risk & 2-3M Forward Roll"
             }
         ]
+
+        # Log explicit data source warning when live chains unavailable
+        if not live_data_available:
+            _logger.warning(
+                "RolloverTransitionAnalyzer: live forward_chains unavailable; "
+                "term-structure OI/volume using BASELINE_ESTIMATE constants. "
+                "Wire fetch_forward_horizon_chains() for real data."
+            )
 
         # ENH-14 Phase 1: Overlay live forward-chain OI when available
         if isinstance(forward_chains, dict) and forward_chains:

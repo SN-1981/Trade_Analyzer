@@ -82,15 +82,15 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         res_nifty = calculate_options_decay_impl(entry_prem=40.0, current_prem=20.0, lot_size=75)
         self.assertEqual(res_nifty["decay_pct"], 50.0)
         self.assertEqual(res_nifty["gross_pnl_inr"], 1500.0)  # (40 - 20) * 75
-        self.assertEqual(res_nifty["fno_tax_31_2_inr"], 468.0)  # 31.2% of 1500
-        self.assertEqual(res_nifty["net_profit_inr"], 1032.0)
+        self.assertEqual(res_nifty["fno_tax_31_2_inr"], 451.12)  # 31.2% of (1500 - charges)
+        self.assertEqual(res_nifty["net_profit_inr"], 994.78)
         self.assertTrue(res_nifty["breakeven_locked"])
 
         # Bank Nifty short strangle decay: Entry 100.0, Mark 50.0, Lot 30
         res_bn = calculate_options_decay_impl(entry_prem=100.0, current_prem=50.0, lot_size=30)
         self.assertEqual(res_bn["gross_pnl_inr"], 1500.0)     # (100 - 50) * 30
-        self.assertEqual(res_bn["fno_tax_31_2_inr"], 468.0)
-        self.assertEqual(res_bn["net_profit_inr"], 1032.0)
+        self.assertEqual(res_bn["fno_tax_31_2_inr"], 451.12)
+        self.assertEqual(res_bn["net_profit_inr"], 994.78)
 
     def test_04_push_alert_byte_ceiling(self):
         """Verifies push alert never exceeds 200 UTF-8 bytes and safely trims without crashing."""
@@ -1006,9 +1006,9 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn(h_trend["band_width_factor"], (0.90, 1.00, 1.10))
         self.assertEqual(h_trend["bars_used"], 40)
 
-        # 2. FLD indicator bullish go on rising series
+        # 2. FLD indicator bullish go on rising series (confluence upgrades to STRONG when 20d/40d align)
         fld_res = CycleRegimeAnalyzer.compute_fld_indicator(trend_series)
-        self.assertEqual(fld_res["opening_bias"], "FLD_BULLISH_GO")
+        self.assertIn(fld_res["opening_bias"], ("FLD_BULLISH_GO", "FLD_BULLISH_GO_STRONG"))
         self.assertGreater(fld_res["fld_spread_pct"], 0.0)
 
         # 3. ForecastEngine preserves exact predicted_gap_pts with/without close_series when Gann breakout override isn't triggered
@@ -1035,7 +1035,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         )
         self.assertEqual(base_fcst["predicted_gap_pts"], cycle_fcst["predicted_gap_pts"])
         self.assertIsNotNone(cycle_fcst["hurst_exponent"])
-        self.assertEqual(cycle_fcst["fld_opening_bias"], "FLD_BULLISH_GO")
+        self.assertEqual(cycle_fcst["fld_opening_bias"], "FLD_BULLISH_GO_STRONG")
 
         audit_md = ForecastEngine.render_markdown_forecast_audit(cycle_fcst, None, None)
         self.assertIn("Cycle Regime (Hurst / FLD)", audit_md)

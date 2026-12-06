@@ -1592,15 +1592,26 @@ def get_strangle_chain_impl(underlying: str, call_strike: float, put_strike: flo
     }
 
 def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_size: Optional[int] = None) -> Dict[str, Any]:
-    """Computes exact theta decay, gross harvest, TaxProfile F&O tax, and net take-home deterministically."""
-    from cost_and_tax_model import default_tax_profile
+    """Computes exact theta decay, gross harvest, TaxProfile F&O tax (net of charges & losses), and net take-home deterministically."""
+    from cost_and_tax_model import default_tax_profile, default_cost_model
     if lot_size is None:
         from exchange_specs import current_lot_size
         lot_size = current_lot_size("NIFTY")
     decay_pct = round(((entry_prem - current_prem) / entry_prem) * 100.0, 2) if entry_prem > 0 else 0.0
     gross_pnl = round((entry_prem - current_prem) * lot_size, 2)
-    fno_tax = round(max(0.0, gross_pnl * default_tax_profile.fno_effective_rate), 2)
-    net_pnl = round(gross_pnl - fno_tax, 2)
+    # B-05: Net charges (brokerage/STT/exchange/SEBI/stamp/GST) before applying 31.20% F&O tax;
+    # a losing leg contributes negative gross so winning legs are offset within the session book.
+    leg_costs = default_cost_model.compute_fno_leg_costs(
+        entry_prem=entry_prem,
+        exit_prem=current_prem,
+        lot_qty=int(lot_size),
+        is_short=True,
+        instrument="OPTIDX",
+    )
+    charges_inr = float(leg_costs.get("total_charges", 0.0))
+    agg = default_tax_profile.compute_fno_aggregate_tax([gross_pnl], total_costs=charges_inr)
+    fno_tax = float(agg["tax_inr"])
+    net_pnl = round(gross_pnl - charges_inr - fno_tax, 2)
     breakeven_lock = decay_pct >= 50.0
     
     return {
@@ -1608,7 +1619,8 @@ def calculate_options_decay_impl(entry_prem: float, current_prem: float, lot_siz
         "current_prem": current_prem,
         "decay_pct": decay_pct,
         "gross_pnl_inr": gross_pnl,
-        "fno_tax_31_2_inr": fno_tax,
+        "charges_inr": round(charges_inr, 2),
+        "fno_tax_31_2_inr": round(fno_tax, 2),
         "net_profit_inr": net_pnl,
         "breakeven_locked": breakeven_lock,
         "stop_loss_level": "BREAKEVEN_AT_ENTRY" if breakeven_lock else "INITIAL_1.4X"

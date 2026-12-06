@@ -59,6 +59,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       .kpi-table, .kpi-table tbody, .kpi-table tr {{ display: block !important; width: 100% !important; }}
       .kpi-table td {{ display: block !important; width: 100% !important; margin-bottom: 8px !important; box-sizing: border-box !important; }}
     }}
+
+    /* B-02: Compact reusable CSS classes to shrink inline-style byte count (table cells / badges) */
+    .tbl-wrap {{ overflow-x:auto; margin:14px 0; border:1px solid #e2e8f0; border-radius:6px; background-color:#ffffff; }}
+    .tbl {{ width:100%; border-collapse:collapse; text-align:left; font-size:12px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color:#ffffff; }}
+    .tbl th {{ padding:10px 12px; font-weight:700; color:#334155; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #cbd5e1; white-space:nowrap; background-color:#f1f5f9; }}
+    .tbl td {{ padding:9px 12px; border-bottom:1px solid #f1f5f9; font-family:'JetBrains Mono', Consolas, Monaco, monospace; font-size:12px; white-space:nowrap; }}
+    .tbl tr.bg-alt td {{ background-color:#f8fafc; }}
+    .tbl tr.bold-row td {{ background-color:#f8fafc; border-top:2px solid #cbd5e1; font-weight:700; }}
+    .tbl td.num {{ color:#0f172a; font-weight:500; }}
+    .tbl td.num.pos {{ color:#15803d; font-weight:700; }}
+    .tbl td.num.neg {{ color:#b91c1c; font-weight:700; }}
+    .pill {{ display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:'JetBrains Mono', Consolas, monospace; }}
+    .pill.hold {{ background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; }}
+    .pill.intact {{ background-color:#dcfce7; color:#166534; border:1px solid #86efac; }}
+    .pill.closed {{ background-color:#f3f4f6; color:#374151; border:1px solid #d1d5db; }}
+    .pill.accum {{ background-color:#fef9c3; color:#854d0e; border:1px solid #fde047; }}
+    .pill.danger {{ background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }}
   </style>
 </head>
 <body class="email-canvas" style="margin:0; padding:0; background-color:#f8fafc; color:#0f172a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
@@ -177,12 +194,12 @@ def parse_markdown_table_to_html(md_table_text: str) -> str:
         cells = [c.strip() for c in line.strip("|").split("|")]
         rows.append(cells)
 
-    html = '<div style="overflow-x:auto; margin:14px 0; border:1px solid #e2e8f0; border-radius:6px; background-color:#ffffff;">\n'
-    html += '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; text-align:left; font-size:12px; font-family:-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif; background-color:#ffffff;">\n<thead>\n<tr style="background-color:#f1f5f9; border-bottom:2px solid #cbd5e1;">\n'
+    html = '<div class="tbl-wrap">\n'
+    html += '<table width="100%" cellpadding="0" cellspacing="0" border="0" class="tbl">\n<thead>\n<tr>\n'
     
     for h in headers:
         clean_h = re.sub(r'\*\*(.*?)\*\*', r'\1', h)
-        html += f'  <th style="padding:10px 12px; font-weight:700; color:#334155; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #cbd5e1; white-space:nowrap; background-color:#f1f5f9;">{clean_h}</th>\n'
+        html += f'  <th>{clean_h}</th>\n'
     html += '</tr>\n</thead>\n<tbody>\n'
 
     for row_idx, row in enumerate(rows):

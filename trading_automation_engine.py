@@ -400,11 +400,24 @@ class TaxAndCapitalCalculator:
         decay_pct = round((decay_pts / entry_premium) * 100.0, 2) if entry_premium > 0 else 0.0
         gross_profit_inr = round(decay_pts * total_qty, 2)
 
-        # F&O Business Income Tax rate via TaxProfile
-        from cost_and_tax_model import default_tax_profile
-        tax_rate = default_tax_profile.fno_effective_rate if tax_regime == TaxRegime.FNO_BUSINESS_30 else default_tax_profile.stcg_effective_rate
-        tax_inr = round(max(0.0, gross_profit_inr * tax_rate), 2)
-        net_profit_inr = round(gross_profit_inr - tax_inr, 2)
+        # B-05: F&O Business Income Tax via TaxProfile (net of charges & losses)
+        from cost_and_tax_model import default_tax_profile, default_cost_model
+        if tax_regime == TaxRegime.FNO_BUSINESS_30:
+            leg_costs = default_cost_model.compute_fno_leg_costs(
+                entry_prem=entry_premium,
+                exit_prem=current_premium,
+                lot_qty=int(total_qty),
+                is_short=True,
+                instrument="OPTIDX",
+            )
+            charges_inr = float(leg_costs.get("total_charges", 0.0))
+            agg = default_tax_profile.compute_fno_aggregate_tax([gross_profit_inr], total_costs=charges_inr)
+            tax_inr = float(agg["tax_inr"])
+            net_profit_inr = round(gross_profit_inr - charges_inr - tax_inr, 2)
+        else:
+            tax_rate = default_tax_profile.stcg_effective_rate
+            tax_inr = round(max(0.0, gross_profit_inr * tax_rate), 2)
+            net_profit_inr = round(gross_profit_inr - tax_inr, 2)
         net_roi_pct = round((net_profit_inr / margin_inr) * 100.0, 2) if margin_inr > 0 else 0.0
 
         return {
