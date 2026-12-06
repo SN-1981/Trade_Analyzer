@@ -1975,6 +1975,13 @@ class PortfolioManager:
                 if row:
                     return float(row["price"]), "STORED_FINAL"
                 if settlement_basis(expiry_d) != "INDEX_CLOSE":
+                    # If the exchange has only published a DERIVED (preliminary) price for this expiry,
+                    # do NOT provisionally book on the live close — wait for FINAL.
+                    derived_row = cur.execute(
+                        "SELECT 1 FROM expiry_settlement WHERE expiry_date = ? AND underlying = ? AND status = 'DERIVED'",
+                        (expiry_d, und)).fetchone()
+                    if derived_row:
+                        return None, "AWAITING_PUBLISHED_VWAP_SETTLEMENT"
                     # ENH-17 provisional fallback: until the exchange publishes the final
                     # VWAP settlement price, fall back to the exchange closing price
                     # (daily_market_snapshot close, or the post-close live spot for a

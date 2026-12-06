@@ -82,7 +82,7 @@
 | T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. ✅ **COMPLETE** — `test_E07_multi_horizon_coherence`; provisional closing-price fallback (`test_E08b_provisional_closing_price_fallback`) & 15:45 idx renumber (`test_E08_timetable_has_1545`) |
 | T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. |
 | T‑E09 | Reliability table | `forecast_rolling_metrics` stats rendered. ✅ **COMPLETE** — `test_E09_reliability_table` |
-| T‑E10 | Dashboard drill‑down | Filters work; export button functional. |
+| T‑E10 | Dashboard drill‑down | Filters work; export button functional. ✅ **COMPLETE** — Export JSON/CSV buttons, interval filter dropdown in `webapp_dashboard.html` |
 | T‑E11 | Walk‑forward backtest | Runs nightly, stores results, reports last date. |
 
 ## Non‑Regression Test Gates

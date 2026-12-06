@@ -141,8 +141,16 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             if not line1:
                 try:
                     proc.terminate()
+                    proc.wait(timeout=3)
                 except (OSError, AttributeError) as _e:
                     _logger.debug("proc.terminate skipped: %s", _e)
+                except subprocess.TimeoutExpired:
+                    _logger.debug("proc.terminate timed out; killing")
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    except (OSError, AttributeError) as _e2:
+                        _logger.debug("proc.kill skipped: %s", _e2)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -167,8 +175,16 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             line2 = proc.stdout.readline()
             try:
                 proc.terminate()
+                proc.wait(timeout=3)
             except (OSError, AttributeError) as _e:
                 _logger.debug("proc.terminate skipped: %s", _e)
+            except subprocess.TimeoutExpired:
+                _logger.debug("proc.terminate timed out; killing")
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except (OSError, AttributeError) as _e2:
+                    _logger.debug("proc.kill skipped: %s", _e2)
 
             if not line2:
                 return
@@ -338,8 +354,16 @@ def _call_remote_mcp_tool(
             if proc is not None:
                 try:
                     proc.terminate()
+                    proc.wait(timeout=3)
                 except (OSError, AttributeError) as _e:
                     _logger.debug("proc.terminate skipped: %s", _e)
+                except subprocess.TimeoutExpired:
+                    _logger.debug("proc.terminate timed out; killing")
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    except (OSError, AttributeError) as _e2:
+                        _logger.debug("proc.kill skipped: %s", _e2)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -684,8 +708,16 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             if not line1:
                 try:
                     proc.terminate()
+                    proc.wait(timeout=3)
                 except (OSError, AttributeError) as _e:
                     _logger.debug("proc.terminate skipped: %s", _e)
+                except subprocess.TimeoutExpired:
+                    _logger.debug("proc.terminate timed out; killing")
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    except (OSError, AttributeError) as _e2:
+                        _logger.debug("proc.kill skipped: %s", _e2)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -709,8 +741,16 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             line2 = proc.stdout.readline()
             try:
                 proc.terminate()
+                proc.wait(timeout=3)
             except (OSError, AttributeError) as _e:
                 _logger.debug("proc.terminate skipped: %s", _e)
+            except subprocess.TimeoutExpired:
+                _logger.debug("proc.terminate timed out; killing")
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except (OSError, AttributeError) as _e2:
+                    _logger.debug("proc.kill skipped: %s", _e2)
 
             if not line2:
                 return
