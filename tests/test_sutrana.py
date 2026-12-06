@@ -3951,6 +3951,72 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(abs_deltas, sorted(abs_deltas, reverse=True))
 
 
+    def test_E07_multi_horizon_coherence(self):
+        """E-07: check_multi_horizon_coherence compares latest bias vs per-horizon PCR skew."""
+        from forecast_engine import ForecastEngine
+        latest_forecast = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25000.0,
+            nifty_fut=25050.0,
+            basis=50.0,
+            gift_nifty_price=25100.0,
+            global_macro={"us_10y_change_bp": 0.0, "brent_pct": 0.0, "dxy_pct": 0.0},
+            iv_skew=1.20,
+            rolling_bias_offset=0.0,
+            heavyweights_confluence={"confluence_score": 50.0},
+            futures_buildup={"regime": "LONG_BUILDUP"},
+            vwap_spread_pct=0.20,
+            pcr_oi=1.15,
+            india_vix=15.0,
+        )
+        # Case 1: no strike forecasts → coherent, no conflicts
+        fwd_strikes_analysis = {}
+        result = ForecastEngine.check_multi_horizon_coherence(latest_forecast, fwd_strikes_analysis)
+        self.assertTrue(result["coherent"])
+        self.assertEqual(result["conflicts"], [])
+        self.assertIsNone(result["warning"])
+
+        # Case 2: strike forecasts with matching bias (bullish + PCR < 1) → coherent
+        latest_forecast_bullish = dict(latest_forecast)
+        latest_forecast_bullish["directional_bias"] = "BULLISH_GAP_UP"
+        fwd_strikes_analysis = {
+            "strike_forecasts": [
+                {"horizon_label": "W1", "pcr_oi": 0.95},
+                {"horizon_label": "M1", "pcr_oi": 0.98},
+                {"horizon_label": "M2", "pcr_oi": 0.92},
+            ]
+        }
+        result = ForecastEngine.check_multi_horizon_coherence(latest_forecast_bullish, fwd_strikes_analysis)
+        self.assertTrue(result["coherent"])
+        self.assertEqual(result["conflicts"], [])
+        self.assertIsNone(result["warning"])
+
+        # Case 3: strike forecasts with contradicting bias (bearish + PCR < 1) → conflict
+        latest_forecast_bearish = dict(latest_forecast)
+        latest_forecast_bearish["directional_bias"] = "BEARISH_GAP_DOWN"
+        fwd_strikes_analysis = {
+            "strike_forecasts": [
+                {"horizon_label": "W1", "pcr_oi": 0.95},
+                {"horizon_label": "M1", "pcr_oi": 0.98},
+            ]
+        }
+        result = ForecastEngine.check_multi_horizon_coherence(latest_forecast_bearish, fwd_strikes_analysis)
+        self.assertFalse(result["coherent"])
+        self.assertIn("W1", result["conflicts"])
+        self.assertIn("M1", result["conflicts"])
+        self.assertIn("MULTI_HORIZON_CONFLICT", result["warning"])
+
+        # Case 4: NEUTRAL bias → always coherent (no check)
+        latest_forecast_neutral = dict(latest_forecast)
+        latest_forecast_neutral["directional_bias"] = "FLAT_EQUILIBRIUM"
+        fwd_strikes_analysis = {
+            "strike_forecasts": [{"horizon_label": "W1", "pcr_oi": 1.20}]
+        }
+        result = ForecastEngine.check_multi_horizon_coherence(latest_forecast_neutral, fwd_strikes_analysis)
+        self.assertTrue(result["coherent"])
+        self.assertEqual(result["conflicts"], [])
+        self.assertIsNone(result["warning"])
+
+
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile

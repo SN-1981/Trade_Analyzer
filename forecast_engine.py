@@ -1603,6 +1603,50 @@ class ForecastEngine:
             "overall_learning_enabled": dist_enabled or horizon_enabled,
         }
 
+    @staticmethod
+    def check_multi_horizon_coherence(
+        latest_forecast: Optional[Dict[str, Any]],
+        fwd_strikes_analysis: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        E-07: Compare the latest (W0/overnight) directional bias against the
+        per-horizon strike forecasts (W1/M1/M2). Emits a WARN when horizons
+        contradict the latest bias.
+        """
+        result: Dict[str, Any] = {
+            "coherent": True,
+            "conflicts": [],
+            "warning": None,
+        }
+        if not latest_forecast or not latest_forecast.get("directional_bias"):
+            return result
+        base_bias = str(latest_forecast.get("directional_bias", "")).upper()
+        if "BULLISH" in base_bias:
+            base_dir = "BULLISH"
+        elif "BEARISH" in base_bias:
+            base_dir = "BEARISH"
+        else:
+            base_dir = "NEUTRAL"
+        if base_dir == "NEUTRAL":
+            return result
+        strike_forecasts = (fwd_strikes_analysis or {}).get("strike_forecasts") or []
+        conflicts: List[str] = []
+        for sf in strike_forecasts:
+            label = str(sf.get("horizon_label", "UNKNOWN"))
+            try:
+                pcr = float(sf.get("pcr_oi", 1.05) or 1.05)
+            except (TypeError, ValueError):
+                continue
+            # PCR > 1 implies bearish skew; PCR < 1 implies bullish skew
+            h_dir = "BEARISH" if pcr > 1.0 else "BULLISH"
+            if h_dir != base_dir:
+                conflicts.append(label)
+        if conflicts:
+            result["coherent"] = False
+            result["conflicts"] = conflicts
+            result["warning"] = f"MULTI_HORIZON_CONFLICT: {', '.join(conflicts)} contradict latest {base_dir}."
+        return result
+
 
 # Singleton instance
 forecast_engine = ForecastEngine()
