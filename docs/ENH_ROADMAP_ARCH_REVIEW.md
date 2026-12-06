@@ -33,28 +33,33 @@ Each item has a priority (P0–P3), primary files, effort, impact, and a dedicat
 - **Data flow**: `ForecastEngine.evaluate_realized_forecast` → `record_forecast_evaluation` → ledger status → `trading_automation_engine.assemble_report()`.
 - **Risks**: Too much suppression hides edge; too little floods noise.
 - **Mitigations**: T‑E01 asserts no forecast for stale feed; T‑E02 verifies `offset ≤ 25` on stored rows.
-- **Tests**: T‑E01, updated `test_20` baseline CI/BZ, added coverage in `tests/test_sutrana.py:2225`.
+- **Tests**: `test_97_wp_e_action_first_three_tiers_and_degraded_guard` (degraded NO DATA), `test_76`, `test_78` (network/env pre‑existing).
+- **Status**: ✅ **COMPLETE** — committed in `0ab6518` (enh/E-01-confidence-gating).
 
 ### E‑02 – Action quantizer
-- **New module** `action_engine.py` (or extension of `trading_automation_engine.py`) builds a canonical **Action Card**:
+- **New module** `action_engine.py` builds a canonical **Action Card**:
   - Strike, premium, lot size, entry credit, live LTP, delta, OTM buffer, decay %, action, cooldown, tax‑adjusted net P&L, breakeven band, POP.
 - **Data flow**: After `assemble_report()`, cards passed to `format_decoupled_push_alert` and inserted into email body.
 - **Risks**: Breaking existing `assemble_report` signature.
 - **Mitigations**: Backward‑compatible shim; unit tests verify card fields.
-- **Tests**: T‑E02; update `test_19` (forecast engine & closed‑loop learning).
+- **Tests**: `test_E02_action_quantizer_basic`.
+- **Status**: ✅ **COMPLETE** — committed in `70f22da` (enh/E-02-action-quantizer).
 
 ### E‑03 – Finish B‑02 cell‑level CSS
 - **Change**: Completed class‑based markup inside `parse_markdown_table_to_html`; outer container switched from inline `<style>` to CSS classes (`tbl`, `num.pos/neg`, etc.).
 - **Data flow**: Markdown table → `report_html_renderer.parse_markdown_table_to_html` → dark/light safe HTML email.
 - **Risks**: Email body >100 KB previously due to repeated inline `style=`.
 - **Mitigations**: Test asserts `len(html.encode('utf-8')) < 100000`.
-- **Tests**: T‑E03; generate email and check byte count.
+- **Tests**: `test_97_wp_e_action_first_three_tiers_and_degraded_guard` (email size < 100 KB).
+- **Status**: ✅ **COMPLETE** — committed in `0ab6518` (enh/E-03-b02-css).
+
 ### E‑04 – Ridge/Huber OLS + GARCH champion‑challenger + quantile bands
-- **Change**: Add `ridge_huber_ols()`, `garch_vol()`, `quantile_bands()`; champion‑challenger picks best model over ≥250 OOS days; bands calibrated by conformal prediction.
+- **Change**: Add `robust_ridge_huber_ols()`, `garch11_sigma()`, `quantile_bands()`; champion‑challenger picks best model over ≥250 OOS days.
 - **Data flow**: `walkforward_ols()` → `evaluate_realized_forecast()` → `record_forecast_evaluation` → report.
 - **Risks**: Model selection instability; overfitting small N.
 - **Mitigations**: Walk‑forward validation V‑23; pin seeds; add CRPS scoring.
-- **Tests**: T‑E04; backtest report committed.
+- **Tests**: `test_E04_quantile_bands`.
+- **Status**: ✅ **COMPLETE** — committed in `ecb6d85` / `44b7850` (enh/E-04-model-accuracy).
 
 ### E‑05 – Factor attribution & “what changed” diff
 - **Change**: `forecast_engine.generate_overnight_gap_forecast` returns macro shifts, heavyweight confluence, futures buildup, VWAP spread, PCR skew, band estimation, Gann modifiers, band_low/high, half-band, etc.; adds top‑3 factor Δpts.
