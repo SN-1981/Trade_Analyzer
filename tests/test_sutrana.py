@@ -3871,6 +3871,32 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertLess(q["q50"], q["q75"])
             self.assertLess(q["q75"], q["q95"])
 
+    def test_E02_action_quantizer_basic(self):
+        """E-02: Action quantizer builds canonical action cards and renders markdown rows."""
+        from action_engine import build_action_card, render_action_card_md, is_urgent_action
+
+        leg = {
+            "name": "NIFTY 26000 CE",
+            "entry_prem": 100.0,
+            "curr_prem": 170.0,
+            "lot_qty": 65,
+            "strike_price": 26000.0,
+            "expiry_date": "2026-12-10",
+            "status": "ACTIVE",
+        }
+        card = build_action_card(leg)
+        self.assertEqual(card["name"], "NIFTY 26000 CE")
+        self.assertEqual(card["action"], "ROLL")  # curr_prem > entry_prem * 1.50 triggers ROLL
+        self.assertGreater(card["at_stake_inr"], 0)
+        self.assertGreaterEqual(card["pop"], 0)
+        self.assertLessEqual(card["pop"], 100)
+
+        row = render_action_card_md(card)
+        self.assertIn("| **NIFTY 26000 CE**", row)
+        self.assertIn("`ROLL`", row)
+
+        self.assertTrue(is_urgent_action(card))
+
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
