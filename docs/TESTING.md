@@ -77,7 +77,7 @@
 | T‑E02 | Tax computation | `compute_fno_leg_costs` + `compute_fno_aggregate_tax`; tax = 31.2% × (gross − charges). ✅ **COMPLETE** |
 | T‑E03 | Email size | Generated HTML email body < 100 KB after B‑02 CSS. ✅ **COMPLETE** |
 | T‑E04 | Ridge/Huber OLS + quantiles | Champion beats baseline on ≥250 OOS days; band coverage ≈ nominal. ✅ **COMPLETE** |
-| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. |
+| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. ✅ **COMPLETE** |
 | T‑E06 | Push alert payload ≤200 bytes | Assert `len(msg.encode()) ≤ 200`. |
 | T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. |
 | T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. |
