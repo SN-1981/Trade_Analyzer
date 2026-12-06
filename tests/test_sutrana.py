@@ -4055,6 +4055,32 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_E09_reliability_table(self):
+        '''E-09: reliability table stats are stored and retrievable via get_rolling_forecast_metrics.'''
+        import tempfile, os
+        from portfolio_manager import PortfolioManager
+        tmp = tempfile.mkdtemp()
+        try:
+            db = os.path.join(tmp, 't.db')
+            pm = PortfolioManager(db_path=db)
+            with pm._get_connection() as c:
+                c.execute(
+                    'INSERT INTO forecast_rolling_metrics (trading_date, total_forecasts, directional_accuracy_7d, amplitude_accuracy_7d, composite_success_7d, directional_accuracy_30d, composite_success_30d, all_time_hit_rate, current_bias_offset, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    ('2026-12-08', 100, 92.0, 88.0, 88.0, 90.0, 86.0, 89.0, +21.95, '2026-12-08 15:30:00'),
+                )
+                c.commit()
+            metrics = pm.get_rolling_forecast_metrics(trading_date='2026-12-08')
+            self.assertIsNotNone(metrics)
+            self.assertIn('total_forecasts', metrics)
+            self.assertIn('directional_accuracy_7d', metrics)
+            self.assertIn('composite_success_7d', metrics)
+            self.assertIn('current_bias_offset', metrics)
+            self.assertLessEqual(abs(metrics['current_bias_offset']), 25)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
