@@ -83,6 +83,8 @@ Each item has a priority (P0–P3), primary files, effort, impact, and a dedicat
 - **Risks**: False positives on normal multi‑day cycles.
 - **Mitigations**: Threshold based on directional hit rate; log callout.
 - **Tests**: T‑E07.
+- **Status**: ✅ **COMPLETE** — `ForecastEngine.check_multi_horizon_coherence()` static method added in `forecast_engine.py` and wired into `_run_phase_forecasts_and_paper_horizons` (`mobile_desktop_runner.py`); emits `MULTI_HORIZON_CONFLICT` WARN telemetry; committed in `18cc395` (enh/E-07-multi-horizon-coherence), merged into `main`.
+
 
 ### E‑08 – Data health banner + stale‑feed suppression (V‑56)
 - **Change**: When bridge cache stale or spot missing/non‑positive, set `is_overnight_prod=False`, latest_forecast = `{status:"WITHHELD_STALE_DATA", withheld:True}`, log `FORECAST_WITHHELD` warning.

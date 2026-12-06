@@ -416,6 +416,7 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 | **E‑04** | Ridge/Huber OLS + GARCH champion‑challenger + quantile bands | `forecast_engine.py` (`quantile_bands`, `robust_ridge_huber_ols`, `garch11_sigma`) | Medium | High – improves forecast accuracy | ✅ **COMPLETE** — `quantile_bands()` + `test_E04_quantile_bands` |
 | **E‑05** | Factor attribution & “what changed” diff — top‑3 factor Δpts in overnight gap forecast | `forecast_engine.py` (`generate_overnight_gap_forecast`, `factor_attribution`) | Medium | High — explains drivers of each gap forecast | ✅ **COMPLETE** — `factor_attribution`/`top_factor_delta_pts` + `test_E05_factor_attribution` |
 | **E‑06** | Actionable push alerts (<200 bytes, instruction‑level) | `trading_automation_engine.py` (`format_decoupled_push_alert`) | Medium | High – ensures mobile alerts fit Gmail truncation | ✅ **COMPLETE** — payload trimmed ≤200 bytes; `test_04_push_alert_byte_ceiling` |
+| **E‑07** | Multi-horizon coherence — latest directional bias vs per-horizon PCR skew | `forecast_engine.py` (`ForecastEngine.check_multi_horizon_coherence`), `mobile_desktop_runner.py` (`_run_phase_forecasts_and_paper_horizons`) | Medium | High — prevents contradictory horizon signals | ✅ **COMPLETE** — `check_multi_horizon_coherence()` + `test_E07_multi_horizon_coherence` + call-site wiring |
 
 ### 8.2 Non‑Regression / No‑Bug Rules (apply to every implementation commit)
 1. **Branch from clean `main`** (currently at `f8b6c39`). Create `enh/<ID>-<slug>` branch.
