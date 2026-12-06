@@ -74,7 +74,8 @@ Each item has a priority (P0–P3), primary files, effort, impact, and a dedicat
 - **Data flow**: `trading_automation_engine.format_decoupled_push_alert(...)` → payload sent via native alert (<200 bytes).
 - **Risks**: Payload length overflow.
 - **Mitigations**: Already trimmed; assert ≤200 bytes.
-- **Tests**: `test_04` (push alert byte ceiling) already exists; add regression check.
+- **Tests**: `test_04_push_alert_byte_ceiling`.
+- **Status**: ✅ **COMPLETE** — `format_decoupled_push_alert` trims to ≤200 bytes; test passes; committed in `enh/E-06-push-alerts`.
 
 ### E‑07 – Multi‑horizon coherence check
 - **Change**: In `_run_phase_forecasts_and_paper_horizons`, compare `W0/W1/M1/M2` forecasts; emit WARN if contradictory.
