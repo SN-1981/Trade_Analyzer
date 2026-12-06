@@ -2324,6 +2324,14 @@ def _run_phase_forecasts_and_paper_horizons(
         except Exception as _phe:
             log_telemetry("PAPER_HORIZON_WARN", f"Paper horizon tracking notice: {_phe}", level="WARN")
 
+    # E-07: Multi-horizon coherence (W0 vs W1/M1/M2). Compare latest forecast bias
+    # against per-horizon PCR skew; warn on contradictions.
+    multi_horizon_result = forecast_engine.check_multi_horizon_coherence(latest_forecast, fwd_strikes_analysis)
+    if multi_horizon_result.get("warning"):
+        log_telemetry("MULTI_HORIZON_CONFLICT", multi_horizon_result["warning"], level="WARN")
+    if isinstance(fwd_strikes_analysis, dict):
+        fwd_strikes_analysis["multi_horizon_coherence"] = multi_horizon_result
+
     return latest_forecast, rolling_metrics, fwd_strikes_analysis, fwd_learning_stats, paper_horizon_legs, horizon_feedback_stats, horizon_fb_eval, options_legs
 
 
