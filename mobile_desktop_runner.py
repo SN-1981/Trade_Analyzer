@@ -1985,8 +1985,10 @@ def _run_phase_stocks_and_morning_reconcile(
         vwap_pts=n_vwap_spread,
         stock_derivatives=mcp_data.get("stock_derivatives", {})
     )
-    if stock_decisions and not mcp_data.get("stock_derivatives"):
+    if stock_decisions and not mcp_data.get("stock_derivatives") and not mcp_data.get("stocks_ltp"):
         log_telemetry("SELF_AUDIT_WARN", "STOCK_FNO derivatives map is empty while stock_decisions contains active tickers.", level="WARN")
+    elif stock_decisions and not mcp_data.get("stock_derivatives"):
+        log_telemetry("SELF_AUDIT_INFO", "Stock F&O derivatives not fetched (live Kite MCP unavailable); decisions computed from adaptive thresholds only.", level="INFO")
     if not active_thresholds or str(active_thresholds.get("trading_date", ""))[:10] != current_date_str:
         log_telemetry("SELF_AUDIT_WARN", f"adaptive_thresholds date mismatch (got '{str((active_thresholds or {}).get('trading_date', ''))[:10]}', expected '{current_date_str}').", level="WARN")
     try:

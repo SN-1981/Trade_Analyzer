@@ -106,6 +106,7 @@ Each item has a priority (P0–P3), primary files, effort, impact, and a dedicat
 - **Risks**: Performance on large datasets.
 - **Mitigations**: Paginate, limit to tracked universe.
 - **Tests**: T‑E10.
+- **Status**: ✅ COMPLETE — Export JSON/CSV buttons and interval filter dropdown implemented in `webapp_dashboard.html`.
 
 ### E‑11 – Nightly walk‑forward backtest harness
 - **Change**: Run `ForecastEngine.walkforward_backtest(evals)` nightly; store results; show last backtest date in report.

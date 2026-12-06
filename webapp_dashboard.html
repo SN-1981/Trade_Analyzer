@@ -247,6 +247,14 @@
       <span>03:15 (Roll)</span>
       <span>03:30</span>
     </div>
+    <!-- E10: Export buttons & interval filter -->
+    <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; align-items:center;">
+      <button id="btnExportJson" class="tab-btn" onclick="exportJSON()" style="background:#1f2937; border:1px solid #3b82f6; color:#93c5fd;">📥 Export JSON</button>
+      <button id="btnExportCsv" class="tab-btn" onclick="exportCSV()" style="background:#1f2937; border:1px solid #10b981; color:#6ee7b7;">📊 Export CSV</button>
+      <select id="intervalFilter" class="tab-btn" style="background:#1f2937; border:1px solid #3b82f6; color:#fff; padding:6px 12px; min-width:180px; font-family:var(--font-mono); font-size:0.85rem;" onchange="filterInterval(this.value)">
+        <option value="">All Intervals (Drill-down)</option>
+      </select>
+    </div>
   </div>
 
   <!-- Module 2: Microstructure KPIs -->
@@ -579,11 +587,99 @@
       document.getElementById('pushBytesBadge').innerText = `${bytes} / 200 Bytes`;
     }
 
+    // E10: Export utilities
+    async function exportJSON() {
+      try {
+        const resp = await fetch('/portfolio_state.json?t=' + Date.now());
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'portfolio_state.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        document.getElementById('btnExportJson').innerText = '✅ JSON Exported';
+        setTimeout(() => { document.getElementById('btnExportJson').innerText = '📥 Export JSON'; }, 1500);
+      } catch (e) {
+        console.warn('[EXPORT JSON] Failed:', e);
+        document.getElementById('btnExportJson').innerText = '❌ Export Failed';
+        setTimeout(() => { document.getElementById('btnExportJson').innerText = '📥 Export JSON'; }, 1500);
+      }
+    }
+
+    async function exportCSV() {
+      try {
+        const resp = await fetch('/current_interval.json?t=' + Date.now());
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        const rows = [];
+        // Flatten key metrics into CSV rows
+        const push = (k, v) => rows.push([k, v]);
+        push('timestamp', data.timestamp || '');
+        push('nifty_spot', data.nifty_spot || '');
+        push('banknifty_spot', data.banknifty_spot || '');
+        push('options_net', data.options_net || '');
+        push('swings_net', data.swings_net || '');
+        push('data_source', data.data_source || '');
+        push('data_is_stale', data.data_is_stale || '');
+        // append trade history if present
+        if (Array.isArray(data.options_legs)) {
+          push('options_legs_count', data.options_legs.length);
+          data.options_legs.forEach(o => push('option_' + o.name, o.curr_prem));
+        }
+        const header = 'Metric,Value';
+        const body = rows.map(r => `${r[0]},${r[1]}`).join('\n');
+        const blob = new Blob([header + '\n' + body], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'current_interval.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+        document.getElementById('btnExportCsv').innerText = '✅ CSV Exported';
+        setTimeout(() => { document.getElementById('btnExportCsv').innerText = '📊 Export CSV'; }, 1500);
+      } catch (e) {
+        console.warn('[EXPORT CSV] Failed:', e);
+        document.getElementById('btnExportCsv').innerText = '❌ Export Failed';
+        setTimeout(() => { document.getElementById('btnExportCsv').innerText = '📊 Export CSV'; }, 1500);
+      }
+    }
+
+    function filterInterval(val) {
+      const select = document.getElementById('intervalFilter');
+      if (!val) {
+        select.style.background = '#1f2937';
+        select.style.borderColor = '#3b82f6';
+        return;
+      }
+      const num = Number(val);
+      if (!Number.isNaN(num)) {
+        select.style.background = '#064e3b';
+        select.style.borderColor = '#10b981';
+        updateDashboard(num);
+      }
+    }
+
+    // E10: Populate interval filter dropdown with available options
+    function populateIntervalFilter() {
+      const select = document.getElementById('intervalFilter');
+      if (!select) return;
+      Object.keys(intervalsData).sort((a, b) => Number(a) - Number(b)).forEach(k => {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = `Interval ${k} — ${intervalsData[k].time}`;
+        select.appendChild(opt);
+      });
+    }
+
     // Initial render
     renderOptionsTable();
     renderSwingsTable();
     renderHeavyTable();
     updateDashboard(22);
+    populateIntervalFilter();
 
     // Phase C3: Dynamic Polling of Live Interval & Portfolio State
     async function pollLiveTelemetry() {

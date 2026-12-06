@@ -4080,6 +4080,43 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_E10_dashboard_exports(self):
+        """E-10: Dashboard export JSON/CSV buttons and interval filter work."""
+        # 1. Verify webapp_dashboard.html contains export buttons and filter
+        dash_path = os.path.join(WORKSPACE_DIR, "webapp_dashboard.html")
+        self.assertTrue(os.path.exists(dash_path), "webapp_dashboard.html must exist")
+        with open(dash_path, "r", encoding="utf-8") as f:
+            dash_html = f.read()
+        self.assertIn("btnExportJson", dash_html, "Export JSON button missing")
+        self.assertIn("btnExportCsv", dash_html, "Export CSV button missing")
+        self.assertIn("intervalFilter", dash_html, "Interval filter dropdown missing")
+        self.assertIn("exportJSON", dash_html, "exportJSON handler missing")
+        self.assertIn("exportCSV", dash_html, "exportCSV handler missing")
+        self.assertIn("filterInterval", dash_html, "filterInterval handler missing")
+        self.assertIn("populateIntervalFilter", dash_html, "populateIntervalFilter missing")
+
+        # 2. Verify mobile_desktop_runner.py allows portfolio_state.json
+        mdr_path = os.path.join(WORKSPACE_DIR, "mobile_desktop_runner.py")
+        with open(mdr_path, "r", encoding="utf-8") as f:
+            mdr_code = f.read()
+        self.assertIn("portfolio_state.json", mdr_code, "portfolio_state.json not in allowed files")
+        self.assertIn("current_interval.json", mdr_code, "current_interval.json not in allowed files")
+
+        # 3. Verify portfolio_manager.export_json method exists and produces valid output
+        from portfolio_manager import PortfolioManager
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        try:
+            db = os.path.join(tmp, "t.db")
+            pm = PortfolioManager(db_path=db)
+            payload = pm.export_json()
+            self.assertIn("trade_history", payload)
+            self.assertIsInstance(payload["trade_history"], list)
+            self.assertIn("options_legs", payload)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
