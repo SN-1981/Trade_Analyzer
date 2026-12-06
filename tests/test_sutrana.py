@@ -3897,6 +3897,24 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
 
         self.assertTrue(is_urgent_action(card))
 
+
+    def test_E04_quantile_bands(self):
+        """E-04: quantile_bands returns a symmetric band around the mean of clean errors."""
+        from forecast_engine import ForecastEngine
+
+        errs = [10.0, 12.0, 11.0, 13.0, 9.0, 12.5, 11.5, 10.5, 14.0, 11.0]
+        bands = ForecastEngine.quantile_bands(errs)
+        self.assertIn("low", bands)
+        self.assertIn("high", bands)
+        self.assertLessEqual(bands["low"], bands["high"])
+        mean = sum(errs) / len(errs)
+        self.assertLessEqual(bands["low"], mean)
+        self.assertGreaterEqual(bands["high"], mean)
+
+        self.assertEqual(ForecastEngine.quantile_bands([]), {"low": 0.0, "high": 0.0})
+
+
+    def test_99_wp_h_governance_scorecard_and_decision_log(self):
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
