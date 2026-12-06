@@ -381,6 +381,20 @@ class ForecastEngine:
         )
         predicted_gap = round(raw_predicted_gap + gann_mod_pts, 2)
 
+        # E-05: Factor attribution diff — individual factor contributions and top-3 by |delta|
+        factor_contribs = [
+            {"factor": "GIFT_spread", "delta_pts": round(0.30 * float(gift_spread), 2)},
+            {"factor": "Basis", "delta_pts": round(0.15 * float(basis), 2)},
+            {"factor": "Macro", "delta_pts": round(0.15 * float(macro_pts), 2)},
+            {"factor": "Heavyweights", "delta_pts": round(float(hw_pts), 2)},
+            {"factor": "Futures", "delta_pts": round(float(fut_pts), 2)},
+            {"factor": "VWAP", "delta_pts": round(float(vwap_pts), 2)},
+            {"factor": "PCR", "delta_pts": round(float(pcr_pts), 2)},
+            {"factor": "Gann_Modifier", "delta_pts": round(float(gann_mod_pts), 2)},
+        ]
+        factor_attribution = sorted(factor_contribs, key=lambda c: abs(c["delta_pts"]), reverse=True)[:3]
+        top_factor_delta_pts = round(sum(c["delta_pts"] for c in factor_attribution), 2)
+
         effective_sigma = cls.DEFAULT_SIGMA
         _vix_used = None
         if india_vix is not None:
@@ -430,6 +444,8 @@ class ForecastEngine:
             "gann_gap_modifier_pts": gann_mod_pts,
             "gann_proximity_status": gann_prox_status,
             "gann_strike_guidance": gann_state["gann_strike_guidance"],
+            "factor_attribution": factor_attribution,
+            "top_factor_delta_pts": top_factor_delta_pts,
             "hurst_exponent": cycle_info.get("hurst_exponent"),
             "hurst_regime": cycle_info.get("hurst_regime"),
             "band_width_factor": bw_factor,
