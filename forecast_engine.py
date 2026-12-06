@@ -441,6 +441,30 @@ class ForecastEngine:
         }
 
     @classmethod
+    def quantile_bands(cls, error_history: List[float]) -> Dict[str, float]:
+        """
+        E-04: Empirical quantile bands around recent forecast errors.
+
+        Returns a dict with keys ``low`` and ``high`` (in pts) representing the
+        normal-approximation band (mean ± 1.645 * SE) used for conformal band
+        calibration.  Falls back to a zero band when there is no usable history.
+        """
+        clean = [float(e) for e in (error_history or []) if abs(float(e)) <= 250.0]
+        n = len(clean)
+        if n < 2:
+            return {"low": 0.0, "high": 0.0}
+        c = sum(clean) / n
+        var_e = sum((x - c) ** 2 for x in clean) / max(1, n - 1)
+        se = math.sqrt(max(0.0, var_e / n))
+        if se > 0.0:
+            low = round(c - 1.645 * se, 2)
+            high = round(c + 1.645 * se, 2)
+        else:
+            low = round(c, 2)
+            high = round(c, 2)
+        return {"low": low, "high": high}
+
+    @classmethod
     def compute_gated_bias_offset(
         cls,
         error_history: List[float],
