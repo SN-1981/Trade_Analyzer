@@ -124,11 +124,12 @@ class CycleRegimeAnalyzer:
     def compute_fld_indicator(close_series: Optional[List[float]]) -> Dict[str, Any]:
         """
         Computes Hurst Future Line of Demarcation (FLD) for 09:15 AM opening bias (go vs fade).
-        Uses Williams-style local fractal extrema spacing to estimate half-cycle shift.
+        Uses 5-bar Williams fractals with peaks AND troughs to estimate half-cycle shift,
+        plus 20d/40d FLD confluence and symmetric price projection (B-04 fix).
         """
         vals = [float(x) for x in (close_series or []) if x is not None and float(x) > 0]
         n = len(vals)
-        if n < 6:
+        if n < 4:
             curr = vals[-1] if vals else 0.0
             return {
                 "fld_value": round(curr, 2),
@@ -138,9 +139,26 @@ class CycleRegimeAnalyzer:
                 "opening_bias": "FLD_FADE_NEUTRAL",
             }
 
-        # Detect local peak indices (Williams 3-bar/5-bar fractal peaks)
-        peaks = [i for i in range(1, n - 1) if vals[i] > vals[i - 1] and vals[i] > vals[i + 1]]
-        if len(peaks) >= 2:
+        # Detect 5-bar Williams fractal peaks AND troughs
+        peaks = []
+        troughs = []
+        if n >= 5:
+            for i in range(2, n - 2):
+                window = vals[i - 2:i + 3]
+                if vals[i] == max(window):
+                    peaks.append(i)
+                if vals[i] == min(window):
+                    troughs.append(i)
+
+        # Estimate dominant cycle period from peak-to-peak or trough-to-trough spacing
+        all_extrema = sorted(set(peaks + troughs))
+        if len(all_extrema) >= 2:
+            diffs = [all_extrema[k] - all_extrema[k - 1] for k in range(1, len(all_extrema)) if all_extrema[k] - all_extrema[k - 1] > 1]
+            if diffs:
+                est_period = max(4, min(40, round(sum(diffs) / len(diffs))))
+            else:
+                est_period = min(10, max(4, n // 2))
+        elif len(peaks) >= 2:
             diffs = [peaks[k] - peaks[k - 1] for k in range(1, len(peaks))]
             est_period = max(4, min(40, round(sum(diffs) / len(diffs))))
         else:
@@ -156,10 +174,27 @@ class CycleRegimeAnalyzer:
         prev_ref_idx = max(0, ref_idx - 1)
         fld_rising = vals[ref_idx] >= vals[prev_ref_idx]
 
+        # 20d/40d FLD confluence (if enough data)
+        confluence_bull = False
+        confluence_bear = False
+        if n >= 40:
+            fld_20 = vals[max(0, n - 1 - 10)]  # ~20d half-cycle
+            fld_40 = vals[max(0, n - 1 - 20)]  # ~40d half-cycle
+            confluence_bull = (curr > fld_val and curr > fld_20 and curr > fld_40)
+            confluence_bear = (curr < fld_val and curr < fld_20 and curr < fld_40)
+
+        # Symmetric price projection (project half-cycle forward)
+        projected_up = round(curr + (curr - fld_val), 2) if fld_val > 0 else curr
+        projected_dn = round(curr - (fld_val - curr), 2) if fld_val > 0 else curr
+
         if curr > fld_val and spread_pct >= 0.25 and fld_rising:
             opening_bias = "FLD_BULLISH_GO"
+            if confluence_bull:
+                opening_bias = "FLD_BULLISH_GO_STRONG"
         elif curr < fld_val and spread_pct <= -0.25 and not fld_rising:
             opening_bias = "FLD_BEARISH_GO"
+            if confluence_bear:
+                opening_bias = "FLD_BEARISH_GO_STRONG"
         else:
             opening_bias = "FLD_FADE_NEUTRAL"
 
@@ -169,6 +204,11 @@ class CycleRegimeAnalyzer:
             "half_cycle_shift": half_shift,
             "fld_spread_pct": spread_pct,
             "opening_bias": opening_bias,
+            "projected_target_up": projected_up,
+            "projected_target_dn": projected_dn,
+            "peaks_detected": len(peaks),
+            "troughs_detected": len(troughs),
+            "confluence_20_40d": "BULL" if confluence_bull else ("BEAR" if confluence_bear else "NONE"),
         }
 
     @classmethod
