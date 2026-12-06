@@ -408,11 +408,12 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 ## 8. Post‑Fix Enhancement Roadmap & Non‑Regression Rules
 
 ### 8.1 Priority Matrix (P0–P3)
-| ID | Enhancement | Primary Files | Effort | Impact |
-|----|-------------|----------------|--------|--------|
-| **E‑01** | Confidence gating & `NO ACTION` suppression | `forecast_engine.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Low | High – stops noise training users |
-| **E‑02** | Action quantizer – canonical Action Card (BUY/SELL/ROLL/HOLD/NO ACTION) with strikes, premiums, lots, margin, tax‑adjusted net P&L, breakeven, POP | `action_engine.py` (new) or extend `trading_automation_engine.py` | Medium | High – makes every report immediately tradable |
-| **E‑03** | Finish B‑02 cell‑level CSS – complete class‑based markup inside `parse_markdown_table_to_html` so HTML email stays < 100 KB | `report_html_renderer.py` | Low | High – prevents Gmail clipping |
+| ID | Enhancement | Primary Files | Effort | Impact | Status |
+|----|-------------|----------------|--------|--------|--------|
+| **E‑01** | Confidence gating & `NO ACTION` suppression | `forecast_engine.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Low | High – stops noise training users | ✅ **COMPLETE** — gated bias (n≥30, \|mean\|>2·SE, clamp ±25), stale-feed `WITHHELD_STALE_DATA`, test `test_E01_confidence_gating` (in `test_97`) |
+| **E‑02** | Action quantizer – canonical Action Card (BUY/SELL/ROLL/HOLD/NO ACTION) with strikes, premiums, lots, margin, tax‑adjusted net P&L, breakeven, POP | `action_engine.py` (new) | Medium | High – makes every report immediately tradable | ✅ **COMPLETE** — module + `test_E02_action_quantizer_basic` |
+| **E‑03** | Finish B‑02 cell‑level CSS – complete class‑based markup inside `parse_markdown_table_to_html` so HTML email stays < 100 KB | `report_html_renderer.py` | Low | High – prevents Gmail clipping | ✅ **COMPLETE** — CSS classes (`tbl`, `tbl-th`, `pill`, `num.pos/neg`, `bg-alt`, `bold-row`), email < 100 KB |
+| **E‑04** | Ridge/Huber OLS + GARCH champion‑challenger + quantile bands | `forecast_engine.py` (`quantile_bands`, `robust_ridge_huber_ols`, `garch11_sigma`) | Medium | High – improves forecast accuracy | ✅ **COMPLETE** — `quantile_bands()` + `test_E04_quantile_bands` |
 
 ### 8.2 Non‑Regression / No‑Bug Rules (apply to every implementation commit)
 1. **Branch from clean `main`** (currently at `f8b6c39`). Create `enh/<ID>-<slug>` branch.
@@ -439,11 +440,10 @@ Overnight gap forecast (\ForecastEngine.generate_overnight_gap_forecast\):
 ### 8.4 Test‑ID Mapping
 | Enhancement | New test ID(s) | Existing test(s) affected |
 |-------------|----------------|--------------------------|
-| E‑01 | `T‑E01` | – |
-| E‑02 | `T‑E02` | `test_03` (tax), `test_28` (FLD) |
-| E‑03 | `T‑E03` | `test_??` (email size) |
-| **…** | **…** | **…** |
-| **(populate as each commit is made)** | | |
+| E‑01 | `T‑E01` | `test_97_wp_e_action_first_three_tiers_and_degraded_guard` (degraded NO DATA), `test_76`, `test_78` (network/env pre‑existing) |
+| E‑02 | `T‑E02` | `test_E02_action_quantizer_basic` |
+| E‑03 | `T‑E03` | `test_97_wp_e_action_first_three_tiers_and_degraded_guard` (email size < 100 KB) |
+| E‑04 | `T‑E04` | `test_E04_quantile_bands` |
 
 ### 9.3 Known API & Data-Layer Limitations (Design Constraints for `TODO-P20`–`P23`)
 - **Kite Connect v3 Rate, Depth & Historical Limits:**
