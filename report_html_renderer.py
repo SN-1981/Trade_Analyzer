@@ -183,7 +183,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 def parse_markdown_table_to_html(md_table_text: str) -> str:
-    """Parses a markdown table string into clean, neutral, email-safe HTML with inlined styles."""
+    """Parses a markdown table string into clean, neutral, email-safe HTML using CSS classes (no per-cell inline styles)."""
     lines = [line.strip() for line in md_table_text.strip().split("\n") if line.strip()]
     if len(lines) < 2:
         return ""
@@ -204,44 +204,47 @@ def parse_markdown_table_to_html(md_table_text: str) -> str:
 
     for row_idx, row in enumerate(rows):
         is_bold_row = any("**TOTAL" in c.upper() or "**COMBINED" in c.upper() or "**PORTFOLIO" in c.upper() for c in row)
-        bg = "#f8fafc" if (is_bold_row or row_idx % 2 == 1) else "#ffffff"
-        border_top = "border-top:2px solid #cbd5e1;" if is_bold_row else ""
-        html += f'<tr style="background-color:{bg}; {border_top}">\n'
+        tr_class = ""
+        if is_bold_row:
+            tr_class = ' class="bold-row"'
+        elif row_idx % 2 == 1:
+            tr_class = ' class="bg-alt"'
+        html += f'<tr{tr_class}>\n'
         
         for cell in row:
             c_text = cell
             
-            # Format status badges with inline neutral styles
+            # Format status badges using CSS classes
             if "`" in c_text:
                 status_m = re.search(r'`(.*?)`', c_text)
                 if status_m:
                     code = status_m.group(1)
-                    # High contrast neutral status colors
-                    pill_style = "background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;" # default hold
+                    pill_class = "hold"
                     if "INTACT" in code or "MET" in code:
-                        pill_style = "background-color:#dcfce7; color:#166534; border:1px solid #86efac;"
+                        pill_class = "intact"
                     elif "CLOSED" in code or "SQUARED" in code:
-                        pill_style = "background-color:#f3f4f6; color:#374151; border:1px solid #d1d5db;"
+                        pill_class = "closed"
                     elif "ACCUM" in code:
-                        pill_style = "background-color:#fef9c3; color:#854d0e; border:1px solid #fde047;"
+                        pill_class = "accum"
                     elif "DANGER" in code or "BREACH" in code:
-                        pill_style = "background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5;"
-                    badge_html = f'<span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:\'JetBrains Mono\', Consolas, monospace; {pill_style}">{code}</span>'
+                        pill_class = "danger"
+                    badge_html = f'<span class="pill {pill_class}">{code}</span>'
                     c_text = re.sub(r'`.*?`', badge_html, c_text)
             
-            # Format positive / negative values
+            # Format positive / negative values using CSS classes
             c_clean_num = c_text.replace("₹", "").replace(",", "").replace("%", "").replace("*", "").strip()
-            cell_color = "#0f172a"
-            font_weight = "700" if is_bold_row else "500"
-            if (c_clean_num.startswith("+") or ("pts" in c_text and "+" in c_text)) and not is_bold_row:
-                cell_color = "#15803d" # deep forest green
-                font_weight = "700"
-            elif c_clean_num.startswith("-") and not is_bold_row:
-                cell_color = "#b91c1c" # deep crimson red
-                font_weight = "700"
+            cell_class = ""
+            if not is_bold_row:
+                if (c_clean_num.startswith("+") or ("pts" in c_text and "+" in c_text)):
+                    cell_class = "num pos"
+                elif c_clean_num.startswith("-"):
+                    cell_class = "num neg"
                 
-            c_text = re.sub(r'\*\*(.*?)\*\*', r'<strong style="color:#0f172a; font-weight:700;">\1</strong>', c_text)
-            html += f'  <td style="padding:9px 12px; border-bottom:1px solid #f1f5f9; color:{cell_color}; font-weight:{font_weight}; font-family:\'JetBrains Mono\', Consolas, Monaco, monospace; font-size:12px; white-space:nowrap;">{c_text}</td>\n'
+            c_text = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', c_text)
+            if cell_class:
+                html += f'  <td class="{cell_class}">{c_text}</td>\n'
+            else:
+                html += f'  <td>{c_text}</td>\n'
         html += '</tr>\n'
 
     html += '</tbody>\n</table></div>\n'
