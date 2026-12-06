@@ -1975,6 +1975,20 @@ class PortfolioManager:
                 if row:
                     return float(row["price"]), "STORED_FINAL"
                 if settlement_basis(expiry_d) != "INDEX_CLOSE":
+                    # ENH-17 provisional fallback: until the exchange publishes the final
+                    # VWAP settlement price, fall back to the exchange closing price
+                    # (daily_market_snapshot close, or the post-close live spot for a
+                    # same-day expiry) and flag it CLOSING_PRICE_PROVISIONAL.
+                    if expiry_d == today_str:
+                        if is_post_close and data_ok and u_spot > 0:
+                            return u_spot, "CLOSING_PRICE_PROVISIONAL"
+                    snap_p = cur.execute(
+                        "SELECT nifty_close, banknifty_close, source FROM daily_market_snapshot WHERE trading_date = ?",
+                        (expiry_d,)).fetchone()
+                    if snap_p and "STALE" not in str(snap_p["source"] or "").upper():
+                        px_p = float(snap_p["banknifty_close"] if und == "BANKNIFTY" else snap_p["nifty_close"] or 0.0)
+                        if px_p > 0:
+                            return px_p, "CLOSING_PRICE_PROVISIONAL"
                     return None, "AWAITING_PUBLISHED_VWAP_SETTLEMENT"
                 if expiry_d == today_str:
                     if not is_post_close:

@@ -1567,7 +1567,10 @@ def _run_phase_mark_options(
                 )
                 dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
             for _s in _settled:
-                log_telemetry("EXPIRY_SETTLEMENT", f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})", level="SUCCESS")
+                if _s.get("settlement_source") == "CLOSING_PRICE_PROVISIONAL":
+                    log_telemetry("EXPIRY_SETTLEMENT_WARN", f"Provisional settlement price used for {_s['leg_name']}: {_s['settlement_price']} (closing price, not VWAP settlement), flagged CLOSING_PRICE_PROVISIONAL", level="WARN")
+                else:
+                    log_telemetry("EXPIRY_SETTLEMENT", f"Settled expired leg {_s['leg_name']} | Entry: ₹{_s['entry_prem']:.2f} → Exit: ₹{_s['exit_prem']:.2f} | Net: ₹{_s['net_pnl']:+,.2f} ({_s['close_reason']})", level="SUCCESS")
             if _settled:
                 options_legs = portfolio.get_options_legs()
         except (OSError, ValueError, RuntimeError, KeyError) as _se:
@@ -3106,35 +3109,46 @@ def convert_all_markdown_reports():
 
 MASTER_TIMETABLE = [
     ("09:02", 0, "09:02 AM"),
-    ("09:10", 0, "09:10 AM"),
-    ("09:20", 1, "09:20 AM"),
-    ("09:30", 2, "09:30 AM"),
-    ("09:45", 3, "09:45 AM"),
-    ("10:00", 4, "10:00 AM"),
-    ("10:15", 5, "10:15 AM"),
-    ("10:30", 6, "10:30 AM"),
-    ("10:45", 7, "10:45 AM"),
-    ("11:00", 8, "11:00 AM"),
-    ("11:15", 9, "11:15 AM"),
-    ("11:30", 10, "11:30 AM"),
-    ("11:45", 11, "11:45 AM"),
-    ("12:00", 12, "12:00 PM"),
-    ("12:15", 13, "12:15 PM"),
-    ("12:30", 14, "12:30 PM"),
-    ("12:45", 15, "12:45 PM"),
-    ("13:00", 16, "01:00 PM"),
-    ("13:15", 17, "01:15 PM"),
-    ("13:30", 18, "01:30 PM"),
-    ("13:45", 19, "01:45 PM"),
-    ("14:00", 20, "02:00 PM"),
-    ("14:15", 21, "02:15 PM"),
-    ("14:30", 22, "02:30 PM"),
-    ("14:45", 23, "02:45 PM"),
-    ("15:00", 24, "03:00 PM"),
-    ("15:15", 25, "03:15 PM"),
-    ("15:30", 25, "03:30 PM"),
-    ("16:30", 25, "04:30 PM"),
-    ("20:45", 25, "08:45 PM")
+    ("09:10", 1, "09:10 AM"),
+    ("09:20", 2, "09:20 AM"),
+    ("09:30", 3, "09:30 AM"),
+    ("09:45", 4, "09:45 AM"),
+    ("10:00", 5, "10:00 AM"),
+    ("10:15", 6, "10:15 AM"),
+    ("10:30", 7, "10:30 AM"),
+    ("10:45", 8, "10:45 AM"),
+    ("11:00", 9, "11:00 AM"),
+    ("11:15", 10, "11:15 AM"),
+    ("11:30", 11, "11:30 AM"),
+    ("11:45", 12, "11:45 AM"),
+    ("12:00", 13, "12:00 PM"),
+    ("12:15", 14, "12:15 PM"),
+    ("12:30", 15, "12:30 PM"),
+    ("12:45", 16, "12:45 PM"),
+    ("13:00", 17, "01:00 PM"),
+    ("13:15", 18, "01:15 PM"),
+    ("13:30", 19, "01:30 PM"),
+    ("13:45", 20, "01:45 PM"),
+    ("14:00", 21, "02:00 PM"),
+    ("14:15", 22, "02:15 PM"),
+    ("14:30", 23, "02:30 PM"),
+    ("14:45", 24, "02:45 PM"),
+    ("15:00", 25, "03:00 PM"),
+    ("15:15", 26, "03:15 PM"),
+    ("15:30", 27, "03:30 PM"),
+    ("15:45", 28, "03:45 PM"),
+    ("16:00", 29, "04:00 PM"),
+    ("16:30", 30, "04:30 PM"),
+    ("17:00", 31, "05:00 PM"),
+    ("17:30", 32, "05:30 PM"),
+    ("18:00", 33, "06:00 PM"),
+    ("18:30", 34, "06:30 PM"),
+    ("19:00", 35, "07:00 PM"),
+    ("19:30", 36, "07:30 PM"),
+    ("20:00", 37, "08:00 PM"),
+    ("20:15", 38, "08:15 PM"),
+    ("20:30", 39, "08:30 PM"),
+    ("20:45", 40, "08:45 PM")
 ]
 
 SCHEDULE_DESCRIPTIONS = {
@@ -3167,6 +3181,7 @@ SCHEDULE_DESCRIPTIONS = {
     "15:15": "03:15 PM Intraday Slice #25 (Pre-Close)",
     "15:30": "03:30 PM Cash Close [PROVISIONAL] & CAS Start",
     "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
+    "16:00": "04:00 PM Post-Close Review",
     "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
     "20:45": "08:45 PM Official Close & Overnight Global Macro Regression"
 }
@@ -3182,6 +3197,8 @@ def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
             legacy = {
                 "15:15": "03:15 PM Terminal Square-Off #25",
                 "15:30": "03:30 PM Cash Market Close",
+                "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
+                "16:00": "04:00 PM Post-Close Review",
                 "16:30": "04:30 PM Closing Settlement & Rollover Spectrum",
                 "20:45": "08:45 PM Overnight Global Macro Regression",
             }
@@ -3194,6 +3211,7 @@ def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
                 "15:15": "03:15 PM Intraday Slice #25 (Pre-Close / VWAP Window)",
                 "15:30": f"03:30 PM Cash Close [PROVISIONAL] & CAS {cas_w} (Expiring F&O Close)",
                 "15:45": f"{fno_end} F&O Session Close (Non-Expiring)",
+                "16:00": "04:00 PM Post-Close Review",
                 "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
                 "20:45": "08:45 PM Official Close & Overnight Global Macro Regression",
             }

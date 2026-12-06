@@ -4017,6 +4017,44 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIsNone(result["warning"])
 
 
+    def test_E08_timetable_has_1545(self):
+        """E-08: verify 15:45 is present in MASTER_TIMETABLE with idx 28."""
+        from datetime import date
+        from mobile_desktop_runner import MASTER_TIMETABLE, SCHEDULE_DESCRIPTIONS, get_schedule_description
+        # 15:45 should be present
+        self.assertIn(("15:45", 28, "03:45 PM"), MASTER_TIMETABLE)
+        # schedule description exists
+        self.assertIn("03:45 PM", SCHEDULE_DESCRIPTIONS.get("15:45", ""))
+        # get_schedule_description returns a valid description for CAS/legacy dates
+        desc = get_schedule_description("15:45", date(2026, 12, 7))
+        self.assertIn("F&O Session Close", desc)
+
+
+    def test_E08b_provisional_closing_price_fallback(self):
+        """E-08b: post-7-Dec expiry without a published VWAP price books at the
+        exchange closing price with source CLOSING_PRICE_PROVISIONAL (highlighted)."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+        tmp = tempfile.mkdtemp()
+        try:
+            db = os.path.join(tmp, "t.db")
+            pm = PortfolioManager(db_path=db)
+            with pm._get_connection() as conn:
+                conn.execute("DELETE FROM options_legs")
+                conn.execute(
+                    "INSERT INTO options_legs (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at, underlying, expiry_date, strike_price, option_type, lots, lot_size) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("Nifty 26,000 CE", 65, 31.0, 31.0, 31.0, 150000.0, "HOLD", "ACTIVE", "2026-12-08 15:00:00", "NIFTY", "2026-12-08", 26000.0, "CE", 1, 65),
+                )
+                conn.commit()
+            s = pm.settle_expiring_options(nifty_spot=25120.0, banknifty_spot=58900.0, session_date="2026-12-08", is_post_close=True, data_ok=True)
+            self.assertEqual(len(s), 1)
+            self.assertEqual(s[0]["settlement_source"], "CLOSING_PRICE_PROVISIONAL")
+            self.assertEqual(s[0]["settlement_price"], 25120.0)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
