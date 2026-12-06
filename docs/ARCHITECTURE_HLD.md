@@ -100,3 +100,31 @@ flowchart TD
 Per [ADR-002-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ADR-002-IMPLEMENTATION-PLAN.md) and [ADR-001-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ADR-001-IMPLEMENTATION-PLAN.md):
 - **Phase 0–6 Modularization (`TODO-P6`):** Strangler-Fig extraction of root scripts into a clean `sutrana/` package (`AppPaths`, `Notifier`, `runner/`, `storage/`, `mcp/`) with root compatibility shims so existing CLI/scheduler entrypoints and `tests/test_sutrana.py` remain unbroken.
 - **Android / Chaquopy Port (`ADR-001`):** Once `sutrana/` decouples desktop file paths and OS notifications behind `AppPaths` and `Notifier`, the deterministic Python core embeds directly inside an Android host app.
+
+## 5. Enhancement Roadmap Integration
+
+| Enhancement | Primary Module(s) | Subgraph Affected |
+|-------------|-------------------|-------------------|
+
+## 6. Testing Plan (T‑E01 … T‑E11)
+
+| ID | Area | Description |
+|----|------|-------------|
+| T‑E01 | Stale feed guard | No forecast emitted; `WITHHELD_STALE_DATA`; no actionable. |
+| T‑E02 | Tax computation | `compute_fno_leg_costs` + `compute_fno_aggregate_tax`; tax = 31.2% × (gross − charges). |
+| T‑E03 | Email size | Generated HTML email body < 100 KB after B‑02 CSS. |
+| T‑E04 | Ridge/Huber OLS + quantiles | Champion beats baseline on ≥250 OOS days; band coverage ≈ nominal. |
+| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. |
+| T‑E06 | Push alert payload ≤200 bytes | Assert `len(msg.encode()) ≤ 200`. |
+| T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. |
+| T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. |
+| T‑E09 | Reliability table | `forecast_rolling_metrics` stats rendered. |
+| T‑E10 | Dashboard drill‑down | Filters work; export button functional. |
+| T‑E11 | Walk‑forward backtest | Runs nightly, stores results, reports last date. |
+
+*Document version 1.0 — ready for commit.*
+| E‑01 Bias clamp ±25 pts | `forecast_engine.py`, `portfolio_manager.py` | Analytics & Portfolio |
+| E‑02 Action quantizer | `trading_automation_engine.py` | Reporting & Push Alerts |
+| E‑03 Cell‑level CSS | `report_html_renderer.py` | Closed‑Loop Reporting |
+| E‑04 … E‑11 | see ENH_ROADMAP_ARCH_REVIEW.md | respective modules |
+

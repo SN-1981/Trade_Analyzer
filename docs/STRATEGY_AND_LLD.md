@@ -210,3 +210,12 @@ To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O
 | `GET /instruments/NFO` & `/NSE` | Authoritative `instrument_token`, `tradingsymbol`, `expiry`, `lot_size` | Large gzipped CSV (~MBs) | Download **once daily at ~08:30 AM** (`TODO-P21`) into local cache. |
 | `GET /quote` (`depth`, `average_price`) | 5-level bid/ask spread guard for options; intraday VWAP for swings | `1 req/sec`, max `500` instruments; **API capped at 5 depth levels** (20-level is UI-only) | Batch all tracked equities/options in a single `/quote` call (`TODO-P22`). |
 | `POST /margins/basket` | Exact live SPAN + Exposure margin for `4–5%` decay-on-margin target | Read-only calculation; requires active Kite session | Query only on strangle entry/roll, never every 15-min tick (`TODO-P23`). |
+
+### 10. Enhancement LLD Notes (E‑01, E‑02, E‑03)
+
+- **E‑01** – `forecast_engine.py` clamps `new_bias_offset` to `[-25.0, +25.0]`; `record_forecast_evaluation()` applies the offset only when `n >= 30` and `|mean_error| > 2 * SE`; `mobile_desktop_runner.py` suppresses actionables when `data_is_stale=True` or `confidence_score` below threshold.
+- **E‑02** – New `action_engine.py` (or extension of `trading_automation_engine.py`) builds a canonical Action Card: strike, premium, lot size, entry credit, live LTP, delta, OTM buffer, decay %, action, cooldown, tax‑adjusted net P&L, breakeven band, POP. `CanonicalReportAssembler.assemble_report()` injects the card into Section 2 and `format_decoupled_push_alert()` uses the action summary.
+- **E‑03** – `report_html_renderer.parse_markdown_table_to_html()` uses CSS classes (`tbl`, `tbl-th`, `pill`, `num`, `num.pos/neg`, `bg-alt`, `bold-row`) from a single `<style>` block; removes per‑cell inline `style=`; keeps HTML email < 100 KB.
+
+---
+
