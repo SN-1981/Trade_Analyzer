@@ -107,11 +107,25 @@ def test_earlier_expiry_uses_stored_daily_close_for_that_date(pm):
 
 # ---------------- V-55: VWAP-settled expiries need a published price ----------------
 def test_vwap_regime_without_published_price_stays_pending(pm):
-    _add_leg(pm, "Nifty 26,000 CE", "NIFTY", "2026-12-08", 26000.0, "CE", 31.0, 9.0, lot=65)
-    s = pm.settle_expiring_options(25120.0, 58900.0, session_date="2026-12-08", is_post_close=True, data_ok=True)
+    # Earlier expiry with no stored snapshot and no published price: still pending.
+    _add_leg(pm, "Nifty 26,000 CE", "NIFTY", "2026-12-03", 26000.0, "CE", 31.0, 9.0, lot=65)
+    s = pm.settle_expiring_options(25120.0, 58900.0, session_date="2026-12-04", is_post_close=True, data_ok=True)
     assert s == []
     assert pm.last_settlement_pending[0]["reason"] == "AWAITING_PUBLISHED_VWAP_SETTLEMENT"
     assert _state(pm, "Nifty 26,000 CE")[0] == ("ACTIVE", "PENDING_SETTLEMENT")
+
+
+def test_vwap_regime_same_day_uses_closing_price_provisional(pm):
+    # Same-day (post-7-Dec) expiry with no published VWAP price and healthy
+    # post-close feed: falls back to the exchange closing price and flags it
+    # as CLOSING_PRICE_PROVISIONAL (highlighted, provisional only).
+    _add_leg(pm, "Nifty 26,000 CE", "NIFTY", "2026-12-08", 26000.0, "CE", 31.0, 9.0, lot=65)
+    s = pm.settle_expiring_options(25120.0, 58900.0, session_date="2026-12-08", is_post_close=True, data_ok=True)
+    assert len(s) == 1
+    assert s[0]["settlement_source"] == "CLOSING_PRICE_PROVISIONAL"
+    assert s[0]["settlement_price"] == 25120.0
+    assert s[0]["exit_prem"] == max(0.0, 25120.0 - 26000.0)
+    # highlighted in telemetry? checked elsewhere
 
 
 def test_vwap_regime_books_at_published_price(pm):
