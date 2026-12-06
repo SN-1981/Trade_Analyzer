@@ -3914,6 +3914,43 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(ForecastEngine.quantile_bands([]), {"low": 0.0, "high": 0.0})
 
 
+    def test_E05_factor_attribution(self):
+        """E-05: generate_overnight_gap_forecast returns factor_attribution with top-3 factor Δpts."""
+        from forecast_engine import ForecastEngine
+
+        fcst = ForecastEngine.generate_overnight_gap_forecast(
+            nifty_spot=25000.0,
+            nifty_fut=25050.0,
+            basis=50.0,
+            gift_nifty_price=25100.0,
+            global_macro={"us_10y_change_bp": 0.0, "brent_pct": 0.0, "dxy_pct": 0.0},
+            iv_skew=1.20,
+            rolling_bias_offset=0.0,
+            heavyweights_confluence={"confluence_score": 50.0},
+            futures_buildup={"regime": "LONG_BUILDUP"},
+            vwap_spread_pct=0.20,
+            pcr_oi=1.15,
+            india_vix=15.0,
+        )
+        self.assertIn("factor_attribution", fcst)
+        self.assertIn("top_factor_delta_pts", fcst)
+        self.assertIsInstance(fcst["factor_attribution"], list)
+        self.assertEqual(len(fcst["factor_attribution"]), 3)
+        # Each entry has factor and delta_pts
+        for entry in fcst["factor_attribution"]:
+            self.assertIn("factor", entry)
+            self.assertIn("delta_pts", entry)
+            self.assertIsInstance(entry["delta_pts"], (int, float))
+        # Top factor delta pts equals sum of top 3 delta_pts
+        self.assertEqual(
+            fcst["top_factor_delta_pts"],
+            round(sum(e["delta_pts"] for e in fcst["factor_attribution"]), 2),
+        )
+        # Ensure sorted by absolute delta descending
+        abs_deltas = [abs(e["delta_pts"]) for e in fcst["factor_attribution"]]
+        self.assertEqual(abs_deltas, sorted(abs_deltas, reverse=True))
+
+
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
