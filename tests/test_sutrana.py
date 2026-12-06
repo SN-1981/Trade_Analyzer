@@ -3915,7 +3915,6 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
 
 
     def test_99_wp_h_governance_scorecard_and_decision_log(self):
-    def test_99_wp_h_governance_scorecard_and_decision_log(self):
         """ENH-16 WP-H: learning_enabled stays False until thresholds met, and decision_log persists replayable records."""
         import tempfile
         from forecast_engine import ForecastEngine
