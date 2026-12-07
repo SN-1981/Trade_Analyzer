@@ -17,6 +17,7 @@ import html
 import logging
 from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
+from trade_classifier import classify_risk
 
 _logger = logging.getLogger("sutrana.html_renderer")
 
@@ -76,6 +77,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .pill.closed {{ background-color:#f3f4f6; color:#374151; border:1px solid #d1d5db; }}
     .pill.accum {{ background-color:#fef9c3; color:#854d0e; border:1px solid #fde047; }}
     .pill.danger {{ background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }}
+    .pill.aggressive {{ background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }}
+    .pill.conservative {{ background-color:#dcfce7; color:#166534; border:1px solid #86efac; }}
+    .pill.safe {{ background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; }}
   </style>
 </head>
 <body class="email-canvas" style="margin:0; padding:0; background-color:#f8fafc; color:#0f172a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
@@ -228,8 +232,16 @@ def parse_markdown_table_to_html(md_table_text: str) -> str:
                         pill_class = "accum"
                     elif "DANGER" in code or "BREACH" in code:
                         pill_class = "danger"
+                    elif code in ("AGGRESSIVE", "CONSERVATIVE", "SAFE"):
+                        pill_class = "aggressive" if code == "AGGRESSIVE" else ("conservative" if code == "CONSERVATIVE" else "safe")
                     badge_html = f'<span class="pill {pill_class}">{code}</span>'
                     c_text = re.sub(r'`.*?`', badge_html, c_text)
+
+            # Render risk bucket column (plain text) as a pill
+            if c_text.strip() in ("AGGRESSIVE", "CONSERVATIVE", "SAFE"):
+                code = c_text.strip()
+                pill_class = "aggressive" if code == "AGGRESSIVE" else ("conservative" if code == "CONSERVATIVE" else "safe")
+                c_text = f'<span class="pill {pill_class}">{code}</span>'
             
             # Format positive / negative values using CSS classes
             c_clean_num = c_text.replace("₹", "").replace(",", "").replace("%", "").replace("*", "").strip()
@@ -306,6 +318,11 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
     hold_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) == "HOLD")
     exit_cnt = sum(1 for d in decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
     exited_today_cnt = len(kpis.get("realized_swings") or [])
+
+    # Risk bucket counts (uses trade_classifier.classify_risk on each decision)
+    aggressive_cnt = sum(1 for d in decisions if classify_risk(d).name == "AGGRESSIVE")
+    conservative_cnt = sum(1 for d in decisions if classify_risk(d).name == "CONSERVATIVE")
+    safe_cnt = sum(1 for d in decisions if classify_risk(d).name == "SAFE")
 
     # Derivatives
     basis = deriv.get("nifty_basis", 0.0)
@@ -467,6 +484,9 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
           </div>
           <div style="font-size:11px; color:#475569; margin-top:2px;">
             {hold_cnt} Hold &bull; {exit_cnt} Trim/Exit{f' &bull; <strong style="color:#b45309;">{exited_today_cnt} Exited Today</strong>' if exited_today_cnt > 0 else ''}
+          </div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">
+            <span style="color:#b91c1c;">{aggressive_cnt} Agg</span> &bull; <span style="color:#166534;">{conservative_cnt} Cons</span> &bull; <span style="color:#1d4ed8;">{safe_cnt} Safe</span>
           </div>
         </td>
 
