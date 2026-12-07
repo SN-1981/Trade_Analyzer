@@ -718,7 +718,7 @@ class OptionGreeksEngine:
         m_str = f"₹{risk_data['margin_used_inr']:,.0f}" if risk_data.get("margin_used_inr") is not None else "n/a"
         u_str = f"{risk_data['margin_utilisation_pct']:.1f}%" if risk_data.get("margin_utilisation_pct") is not None else "n/a"
         lines = [
-            "#### TABLE 2.4 — RISK & BLACK-76 SCENARIO STRESS MATRIX (WP-D)",
+            "#### TABLE 2.4 — RISK & BLACK-76 SCENARIO STRESS MATRIX",
             f"* **Stop-Loss Risk:** Tier-1 (`1.50x`): `₹{risk_data.get('tier1_stop_loss_inr', 0.0):,.0f}` | Tier-2 (`2.00x`): `₹{risk_data.get('tier2_stop_loss_inr', 0.0):,.0f}` | **Margin Used:** `{m_str}` (`{u_str}`)",
             "| Scenario | Est. P&L (₹) | % of Capital |",
             "| :--- | :---: | :---: |",

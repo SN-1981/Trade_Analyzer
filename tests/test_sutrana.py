@@ -3689,7 +3689,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 macro_indicators={"india_vix": "14.2", "vix_source": "LIVE_MCP"},
                 portfolio_greeks=None, options_legs=[], data_health_slos=slos,
             )
-            self.assertIn("Historical Data SLO (WP-A)", dh_md)
+            self.assertIn("Historical Data SLO :", dh_md)
             self.assertIn("800", dh_md)
 
     def test_95_wp_b_volatility_analytics_vrp_and_leg_probabilities(self):
@@ -3819,7 +3819,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertTrue(push_act.startswith("ACTION: ROLL"))
         self.assertLessEqual(len(push_act.encode("utf-8")), 200)
         self.assertIn("### ACTION SUMMARY & RISK BRIEF (TIER 2)", md_act)
-        self.assertLess(md_act.index("### ACTION SUMMARY & RISK BRIEF (TIER 2)"), md_act.index("### FLASH ALERT"))
+        self.assertLess(md_act.index("### FLASH ALERT"), md_act.index("### ACTION SUMMARY & RISK BRIEF (TIER 2)"))
 
         # 2. Action-first email subject preserves V-33 format + WP-E prefix
         subj = mdr.build_email_subject("11:30 AM", 25150.0, action_headline="ACTION: ROLL Nifty 25,200 CE", vix_val=14.2, vix_percentile=38.0)

@@ -1182,7 +1182,7 @@ class CanonicalReportAssembler:
         ]
         if isinstance(data_health_slos, dict):
             lines.append(
-                f"* **Historical Data SLO (WP-A):** `{data_health_slos.get('daily_valid_rows', 0)}` daily bars "
+                f"* **Historical Data SLO :** `{data_health_slos.get('daily_valid_rows', 0)}` daily bars "
                 f"| 30d Missing: `{float(data_health_slos.get('pct_missing_30d', 100.0)):.1f}%` "
                 f"| Latest Daily: `{data_health_slos.get('daily_latest_date') or 'NONE'}` "
                 f"(`{data_health_slos.get('daily_latest_source', 'NONE')}`)"
@@ -1545,7 +1545,7 @@ class CanonicalReportAssembler:
             "#### 3. RISK NOW\n"
             f"* **Stop-Loss Risk:** Tier-1 `₹{rk.get('tier1_stop_loss_inr', 0.0):,.0f}` | Tier-2 `₹{rk.get('tier2_stop_loss_inr', 0.0):,.0f}` | "
             f"**Stress (-2% / +2%):** `₹{s_m2:+,.0f}` / `₹{s_p2:+,.0f}` | **Margin Used:** `{m_used}` | **Nearest Strike:** `{nearest_sig}`\n\n"
-            "#### 4. VOLATILITY CONTEXT (WP-B)\n"
+            "#### 4. VOLATILITY CONTEXT \n"
             f"* **VIX Percentile (252d):** `{vpct_s}` | **VRP (20d):** `{vrp_s} ({vrp_regime_s})` | **Term Slope:** `{tsl_s} ({tsl_regime_s})` | **7D Expected Move:** `{em_s}`\n\n"
             "#### 5. FORECAST SCORECARD & DATA HEALTH\n"
             f"* **Forecast Scorecard:** {fc_line}\n\n"
@@ -1726,7 +1726,7 @@ class CanonicalReportAssembler:
             _tsl = volatility_context.get("term_slope_pts")
             _em = volatility_context.get("expected_move_pts")
             vol_context_md = (
-                "#### VOLATILITY CONTEXT (WP-B)\n"
+                "#### VOLATILITY CONTEXT \n"
                 f"* **VIX Percentile (252d):** `{f'{_vpct:.1f}%' if _vpct is not None else 'n/a'}` | "
                 f"**VRP (20d):** `{f'{_vrp20:+.2f}' if _vrp20 is not None else 'n/a'}` (`{volatility_context.get('vrp_regime', 'NO_DATA')}`) | "
                 f"**Term Slope:** `{f'{_tsl:+.2f}' if _tsl is not None else 'n/a'}` (`{volatility_context.get('term_structure', 'NO_DATA')}`) | "
