@@ -1496,11 +1496,13 @@ class CanonicalReportAssembler:
 
         fb_sum = fb.get("summary") or "Initial interval baseline."
         vpct = vc.get("vix_iv_percentile")
-        vpct_s = f"P{vpct:.0f}" if vpct is not None else "n/a"
+        vpct_s = f"{vpct:.1f}%" if vpct is not None else "n/a"
         vrp20 = vc.get("vrp_20d")
-        vrp_s = f"{vrp20:+.2f} ({vc.get('vrp_regime', 'NO_DATA')})" if vrp20 is not None else "n/a"
+        vrp_s = f"{vrp20:+.2f}" if vrp20 is not None else "n/a"
+        vrp_regime_s = vc.get('vrp_regime', 'NO_DATA') if vrp20 is not None else "NO_DATA"
         tsl = vc.get("term_slope_pts")
-        tsl_s = f"{tsl:+.2f} ({vc.get('term_structure', 'NO_DATA')})" if tsl is not None else "n/a"
+        tsl_s = f"{tsl:+.2f}" if tsl is not None else "n/a"
+        tsl_regime_s = vc.get('term_structure', 'NO_DATA') if tsl is not None else "NO_DATA"
         em_s = f"±{vc['expected_move_pts']:,.0f} pts" if vc.get("expected_move_pts") is not None else "n/a"
 
         s_m2 = float((sc.get("spot_-2pct") or {}).get("pnl_inr") or 0.0)
@@ -1544,7 +1546,7 @@ class CanonicalReportAssembler:
             f"* **Stop-Loss Risk:** Tier-1 `₹{rk.get('tier1_stop_loss_inr', 0.0):,.0f}` | Tier-2 `₹{rk.get('tier2_stop_loss_inr', 0.0):,.0f}` | "
             f"**Stress (-2% / +2%):** `₹{s_m2:+,.0f}` / `₹{s_p2:+,.0f}` | **Margin Used:** `{m_used}` | **Nearest Strike:** `{nearest_sig}`\n\n"
             "#### 4. VOLATILITY CONTEXT (WP-B)\n"
-            f"* **VIX Percentile (252d):** `{vpct_s}` | **VRP (20d):** `{vrp_s}` | **Term Slope:** `{tsl_s}` | **7D Expected Move:** `{em_s}`\n\n"
+            f"* **VIX Percentile (252d):** `{vpct_s}` | **VRP (20d):** `{vrp_s} ({vrp_regime_s})` | **Term Slope:** `{tsl_s} ({tsl_regime_s})` | **7D Expected Move:** `{em_s}`\n\n"
             "#### 5. FORECAST SCORECARD & DATA HEALTH\n"
             f"* **Forecast Scorecard:** {fc_line}\n\n"
             f"{data_health_md}"
@@ -1860,10 +1862,6 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ---
 
-{tier2_action_md}
-
----
-
 ### FLASH ALERT (<200 Bytes)
 
 ```text
@@ -1904,6 +1902,10 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 {swing_table}
 * **Combined Equity Swings:** Capital: **₹{swing_sum['total_capital']:,.0f}** | Gross Profit: **{sw_gross_str}** | STCG Tax: **-₹{swing_sum['total_tax']:,.2f}** | **Net Take-Home: {sw_net_str} (Net ROI: {swing_sum['net_roi_pct']:+.2f}%)**
+
+---
+
+{tier2_action_md}
 
 ---
 
@@ -2351,3 +2353,4 @@ def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> boo
     except (OSError, ValueError) as e:
         _logging.getLogger("sutrana").warning("[ALERT FALLBACK] %s (dispatch error: %s)", payload, e)
         return False
+
