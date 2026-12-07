@@ -451,6 +451,17 @@ class RolloverTransitionAnalyzer:
             ]
             md.append("| " + " | ".join(row) + " |")
 
+        # Legend decoding the Feedback Risk / Exit Callout column so the reader
+        # understands each status badge without needing to reverse-engineer it.
+        md.append("")
+        md.append(
+            "**Callout Legend:** `🟢 DECAY_ON_TRACK` = Active decay on target (4–5%/slice) | "
+            "`🟡 WATCH_RISK` = Negative decay or directional risk detected | "
+            "`🟠 GRADED_HARVEST_EXIT` = ≥60% decay target reached, staged exit | "
+            "`⚠️ CRITICAL_EXIT_WATCH` = Self-healing escalation or CRITICAL feedback | "
+            "`🔄 ROLLED_CLOSED` = Position fully exited/rolled"
+        )
+
         extra_exps = sorted((set(legs_by_exp.keys()) | set(real_by_exp.keys())) - matched_exps)
         for ex in extra_exps:
             desk_str, day_str, trade_str, callout = _overlay_cells(ex)
