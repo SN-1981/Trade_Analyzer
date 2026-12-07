@@ -1372,10 +1372,13 @@ class CanonicalReportAssembler:
             return ""
         lines = [
             "#### TABLE 2.3 — PAPER / SHADOW MULTI-HORIZON TRACKER (`W1 / M1 / M2` — Excluded from Real F&O Margin & Tax)",
-            "| Contract | Horizon | Mode | Expiry | Qty | Entry → Curr (₹) | Decay % | Paper Gross (₹) | Status / Exit Reason |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+            "| Contract | Horizon | Mode | Expiry | Qty | Entry → Curr (₹) | Entered At | Decay % | Paper Gross (₹) | Status / Exit Reason | Live Trade? |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :--- |",
         ]
         tot_paper_gross = 0.0
+        promo_ready_horizons = {
+            str(s.get("horizon_tag", "")) for s in stats if s.get("promotion_ready")
+        }
         for leg in legs:
             ep = float(leg.get("entry_prem") or 0.0)
             cp = float(leg.get("curr_prem") or ep)
@@ -1386,14 +1389,17 @@ class CanonicalReportAssembler:
             st = str(leg.get("status") or "PAPER_OPEN")
             er = str(leg.get("exit_reason") or "").strip()
             st_disp = f"`{st} ({er})`" if er else f"`{st}`"
+            ent_at = str(leg.get("entered_at") or "—")
+            h_tag = str(leg.get("horizon_tag", "W1"))
+            live_disp = "🚀 `PROMOTE_READY`" if h_tag in promo_ready_horizons else "⏳ `PAPER` only"
             lines.append(
                 f"| **{leg.get('name', '')}** | `{leg.get('horizon_tag', 'W1')}` | 🧪 `PAPER` | "
                 f"{str(leg.get('expiry_date', ''))[:10]} | {qty} | ₹{ep:.2f} → **₹{cp:.2f}** | "
-                f"{decay_pct:+.2f}% | **₹{gross:+,.2f}** | {st_disp} |"
+                f"{ent_at} | {decay_pct:+.2f}% | **₹{gross:+,.2f}** | {st_disp} | {live_disp} |"
             )
         if legs:
             lines.append(
-                f"| **PAPER HORIZON TOTAL ({len(legs)} Legs)** | — | 🧪 `PAPER` | — | — | — | — | **₹{tot_paper_gross:+,.2f}** | `ISOLATED_FROM_REAL_TAX` |"
+                f"| **PAPER HORIZON TOTAL ({len(legs)} Legs)** | — | 🧪 `PAPER` | — | — | — | — | — | **₹{tot_paper_gross:+,.2f}** | `ISOLATED_FROM_REAL_TAX` | — |"
             )
         if stats:
             stat_bits = []
