@@ -52,6 +52,8 @@ Thumbs.db
 *.tmp
 *.bak
 scratch/
+sim_relaxed.py
+state/
 
 # Exchange-published settlement prices entered by hand (ENH-17)
 settlement_prices.json
