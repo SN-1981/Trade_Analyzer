@@ -22,6 +22,7 @@ Features:
 
 from typing import Dict, Any, List, Optional, Tuple
 from adaptive_thresholds_engine import adaptive_threshold_engine, AdaptiveThresholdEngine
+from trade_classifier import classify_risk
 
 
 class StockActionEngine:
@@ -386,11 +387,11 @@ class StockActionEngine:
         """Renders formatted executive markdown table for multi-factor stock actions."""
         headers = [
             "Ticker", "Type", "Live Spot (₹)", "Floor Cushion %", 
-            "Target Progress", "Composite Score (-100 to +100)", "Action Directive", "Institutional Rationale"
+            "Target Progress", "Composite Score (-100 to +100)", "Action Directive", "Institutional Rationale", "Risk Bucket"
         ]
         md = [
             "| " + " | ".join(headers) + " |",
-            "| " + " | ".join([":---", ":---:", ":---:", ":---:", ":---:", ":---:", ":---:", ":---"] ) + " |"
+            "| " + " | ".join([":---"] * len(headers)) + " |"
         ]
 
         for d in decisions:
@@ -410,9 +411,11 @@ class StockActionEngine:
             elif action == "DEFENSIVE_TRIM":
                 action_str = f"`⚠️ DEFENSIVE_TRIM`"
 
+            risk_bucket = classify_risk(d).name
+
             md.append(
                 f"| **{d['ticker']}** | {d['asset_type']} | ₹{d['current_spot']:,.2f} | "
-                f"{cushion_str} | {prog:.1f}% Met | **{score_str}** | {action_str} | {d['rationale']} |"
+                f"{cushion_str} | {prog:.1f}% Met | **{score_str}** | {action_str} | {d['rationale']} | {risk_bucket} |"
             )
 
         return "\n".join(md)

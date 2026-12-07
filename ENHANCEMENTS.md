@@ -196,3 +196,34 @@ Keep **read-only Kite as the default product**. A future `place_order` module sh
 | E | Tests, pinned deps, optional read-only Kite positions/margins |
 
 Phase A–B close [`FLAWS.md`](FLAWS.md). Phases C–E are the enhancements above.
+
+---
+
+## 7. Risk Bucket Classification (implemented — ENH-17)
+
+A three-way `Risk Bucket` is now computed for every stock decision via [`trade_classifier.py`](trade_classifier.py):
+
+| Action directive(s) | Bucket |
+|---|---|
+| `ENTRY`, `PARTIALLY_ACCUMULATE` | **AGGRESSIVE** |
+| `PARTIALLY_EXIT`, `FULL_SETTLE` | **CONSERVATIVE** |
+| `HOLD`, `DEFENSIVE_TRIM`, anything else | **SAFE** |
+
+### 7.1 Where it surfaces
+
+1. **Markdown / HTML report table** — `render_markdown_decisions_table()` now emits a **“Risk Bucket”** column (the last cell of each row). `parse_markdown_table_to_html()` renders each bucket as a CSS pill:
+   - `.pill.aggressive` — red
+   - `.pill.conservative` — green
+   - `.pill.safe` — blue
+
+2. **KPI banner** — `render_intelligence_banner()` adds a summary line under Stock Directives:
+   `{aggressive_cnt} Agg • {conservative_cnt} Cons • {safe_cnt} Safe`
+
+3. **Downstream dashboards** — each decision dict carried in `kpis["stock_decisions"]` now includes `"risk_bucket"` (set in `mobile_desktop_runner.py`), so JSON consumers can filter/sort without re-parsing markdown.
+
+### 7.2 Current portfolio distribution
+
+- **SAFE**: 8 positions (tight cushions on swings)
+- **CONSERVATIVE**: 1 position (`M&M`, `DEFENSIVE_TRIM`, thin cushion)
+- **AGGRESSIVE**: 1 position (`MARUTI`, `PARTIALLY_ACCUMULATE`)
+

@@ -76,6 +76,7 @@ from kite_mcp_server import (
     read_mcp_bridge_data,
 )
 from portfolio_manager import portfolio
+from trade_classifier import classify_risk
 
 PORT = 8080
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
@@ -2023,6 +2024,13 @@ def _run_phase_stocks_and_morning_reconcile(
         vwap_pts=n_vwap_spread,
         stock_derivatives=mcp_data.get("stock_derivatives", {})
     )
+
+    # Attach risk bucket to every decision so downstream dashboards can filter/sort
+    # without re-parsing markdown (ENH-17: expose risk_bucket via KPI dict)
+    if stock_decisions:
+        for _d in stock_decisions:
+            _d["risk_bucket"] = classify_risk(_d).name
+
     if stock_decisions and not mcp_data.get("stock_derivatives") and not mcp_data.get("stocks_ltp"):
         log_telemetry("SELF_AUDIT_WARN", "STOCK_FNO derivatives map is empty while stock_decisions contains active tickers.", level="WARN")
     elif stock_decisions and not mcp_data.get("stock_derivatives"):
