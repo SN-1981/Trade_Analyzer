@@ -3386,7 +3386,7 @@ def run_scheduler_loop():
                 # Seed with milestones that have already elapsed today (more than 2 min ago)
                 # so mid-day launches don't burst-replay the entire morning's intervals.
                 # Intraday slices only run before 4:30 PM IST; skip seeding after that.
-                if now_m < 16 * 60 + 30:
+                if now_m <= 16 * 60 + 30:
                     for trigger_hm, idx, tag in MASTER_TIMETABLE:
                         t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                         trigger_minutes = t_h * 60 + t_m
@@ -3426,7 +3426,7 @@ def run_scheduler_loop():
             for trigger_hm, idx, tag in MASTER_TIMETABLE:
                 t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                 trigger_minutes = t_h * 60 + t_m
-                if (now_minutes >= trigger_minutes and tag not in executed_today) and ((tag == "08:45 PM") or (now_minutes < 16 * 60 + 30)):
+                if (now_minutes >= trigger_minutes and tag not in executed_today) and ((tag == "08:45 PM") or (now_minutes <= 16 * 60 + 30)):
                     log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
                     try:
                         run_interval(idx, tag)
