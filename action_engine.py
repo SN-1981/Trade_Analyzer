@@ -67,6 +67,13 @@ def build_action_card(
         action: str = "HARVEST"
         reason: str = "Decay >= 50%"
         at_stake: float = round(max(0.0, (ent_p * 0.50 - cur_p)) * lot_qty, 0)
+    elif ent_p > 0.0 and cur_p <= ent_p * 0.70:
+        # Intermediate profit‑take tier: harvest when ≥30% decay captured so
+        # profitable legs can be exited earlier instead of being stuck at HOLD
+        # until the full 50% threshold is met (ENH-17 follow‑through).
+        action: str = "HARVEST"
+        reason: str = "Decay >= 30%"
+        at_stake: float = round(max(0.0, (ent_p * 0.70 - cur_p)) * lot_qty, 0)
     else:
         action: str = "HOLD"
         reason: str = "Inside safe corridor"

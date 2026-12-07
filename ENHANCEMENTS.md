@@ -227,3 +227,27 @@ A three-way `Risk Bucket` is now computed for every stock decision via [`trade_c
 - **CONSERVATIVE**: 1 position (`M&M`, `DEFENSIVE_TRIM`, thin cushion)
 - **AGGRESSIVE**: 1 position (`MARUTI`, `PARTIALLY_ACCUMULATE`)
 
+### 7.3 Partial profit‑take for option legs (ENH follow‑through)
+
+The canonical `action_engine.py` now has an intermediate profit‑take tier:
+
+| Decay captured | Action | Reason |
+|---|---|---|
+| `≥ 50%` | `HARVEST` | `Decay >= 50%` |
+| `≥ 30%` (but `< 50%`) | `HARVEST` | `Decay >= 30%` *(new: allows earlier exit instead of staying `HOLD` until 50%)* |
+| `< 30%` | `HOLD` | `Inside safe corridor` |
+
+This prevents profitable short‑option legs from being stuck at `HOLD` while waiting for the full 50% decay threshold. The intermediate tier is **urgent** (generates push alerts just like the 50% tier) and the reason text distinguishes the two thresholds for downstream consumers.
+
+### 7.3 Partial profit‑take for option legs (ENH follow‑through)
+
+The canonical `action_engine.py` now has an intermediate profit‑take tier:
+
+| Decay captured | Action | Reason |
+|---|---|---|
+| `≥ 50%` | `HARVEST` | `Decay >= 50%` |
+| `≥ 30%` (but `< 50%`) | `HARVEST` | `Decay >= 30%` *(new: allows earlier exit instead of staying `HOLD` until 50%)* |
+| `< 30%` | `HOLD` | `Inside safe corridor` |
+
+This prevents profitable short‑option legs from being stuck at `HOLD` while waiting for the full 50% decay threshold. The intermediate tier is **urgent** (generates push alerts just like the 50% tier) and the reason text distinguishes the two thresholds for downstream consumers.
+
