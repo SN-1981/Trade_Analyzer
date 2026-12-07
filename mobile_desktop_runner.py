@@ -82,6 +82,39 @@ IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 LOGS_BASE_DIR = os.getenv("LOGS_BASE_DIR", "logs")
 REPORTS_BASE_DIR = os.getenv("REPORTS_BASE_DIR", "reports")
 
+# --- V-62: state file for executed milestones
+STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
+os.makedirs(STATE_DIR, exist_ok=True)
+
+def _state_file_for(date_str: str) -> str:
+    return os.path.join(STATE_DIR, f"executed_milestones_{date_str}.json")
+
+def load_executed_milestones(date_str: str) -> set:
+    """Load previously executed milestone tags for a given date."""
+    p = _state_file_for(date_str)
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return set(data.get("executed", []))
+        except Exception:
+            return set()
+    return set()
+
+def save_executed_milestones(date_str: str, executed: set):
+    """Atomically save executed milestone tags for a given date."""
+    p = _state_file_for(date_str)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"executed": sorted(executed), "updated": datetime.now().isoformat()}, f)
+    os.replace(tmp, p)
+
+# --- V-62: critical interval tags that must run even if missed on restart
+CRITICAL_TAGS = {
+    "04:30 PM",   # post-market settlement
+    "08:45 PM",   # overnight macro / next-day forecast
+}
+
 def get_ist_now() -> datetime:
     """Returns current time strictly in Indian Standard Time (UTC+5:30)."""
     return datetime.now(IST_OFFSET)
@@ -586,7 +619,12 @@ def log_telemetry(category: str, message: str, level: str = "INFO"):
     import logging as _logging
     _lvl_map = {"ERROR": _logging.ERROR, "WARN": _logging.WARNING, "WARNING": _logging.WARNING}.get(level.upper(), _logging.INFO)
     _logging.getLogger("sutrana").log(_lvl_map, f"[{category.upper()}] {message}")
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        # On cp1252 consoles, ₹/emoji can fail; swallow to never stop a run
+        safe = line.encode("ascii", "replace").decode("ascii")
+        print(safe, flush=True)
     
     # Write to daily archive log
     daily_log_path = get_or_create_daily_log_file()
@@ -3309,6 +3347,8 @@ def run_scheduler_loop():
     """
     pid = os.getpid()
     executed_today = set()
+    consecutive_failures = 0
+    last_alert_level = "SUCCESS"
     last_day_checked = None
     approaching_event_logged = None   # tracks which next_dt we've already sent the APPROACHING log for
     bridge_refreshed_for = None       # tracks which next_dt we've already refreshed the MCP bridge for
@@ -3317,6 +3357,7 @@ def run_scheduler_loop():
         now_ist = get_ist_now()
         current_date_str = now_ist.strftime("%Y-%m-%d")
         current_time_str = now_ist.strftime("%H:%M")
+        today_str = current_date_str  # V-62: keeps state-file key in sync with the current IST day
 
         # Day rollover reset / Initial process startup
         if current_date_str != last_day_checked:
@@ -3328,7 +3369,10 @@ def run_scheduler_loop():
             log_telemetry("CALENDAR_RESET", f"Date: {current_date_str} ({now_ist.strftime('%A')}) | Market Status: {reason}")
 
             if is_initial_start:
-                # Seed executed_today with milestones that have already elapsed today (more than 2 min ago)
+                # Load persisted executed milestones from state file
+                executed_today = load_executed_milestones(today_str)
+
+                # Seed with milestones that have already elapsed today (more than 2 min ago)
                 # so mid-day launches don't burst-replay the entire morning's intervals.
                 now_m = now_ist.hour * 60 + now_ist.minute
                 for trigger_hm, idx, tag in MASTER_TIMETABLE:
@@ -3338,6 +3382,26 @@ def run_scheduler_loop():
                         executed_today.add(tag)
                 if executed_today:
                     log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
+
+                # V-62: catch up missed critical milestones on startup
+                now = get_ist_now()
+                current_time = now.strftime("%I:%M %p")
+                for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                    if tag in CRITICAL_TAGS and tag not in executed_today:
+                        t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                        trigger_minutes = t_h * 60 + t_m
+                        if trigger_minutes < now_m:
+                            log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
+                            try:
+                                run_interval(idx, tag)
+                                executed_today.add(tag)
+                                save_executed_milestones(today_str, executed_today)
+                                log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
+                            except Exception as exc:
+                                log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
+                                # Mark as attempted to avoid infinite retry
+                                executed_today.add(tag)
+                                save_executed_milestones(today_str, executed_today)
             else:
                 executed_today.clear()
 
@@ -3352,8 +3416,23 @@ def run_scheduler_loop():
                 trigger_minutes = t_h * 60 + t_m
                 if now_minutes >= trigger_minutes and tag not in executed_today:
                     log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
-                    run_interval(idx, tag)
-                    executed_today.add(tag)
+                    try:
+                        run_interval(idx, tag)
+                        executed_today.add(tag)
+                        save_executed_milestones(today_str, executed_today)
+                        consecutive_failures = 0
+                        last_alert_level = "SUCCESS"
+                        log_telemetry(f"INTERVAL OK", f"{tag} completed successfully")
+                    except Exception as exc:
+                        consecutive_failures += 1
+                        last_alert_level = "WARN" if consecutive_failures >= 2 else "INFO"
+                        log_telemetry(f"RUN FAILED [{last_alert_level}]", f"interval {tag}: {exc}")
+                        # Still mark as attempted so we don't keep retrying the same failed interval
+                        executed_today.add(tag)
+                        save_executed_milestones(today_str, executed_today)
+                        if consecutive_failures >= 2:
+                            # TODO: integrate with alert system (push/email)
+                            pass
                     n_dt, n_desc, n_delta = get_next_scheduled_event(get_ist_now())
                     if n_delta:
                         log_telemetry("NEXT_SCHEDULED", f"Next Interval: {n_desc} in {format_timedelta(n_delta)}")
@@ -3406,6 +3485,13 @@ def run_scheduler_loop():
 
 def main():
     """V-53: Runtime entrypoint (initializes portfolio DB only when executed, never on import)."""
+    # V-63: force UTF-8 on stdout/stderr so ₹/emoji never crash the process
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
     if hasattr(portfolio, "_get"):
         portfolio._get()
     force_dry_run = "--test" in sys.argv or "--dry-run" in sys.argv or "--force-now" in sys.argv
