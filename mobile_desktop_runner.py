@@ -3376,20 +3376,24 @@ def run_scheduler_loop():
             is_trade_day, reason = evaluate_market_calendar(now_ist)
             log_telemetry("CALENDAR_RESET", f"Date: {current_date_str} ({now_ist.strftime('%A')}) | Market Status: {reason}")
 
+            now_m = now_ist.hour * 60 + now_ist.minute
+            # Intraday slices only run before 4:30 PM IST;
+            # after that the day's interval schedule is done.
             if is_initial_start:
                 # Load persisted executed milestones from state file
                 executed_today = load_executed_milestones(today_str)
 
                 # Seed with milestones that have already elapsed today (more than 2 min ago)
                 # so mid-day launches don't burst-replay the entire morning's intervals.
-                now_m = now_ist.hour * 60 + now_ist.minute
-                for trigger_hm, idx, tag in MASTER_TIMETABLE:
-                    t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
-                    trigger_minutes = t_h * 60 + t_m
-                    if trigger_minutes < now_m - 2:
-                        executed_today.add(tag)
-                if executed_today:
-                    log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
+                # Intraday slices only run before 4:30 PM IST; skip seeding after that.
+                if now_m < 16 * 60 + 30:
+                    for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                        t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                        trigger_minutes = t_h * 60 + t_m
+                        if trigger_minutes < now_m - 2:
+                            executed_today.add(tag)
+                    if executed_today:
+                        log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
 
                 # V-62: catch up missed critical milestones on startup
                 now = get_ist_now()
