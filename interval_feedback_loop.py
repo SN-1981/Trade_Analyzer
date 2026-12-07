@@ -264,6 +264,16 @@ class InterIntervalFeedbackLoop:
                     "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
                     "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay.",
                 })
+            elif curr_p <= entry_p * 0.70:
+                # Intermediate profit‑take tier (>=30% decay) — mirrors action_engine.py
+                decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
+                buffer = 400 if "BANK" in underlying else 150
+                target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
+                directives.append({
+                    "leg": name, "type": "HARVEST_PROFIT_AND_ROLL", "severity": "OPPORTUNITY",
+                    "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
+                    "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay.",
+                })
 
         greeks_summary_str = ""
         if options_greeks:
