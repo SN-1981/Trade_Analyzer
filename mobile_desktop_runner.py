@@ -3422,7 +3422,7 @@ def run_scheduler_loop():
             for trigger_hm, idx, tag in MASTER_TIMETABLE:
                 t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                 trigger_minutes = t_h * 60 + t_m
-                if now_minutes >= trigger_minutes and tag not in executed_today:
+                if (now_minutes >= trigger_minutes and tag not in executed_today) and ((tag == "08:45 PM") or (now_minutes < 16 * 60 + 30)):
                     log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
                     try:
                         run_interval(idx, tag)
