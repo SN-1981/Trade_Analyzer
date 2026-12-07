@@ -2652,7 +2652,7 @@ def _run_phase_render_and_dispatch(
         portfolio.record_decision_log(
             trading_date=current_date_str,
             timestamp=timestamp_str,
-            model_versions="Black-76|GARCH(1,1)|WP-C-Shadow",
+            model_versions="Black-76|GARCH(1,1)|Shadow",
             inputs_dict={"nifty_spot": nifty_spot, "banknifty_spot": banknifty_spot, "vix": macro.get("india_vix"), "learning_enabled": _gov_sc.get("overall_learning_enabled")},
             actions_list=[{"push_alert": push_alert}],
         )
