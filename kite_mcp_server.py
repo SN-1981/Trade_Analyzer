@@ -1218,13 +1218,21 @@ class MultiMCPConnector:
         # 1. Kite status (Direct KiteConnect SDK OR Kite Remote MCP via bridge)
         if self.is_kite_connected():
             kite_status = "Active (STRICT READ-ONLY)"
-        elif bridge_data and (bridge_data.get("source") == "MCP_BRIDGE" or bridge_data.get("nifty_50")):
+        elif bridge_data and bridge_data.get("source") == "KITE_REMOTE_MCP":
             if not is_trading_day:
                 kite_status = "Standby (Remote MCP / Exchange Closed, READ-ONLY GUARD ACTIVE)"
             elif file_age <= 5400:
                 kite_status = "Active (Remote MCP, READ-ONLY GUARD ACTIVE)"
+            elif file_age <= 300:
+                kite_status = f"Standby (Remote MCP Cached {int(file_age // 60)}m ago, READ-ONLY GUARD ACTIVE)"
             else:
                 kite_status = f"Standby (Remote MCP Cached {int(file_age // 60)}m ago, READ-ONLY GUARD ACTIVE)"
+        elif bridge_data and bridge_data.get("source") == "NSE India HTTP / BS Greeks":
+            # Kite Remote MCP not the source; NSE fallback is active
+            if not is_trading_day:
+                kite_status = "Standby (Exchange Closed, READ-ONLY GUARD ACTIVE)"
+            else:
+                kite_status = "Standby (NSE Fallback Active, READ-ONLY GUARD ACTIVE)"
         else:
             kite_status = "Standby (No Active Token, READ-ONLY GUARD ACTIVE)"
 

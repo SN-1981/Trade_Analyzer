@@ -534,7 +534,11 @@ def refresh_mcp_bridge() -> bool:
             "bank_nifty":  bnifty,
             "timestamp":   existing_data.get("timestamp", _now_iso) if used_stale_fallback else _now_iso,
             "section_timestamps": section_timestamps,
-            "source":      "STALE_BRIDGE_CACHE" if used_stale_fallback else "MCP_BRIDGE",
+            "source": (
+                "STALE_BRIDGE_CACHE" if used_stale_fallback
+                else "KITE_REMOTE_MCP" if remote_quotes
+                else "NSE India HTTP / BS Greeks"
+            ),
             "latency_sec": latency,
             "nifty_data":  {
                 "indexName":    "NIFTY 50",
