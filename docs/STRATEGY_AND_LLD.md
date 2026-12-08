@@ -172,7 +172,7 @@ erDiagram
     }
 ```
 
-- **`mcp_live_feed.json`:** Latest snapshot from `refresh_mcp_bridge()`, carrying `source` (`MCP_BRIDGE` vs `STALE_BRIDGE_CACHE`), timestamp, Nifty/BankNifty spots, macro shifts, stock quotes, and option chains.
+- **`mcp_live_feed.json`:** Latest snapshot from `refresh_mcp_bridge()`, carrying `source` (`KITE_REMOTE_MCP` | `NSE India HTTP / BS Greeks` | `STALE_BRIDGE_CACHE`), timestamp, Nifty/BankNifty spots, macro shifts, stock quotes, and option chains. The `source` field now records the actual provider that produced the snapshot (Kite Remote MCP, the NSE HTTP/BS Greeks fallback, or a stale cache reuse) instead of the generic `MCP_BRIDGE` tag.
 - **`current_interval.json`:** Latest assembled report payload consumed by the local HTTP dashboard (`127.0.0.1:8080`) and HTML email renderer.
 
 ---

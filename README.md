@@ -58,7 +58,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 * **Primary Provider**: Zerodha Kite Connect MCP (`kite_mcp_server.py`). Strictly wrapped in `ReadOnlyKiteConnectProxy` preventing any accidental order mutation.
 * **Secondary Provider**: NSE MCP #1, streaming through the session-authenticated `mcp_live_feed.json` bridge.
 * **Tertiary Provider**: NSE MCP #2, performing direct queries against NSE's unified `allIndices` endpoint with automatic cookie jar handshakes.
-* **Honest Staleness Detection**: Clearly flags data provenance (`[LIVE]` vs `[STALE - prior close]`), distinguishing between active market hours and valid after-hours exchange closing settlement tape.
+* **Honest Staleness Detection**: Clearly flags data provenance (`[LIVE]` vs `[STALE - prior close]`), distinguishing between active market hours and valid after-hours exchange closing settlement tape. The bridge snapshot records its actual `source` (`KITE_REMOTE_MCP`, `NSE India HTTP / BS Greeks`, or `STALE_BRIDGE_CACHE`), and the Kite status reflects whether Kite Remote MCP was truly the active provider.
 
 ### B. 20-Asset Portfolio with Full Capital & Taxation Accounting
 * **Top 10 Index Pillars (Heavyweights)**: HDFCBANK, RELIANCE, ICICIBANK, INFY, ITC, TCS, LT, AXISBANK, KOTAKBANK, SBIN.
