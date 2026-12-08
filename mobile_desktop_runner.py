@@ -18,6 +18,7 @@ Features:
 import os
 import re
 import sys
+from state_io import atomic_write_json
 import logging
 
 _logger = logging.getLogger("sutrana.runner")
@@ -131,6 +132,19 @@ CRITICAL_TAGS = {
     "04:30 PM",   # post-market settlement
     "08:45 PM",   # overnight macro / next-day forecast
 }
+
+
+def is_trading_day(dt=None) -> bool:
+    """Return True if dt (default: now IST) is a trading day (Mon-Fri, not a known holiday)."""
+    if dt is None:
+        dt = get_ist_now()
+    try:
+        trade, _ = evaluate_market_calendar(dt)
+        return bool(trade)
+    except Exception:
+        # Default to a trading day on evaluation errors (same as the main loop).
+        return True
+
 
 def get_ist_now() -> datetime:
     """Returns current time strictly in Indian Standard Time (UTC+5:30)."""
@@ -591,8 +605,7 @@ def refresh_mcp_bridge() -> bool:
             if _section_is_same_day("macro") and _mk in existing_data:
                 payload[_mk] = existing_data[_mk]
 
-        with open(MCP_BRIDGE_PATH, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+        atomic_write_json(MCP_BRIDGE_PATH, payload)
 
         data_src = "STALE CACHE FALLBACK (prior session)" if used_stale_fallback else ("Kite Remote MCP" if remote_quotes else "NSE India HTTP / BS Greeks")
         log_telemetry(
@@ -1060,8 +1073,7 @@ def evaluate_event_alerts(
             fired.append(ev)
 
     try:
-        with open(st_file, "w", encoding="utf-8") as sf:
-            json.dump(new_state, sf, indent=2)
+        atomic_write_json(st_file, new_state)
     except OSError:
         pass
 
@@ -2655,13 +2667,11 @@ def _run_phase_render_and_dispatch(
         "horizon_feedback_stats": horizon_feedback_stats,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    with open(out_json, "w", encoding="utf-8") as f:
-        json.dump(interval_kpis, f, indent=2)
+    atomic_write_json(out_json, interval_kpis)
     size_json = round(os.path.getsize(out_json) / 1024, 1)
     log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
 
-    with open("current_interval.json", "w", encoding="utf-8") as f:
-        json.dump(interval_kpis, f, indent=2)
+    atomic_write_json("current_interval.json", interval_kpis)
 
     html_content = convert_report_markdown_to_html(
         report_md,
@@ -3417,23 +3427,36 @@ def run_scheduler_loop():
 
                 # V-62: catch up missed critical milestones on startup
                 now = get_ist_now()
-                current_time = now.strftime("%I:%M %p")
-                for trigger_hm, idx, tag in MASTER_TIMETABLE:
-                    if tag in CRITICAL_TAGS and tag not in executed_today:
-                        t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
-                        trigger_minutes = t_h * 60 + t_m
-                        if trigger_minutes < now_m:
-                            log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
-                            try:
-                                run_interval(idx, tag)
-                                executed_today.add(tag)
-                                save_executed_milestones(today_str, executed_today)
-                                log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
-                            except Exception as exc:
-                                log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
-                                # Mark as attempted to avoid infinite retry
-                                executed_today.add(tag)
-                                save_executed_milestones(today_str, executed_today)
+                today_date = now.date()
+                now_minutes = now.hour * 60 + now.minute
+
+                # Weekend gate: only run catch-up on trading days
+                if not is_trading_day(now):
+                    log_telemetry("CATCHUP SKIPPED", f"Today ({today_date}) is not a trading day; skipping catch-up")
+                else:
+                    current_time = now.strftime("%I:%M %p")
+                    for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                        if tag in CRITICAL_TAGS and tag not in executed_today:
+                            t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                            trigger_minutes = t_h * 60 + t_m
+
+                            # 04:30 PM gate: after 16:31 IST, skip the 04:30 PM run
+                            if tag == "04:30 PM" and now_minutes > 16 * 60 + 31:
+                                log_telemetry("CATCHUP SKIPPED", f"04:30 PM missed (now {now_minutes//60:02d}:{now_minutes%60:02d} > 16:31); will wait for 08:45 PM")
+                                continue
+
+                            if trigger_minutes < now_minutes:
+                                log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
+                                try:
+                                    run_interval(idx, tag)
+                                    executed_today.add(tag)
+                                    save_executed_milestones(today_str, executed_today)
+                                    log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
+                                except Exception as exc:
+                                    log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
+                                    # Mark as attempted to avoid infinite retry
+                                    executed_today.add(tag)
+                                    save_executed_milestones(today_str, executed_today)
             else:
                 executed_today.clear()
 

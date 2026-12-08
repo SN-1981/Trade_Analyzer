@@ -15,6 +15,7 @@ Features:
 import os
 import sys
 import json
+from state_io import atomic_write_json
 import shutil
 import sqlite3
 import argparse
@@ -2580,8 +2581,7 @@ class PortfolioManager:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM trade_history ORDER BY id DESC LIMIT 50")
             payload["trade_history"] = [dict(r) for r in cursor.fetchall()]
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+        atomic_write_json(out_path, payload)
         return payload
 
     def _maybe_sync_firebase(self):
