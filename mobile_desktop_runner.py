@@ -3532,6 +3532,16 @@ def main():
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
 
+    # V-65: single-instance guard — refuse a second launch
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {os.getpid()}) is already running. Exiting.", level="ERROR")
+        sys.exit(1)
+
     # Check for Log Pruning Request
     if clean_logs_requested:
         days_to_keep = 7

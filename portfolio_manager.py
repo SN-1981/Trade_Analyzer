@@ -86,8 +86,14 @@ class PortfolioManager:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        """
+        Returns a SQLite connection with a 30s busy_timeout.
+        timeout=30 for connect; PRAGMA busy_timeout=30000 (30s) for lock contention.
+        """
+        conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
+        # Wait up to 30s for locks to clear (V-64)
+        conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
     def _init_db(self):
