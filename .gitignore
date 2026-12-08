@@ -55,5 +55,12 @@ scratch/
 sim_relaxed.py
 state/
 
+# Test & tool caches
+.pytest_cache/
+.kilo/
+
+# Daily DB backups (V-66)
+backups/
+
 # Exchange-published settlement prices entered by hand (ENH-17)
 settlement_prices.json
