@@ -15,11 +15,103 @@ import os
 import sys
 import html
 import logging
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any, Tuple, List
 from datetime import datetime
 from trade_classifier import classify_risk
 
 _logger = logging.getLogger("sutrana.html_renderer")
+
+
+# ---------------------------------------------------------------------------
+# Email-safe HTML helpers.
+#
+# Email clients (Outlook desktop in particular) strip <style> blocks and ignore
+# flexbox/grid, so the KPI strip is built from a plain <table> with inline styles.
+# These helpers keep that markup in Python (data-driven) instead of hard-coded
+# inside HTML_TEMPLATE, which makes the tiles easy to reorder/extend/test.
+# ---------------------------------------------------------------------------
+def inline_style(tag: str, css: Dict[str, str]) -> str:
+    """Return an opening HTML tag with inline styles, e.g. '<div style=\"...\">'."""
+    pairs = "; ".join(f"{k}:{v}" for k, v in css.items())
+    return f'<{tag} style="{pairs}">'
+
+
+def grid_row(cells: List[Dict[str, Any]]) -> str:
+    """Build an email-safe <tr> from a list of cell dictionaries.
+
+    Each cell: {"content": <html fragment>, "width_pct": str (default "25%"),
+                "style": dict (optional inline style overrides for the <td>)}.
+    """
+    tds = []
+    for c in cells:
+        width = c.get("width_pct", "25%")
+        sty = c.get("style") or {}
+        style_pairs = "; ".join(f"{k}:{v}" for k, v in sty.items()) if sty else ""
+        extra = f' style="{style_pairs}"' if style_pairs else ""
+        tds.append(f'<td width="{width}"{extra}>{c["content"]}</td>')
+    return "<tr>" + "".join(tds) + "</tr>"
+
+
+def _to_float(v: Any, default: float = 0.0) -> float:
+    """Safely coerce a value to float; returns `default` for non-numeric strings like '—'."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).replace("₹", "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def build_kpi_grid(k: Dict[str, str]) -> str:
+    """Build the four-tile KPI strip (Nifty, Bank Nifty, Options Net, Swings Net).
+
+    Accepts *already-formatted display strings* (e.g. '₹24,512.30', '+1.2%', '—'),
+    so it never raises the class of ValueError that happens when a raw number
+    formatter receives a non-numeric string. Returns a single <tr>...</tr>.
+    """
+    label_style = {"font-size": "10px", "font-weight": "700", "color": "#64748b",
+                   "text-transform": "uppercase", "letter-spacing": "0.5px"}
+    value_style = {"font-size": "18px", "font-weight": "800", "color": "#0f172a",
+                   "margin-top": "4px", "font-family": "'JetBrains Mono', Consolas, monospace"}
+    line2_style = {"font-size": "11px", "font-weight": "700", "margin-top": "2px"}
+    line3_style = {"font-size": "10px", "font-weight": "600", "margin-top": "3px",
+                   "font-family": "'JetBrains Mono', Consolas, monospace"}
+
+    def _tile(label: str, value: str, line2: str, line2_color: str,
+              line3: str, line3_color: str, accent: str) -> Dict[str, Any]:
+        content = (
+            inline_style("div", label_style) + f"{label}</div>"
+            + inline_style("div", value_style) + f"{value}</div>"
+            + inline_style("div", {**line2_style, "color": line2_color}) + f"{line2}</div>"
+            + inline_style("div", {**line3_style, "color": line3_color}) + f"{line3}</div>"
+        )
+        return {
+            "content": content,
+            "width_pct": "25%",
+            "style": {
+                "background-color": "#ffffff",
+                "border": "1px solid #e2e8f0",
+                "border-top": f"3px solid {accent}",
+                "border-radius": "6px",
+                "padding": "12px 14px",
+                "vertical-align": "top",
+                "box-shadow": "0 1px 3px rgba(0,0,0,0.03)",
+            },
+        }
+
+    cells = [
+        _tile("NIFTY 50 CASH SPOT", k.get("nifty_spot", "—"), k.get("nifty_change", ""),
+              k.get("nifty_color", "#64748b"), k.get("nifty_open_change", ""),
+              k.get("nifty_open_color", "#64748b"), "#2563eb"),
+        _tile("BANK NIFTY CASH SPOT", k.get("banknifty_spot", "—"), k.get("bn_change", ""),
+              k.get("bn_color", "#64748b"), k.get("bn_open_change", ""),
+              k.get("bn_open_color", "#64748b"), "#059669"),
+        _tile("OPTIONS NET (31.2%)", k.get("options_net", "—"), k.get("options_sub", ""),
+              "#15803d", k.get("options_detail", ""), "#475569", "#7c3aed"),
+        _tile("SWINGS NET (20.8%)", k.get("swings_net", "—"), k.get("swings_sub", ""),
+              "#15803d", k.get("swings_detail", ""), "#475569", "#d97706"),
+    ]
+    return grid_row(cells)
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -114,32 +206,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
               <!-- KPI Highlights Grid (Universal Table Layout - Never Breaks in Email) -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" class="kpi-table" style="margin-bottom:20px; border-collapse:separate; border-spacing:8px 0;">
-                <tr>
-                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #2563eb; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">NIFTY 50 CASH SPOT</div>
-                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_nifty_spot}</div>
-                    <div style="font-size:11px; font-weight:700; color:{kpi_nifty_color}; margin-top:2px;">{kpi_nifty_change}</div>
-                    <div style="font-size:10px; font-weight:600; color:{kpi_nifty_open_color}; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_nifty_open_change}</div>
-                  </td>
-                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #059669; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">BANK NIFTY CASH SPOT</div>
-                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_banknifty_spot}</div>
-                    <div style="font-size:11px; font-weight:700; color:{kpi_bn_color}; margin-top:2px;">{kpi_bn_change}</div>
-                    <div style="font-size:10px; font-weight:600; color:{kpi_bn_open_color}; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_bn_open_change}</div>
-                  </td>
-                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #7c3aed; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">OPTIONS NET (31.2%)</div>
-                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_options_net}</div>
-                    <div style="font-size:11px; font-weight:700; color:#15803d; margin-top:2px;">{kpi_options_sub}</div>
-                    <div style="font-size:10px; font-weight:600; color:#475569; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_options_detail}</div>
-                  </td>
-                  <td width="25%" style="background-color:#ffffff; border:1px solid #e2e8f0; border-top:3px solid #d97706; border-radius:6px; padding:12px 14px; vertical-align:top; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-                    <div style="font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px;">SWINGS NET (20.8%)</div>
-                    <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_swings_net}</div>
-                    <div style="font-size:11px; font-weight:700; color:#15803d; margin-top:2px;">{kpi_swings_sub}</div>
-                    <div style="font-size:10px; font-weight:600; color:#475569; margin-top:3px; font-family:'JetBrains Mono', Consolas, monospace;">{kpi_swings_detail}</div>
-                  </td>
-                </tr>
+                {kpi_grid}
               </table>
 
               <!-- Flash Alert Box -->
@@ -534,10 +601,10 @@ def _render_wp_e_charts_html(kpis: Dict[str, Any]) -> str:
     """ENH-16 WP-E Tier 3: Renders CSP-safe inline SVG charts (strangle payoff, expected-move cone, term structure, P&L bars)."""
     if not isinstance(kpis, dict):
         return ""
-    nifty_spot = float(kpis.get("nifty_spot") or 0.0)
-    opt_net = float(kpis.get("options_net") or 0.0)
-    sw_net = float(kpis.get("swings_net") or 0.0)
-    hw_net = float(kpis.get("heavyweights_net") or 0.0)
+    nifty_spot = _to_float(kpis.get("nifty_spot"))
+    opt_net = _to_float(kpis.get("options_net"))
+    sw_net = _to_float(kpis.get("swings_net"))
+    hw_net = _to_float(kpis.get("heavyweights_net"))
 
     max_abs = max(1.0, abs(opt_net), abs(sw_net), abs(hw_net))
     bars = [("Options", opt_net), ("Swings", sw_net), ("Heavyweights", hw_net)]
@@ -587,7 +654,8 @@ def _render_wp_e_charts_html(kpis: Dict[str, Any]) -> str:
     else:
         payoff_svg = '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Strangle Payoff"><text x="15" y="60" font-size="11" fill="#64748b">No active NIFTY strangle legs</text></svg>'
 
-    em_pts = float(((kpis.get("volatility_context") or {}).get("expected_move_pts")) or (nifty_spot * 0.018 if nifty_spot > 0 else 400.0))
+    em_pts = _to_float((kpis.get("volatility_context") or {}).get("expected_move_pts"),
+                       default=(nifty_spot * 0.018 if nifty_spot > 0 else 400.0))
     cone_svg = (
         '<svg viewBox="0 0 320 120" width="100%" height="120" role="img" aria-label="Expected Move Cone">'
         '<polygon points="30,60 290,20 290,100" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5" />'
@@ -597,7 +665,7 @@ def _render_wp_e_charts_html(kpis: Dict[str, Any]) -> str:
     )
 
     h_iv = (kpis.get("volatility_context") or {}).get("horizon_atm_iv") or {}
-    iv_pts = [(k, float(v)) for k, v in [("W0", h_iv.get("W0")), ("W1", h_iv.get("W1")), ("M1", h_iv.get("M1")), ("M2", h_iv.get("M2"))] if v is not None]
+    iv_pts = [(k, _to_float(v)) for k, v in [("W0", h_iv.get("W0")), ("W1", h_iv.get("W1")), ("M1", h_iv.get("M1")), ("M2", h_iv.get("M2"))] if v is not None]
     if len(iv_pts) >= 2:
         lo_iv, hi_iv = min(v for _, v in iv_pts), max(v for _, v in iv_pts)
         iv_span = max(0.5, hi_iv - lo_iv)
@@ -822,9 +890,35 @@ def convert_report_markdown_to_html(
     full_body = "\n".join(body_panels)
     intelligence_banner_html = render_intelligence_banner(kpis)
 
+    # ---------------------------------------------------------------------------
+    # Build the KPI grid using the new inline-style / grid_row helpers.
+    # Each cell content is already a formatted display string (e.g. '₹24,512.30' or '—'),
+    # so this never raises the ValueError that used to happen when a raw f-string
+    # formatter received a non-numeric spot value.
+    # ---------------------------------------------------------------------------
+    kpi_grid = build_kpi_grid({
+        "nifty_spot": nifty_spot,
+        "nifty_change": nifty_change,
+        "nifty_color": "#15803d" if "+" in nifty_change else "#b91c1c",
+        "nifty_open_change": kpi_nifty_open_change,
+        "nifty_open_color": kpi_nifty_open_color,
+        "banknifty_spot": bn_spot,
+        "bn_change": bn_change,
+        "bn_color": "#15803d" if "+" in bn_change else "#b91c1c",
+        "bn_open_change": kpi_bn_open_change,
+        "bn_open_color": kpi_bn_open_color,
+        "options_net": options_net,
+        "options_sub": options_sub,
+        "options_detail": kpi_options_detail,
+        "swings_net": swings_net,
+        "swings_sub": swings_sub,
+        "swings_detail": kpi_swings_detail,
+    })
+
     # Fill template
     final_html = HTML_TEMPLATE.format(
         page_title=headline_title,
+        kpi_grid=kpi_grid,
         headline_title=headline_title,
         session_date=session_date,
         generation_timestamp="Real-Time Finality",
