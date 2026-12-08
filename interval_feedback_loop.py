@@ -19,6 +19,7 @@ Connects each discrete 15-minute operational interval into an adaptive, learning
 
 import os
 import json
+from state_io import atomic_write_json
 import time
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
@@ -775,8 +776,7 @@ class InterIntervalFeedbackLoop:
                 "recorded_at": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "feedback": feedback
             })
-            with open(journal_path, "w", encoding="utf-8") as f:
-                json.dump(records, f, indent=2)
+            atomic_write_json(journal_path, records)
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
             logging.getLogger("sutrana").debug("Failed to append feedback journal %s: %s", journal_path, exc)
 

@@ -51,8 +51,7 @@ def _record_disk_call(provider: str, model: str):
         data["total_calls"] = data.get("total_calls", 0) + 1
         model_key = f"{provider}:{model}"
         data["calls"][model_key] = data["calls"].get(model_key, 0) + 1
-        with open(USAGE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        atomic_write_json(USAGE_FILE, data)
     except (OSError, TypeError, ValueError) as _e:
         _logger.debug("llm_usage write skipped: %s", _e)
 

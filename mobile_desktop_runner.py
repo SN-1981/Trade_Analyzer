@@ -105,27 +105,15 @@ def load_executed_milestones(date_str: str) -> set:
 
 def save_executed_milestones(date_str: str, executed: set) -> bool:
     """Atomically save executed milestone tags for a given date.
-    
+
     Returns True on success, False on failure (logs error, does not raise).
     Retries up to 3 times with backoff to survive transient OneDrive locks.
+    Delegates to the shared ``atomic_write_json`` helper (state_io.py).
     """
     p = _state_file_for(date_str)
-    tmp = p + ".tmp"
     data = {"executed": sorted(executed), "updated": datetime.now().isoformat()}
-    for attempt in range(3):
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, p)
-            return True
-        except (OSError, PermissionError) as e:
-            wait = 0.1 * (2 ** attempt)  # 0.1s, 0.2s, 0.4s
-            log_telemetry("STATE_WRITE_RETRY", f"save_executed_milestones retry {attempt+1}/3 after {wait:.1f}s: {e}", level="WARN")
-            time.sleep(wait)
-    log_telemetry("STATE_WRITE_FAILED", f"save_executed_milestones FAILED after 3 retries for {date_str}: {p}", level="ERROR")
-    return False
+    # atomic_write_json retries with exponential backoff and emits STATE_WRITE_RETRY/STATE_WRITE_FAILED
+    return atomic_write_json(p, data)
 
 # --- V-62: critical interval tags that must run even if missed on restart
 CRITICAL_TAGS = {

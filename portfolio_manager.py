@@ -84,6 +84,8 @@ def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: Option
 class PortfolioManager:
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
+        # V-66: integrity check before schema init; restore from newest backup if broken
+        self._check_db_integrity()
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -96,6 +98,90 @@ class PortfolioManager:
         # Wait up to 30s for locks to clear (V-64)
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
+
+        return conn
+
+    def _backup_dir(self) -> str:
+        """Directory for timestamped DB backups (gitignored backups/)."""
+        base = os.path.dirname(os.path.abspath(self.db_path)) or "."
+        bdir = os.path.join(base, "backups")
+        os.makedirs(bdir, exist_ok=True)
+        return bdir
+
+    def _check_db_integrity(self) -> bool:
+        """Run PRAGMA quick_check; return True if the DB is OK.
+
+        On failure, attempt to restore the newest good backup and log loudly.
+        """
+        try:
+            with self._get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("PRAGMA quick_check")
+                rows = cur.fetchall()
+                for r in rows:
+                    if r[0] != "ok":
+                        _logger.error(f"V-66: database quick_check reported: {r[0]}")
+                        # Try restore from newest backup
+                        backup_path = self._find_newest_backup()
+                        if backup_path:
+                            _logger.warning(f"V-66: restoring database from {backup_path}")
+                            self._restore_db(backup_path)
+                            _logger.info("V-66: database restored from backup")
+                        else:
+                            _logger.error("V-66: database corrupted and no backup found; continuing may fail")
+                        return False
+            return True
+        except Exception as exc:
+            _logger.error(f"V-66: database integrity check raised: {exc}")
+            return False
+
+    def _find_newest_backup(self) -> str | None:
+        """Return path of newest backup file (portfolio_backup_*.db)."""
+        bdir = self._backup_dir()
+        if not os.path.isdir(bdir):
+            return None
+        candidates = sorted(
+            f for f in os.listdir(bdir) if f.startswith("portfolio_backup_") and f.endswith(".db")
+        )
+        if not candidates:
+            return None
+        return os.path.join(bdir, candidates[-1])
+
+    def _restore_db(self, backup_path: str) -> bool:
+        """Copy backup over the live db (best effort)."""
+        import shutil as _shutil
+        _shutil.copy2(backup_path, self.db_path)
+        return True
+
+    def _daily_backup(self) -> bool:
+        """Create a timestamped backup of the current db into backups/."""
+        import time as _time
+        import sqlite3 as _sqlite3
+        # Use sqlite3 backup API for a consistent copy
+        src = self.db_path
+        bdir = self._backup_dir()
+        now = datetime.now()
+        ts = now.strftime("%Y%m%d_%H%M%S")
+        backup_path = os.path.join(bdir, f"portfolio_backup_{ts}.db")
+        try:
+            src_conn = _sqlite3.connect(src, timeout=30)
+            dst_conn = _sqlite3.connect(backup_path)
+            with dst_conn:
+                src_conn.backup(dst_conn)
+            dst_conn.close()
+            src_conn.close()
+            # Keep last 14 backups
+            import glob as _glob
+            for f in _glob.glob(os.path.join(bdir, "portfolio_backup_*.db"))[14:]:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            _logger.info(f"V-66: daily backup written to {backup_path}")
+            return True
+        except Exception as exc:
+            _logger.error(f"V-66: daily backup failed: {exc}")
+            return False
 
     def _init_db(self):
         """Initializes database schema and seeds initial portfolio if empty."""
