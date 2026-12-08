@@ -102,13 +102,29 @@ def load_executed_milestones(date_str: str) -> set:
             return set()
     return set()
 
-def save_executed_milestones(date_str: str, executed: set):
-    """Atomically save executed milestone tags for a given date."""
+def save_executed_milestones(date_str: str, executed: set) -> bool:
+    """Atomically save executed milestone tags for a given date.
+    
+    Returns True on success, False on failure (logs error, does not raise).
+    Retries up to 3 times with backoff to survive transient OneDrive locks.
+    """
     p = _state_file_for(date_str)
     tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"executed": sorted(executed), "updated": datetime.now().isoformat()}, f)
-    os.replace(tmp, p)
+    data = {"executed": sorted(executed), "updated": datetime.now().isoformat()}
+    for attempt in range(3):
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, p)
+            return True
+        except (OSError, PermissionError) as e:
+            wait = 0.1 * (2 ** attempt)  # 0.1s, 0.2s, 0.4s
+            log_telemetry("STATE_WRITE_RETRY", f"save_executed_milestones retry {attempt+1}/3 after {wait:.1f}s: {e}", level="WARN")
+            time.sleep(wait)
+    log_telemetry("STATE_WRITE_FAILED", f"save_executed_milestones FAILED after 3 retries for {date_str}: {p}", level="ERROR")
+    return False
 
 # --- V-62: critical interval tags that must run even if missed on restart
 CRITICAL_TAGS = {
@@ -3447,8 +3463,10 @@ def run_scheduler_loop():
                         executed_today.add(tag)
                         save_executed_milestones(today_str, executed_today)
                         if consecutive_failures >= 2:
-                            # TODO: integrate with alert system (push/email)
-                            pass
+                            dispatch_native_alert(
+                                f"TRADING RUN FAILED ({consecutive_failures}x): {tag} at {current_time_str} — {exc}",
+                                title="SuTrAna Runner Alert",
+                            )
                     n_dt, n_desc, n_delta = get_next_scheduled_event(get_ist_now())
                     if n_delta:
                         log_telemetry("NEXT_SCHEDULED", f"Next Interval: {n_desc} in {format_timedelta(n_delta)}")

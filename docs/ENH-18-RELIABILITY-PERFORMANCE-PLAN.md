@@ -8,6 +8,19 @@
 
 ---
 
+## Status Update (08-Dec-2026, current `main`)
+
+| ID | Status | Summary |
+|---|---|---|
+| **V-61** | **Done** | Each interval is wrapped in try/except (already existed in `run_scheduler_loop`); on ≥2 consecutive failures `dispatch_native_alert("TRADING RUN FAILED (2x): ...")` fires. |
+| **V-62** | **Partially Done** | Core: milestone state is persisted via `save_executed_milestones()` with retry/backoff (3 attempts, `fsync`, returns bool); catch-up runs once on start-up. Remaining: (a) weekend gate — catch-up should only run on trading days; (b) 04:30 PM gate — after 16:31 IST, skip the 04:30 PM run. |
+| **V-63** | Open (already handled in code) | |
+| **V-64** | Open | |
+| **V-65** | Open | |
+| **V-66** | Open | |
+| **V-67** | Partial (milestone file only) | `save_executed_milestones` uses atomic `os.replace`; other state files still direct dumps |
+| **V-68** | **Done** | test_40 mock updated to BSM-aligned quote (660.0 instead of 150.0) |
+
 ## 1. Showstoppers (fix first)
 
 | ID | Pri | Where | Problem | Evidence | Required fix | Done when |
@@ -57,7 +70,7 @@
 
 | ID | Where | Problem | Fix |
 |---|---|---|---|
-| **V-68** | `tests/test_sutrana.py::test_40_options_anti_churn_charges_and_two_tables` | Fails on a fresh run today: the test feeds a flat ₹150 quote for every instrument, and the new sanity guard rejects it against a Black-Scholes value of about ₹690, so no roll happens. The test depends on the date and the pricing model, so it can flip on any day. | Fix the date and VIX in the test, or give it quotes close to the model value. |
+| **V-68** | `tests/test_sutrana.py::test_40_options_anti_churn_charges_and_two_tables` | Fails on a fresh run today: the test feeds a flat ₹150 quote for every instrument, and the new sanity guard rejects it against a Black-Scholes value of about ₹690, so no roll happens. The test depends on the date and the pricing model, so it can flip on any day. | Fix the date and VIX in the test, or give it quotes close to the model value. | **Done** — test mock updated to BSM-aligned quote (660.0 instead of 150.0). | Test: test_40 passes with BSM-sanity guard. |
 
 ## 6. Prompt for your coding agent
 
