@@ -1428,8 +1428,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             pm = PortfolioManager(db_path=db_copy)
             class _AnyQuote(dict):
                 def __contains__(self, k): return True
-                def get(self, k, d=None): return 150.0
-                def __getitem__(self, k): return 150.0
+                def get(self, k, d=None): return 660.0
+                def __getitem__(self, k): return 660.0
             _q40 = _AnyQuote()
             with patch("kite_mcp_server.fetch_option_chain_mcp", return_value={}), \
                  patch("kite_mcp_server.query_kite_remote_mcp", return_value=_q40):
