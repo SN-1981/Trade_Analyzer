@@ -66,19 +66,32 @@ def build_action_card(
     elif ent_p > 0.0 and cur_p <= ent_p * 0.50:
         action: str = "HARVEST"
         reason: str = "Decay >= 50%"
-        at_stake: float = round(max(0.0, (ent_p * 0.50 - cur_p)) * lot_qty, 0)
+        # Gross cash realizable by closing the leg now at the current premium.
+        at_stake: float = round(cur_p * lot_qty, 0)
     elif ent_p > 0.0 and cur_p <= ent_p * 0.70:
         # Intermediate profit‑take tier: harvest when ≥30% decay captured so
         # profitable legs can be exited earlier instead of being stuck at HOLD
         # until the full 50% threshold is met (ENH-17 follow‑through).
         action: str = "HARVEST"
         reason: str = "Decay >= 30%"
-        at_stake: float = round(max(0.0, (ent_p * 0.70 - cur_p)) * lot_qty, 0)
+        at_stake: float = round(cur_p * lot_qty, 0)
     else:
         action: str = "HOLD"
         reason: str = "Inside safe corridor"
         at_stake: float = 0.0
-    breakeven: float = round(cur_p + ent_p, 2) if ent_p > 0 else 0.0
+
+    # Breakeven spot level: strike + entry premium for short CE, strike − entry premium for short PE.
+    strike = float(leg.get("strike_price") or 0.0)
+    name_upper = leg_name.upper()
+    if ent_p > 0 and strike > 0:
+        if "CE" in name_upper:
+            breakeven: float = round(strike + ent_p, 2)
+        elif "PE" in name_upper:
+            breakeven: float = round(strike - ent_p, 2)
+        else:
+            breakeven: float = round(cur_p + ent_p, 2)
+    else:
+        breakeven: float = round(cur_p + ent_p, 2) if ent_p > 0 else 0.0
     pop: int = int(round(100.0 * (1.0 - abs_d) if abs_d <= 1.0 else 50.0))
     delta_abs: float = abs_d
     decay_pct: float = ((ent_p - cur_p) / ent_p * 100.0) if ent_p > 0 else 0.0
