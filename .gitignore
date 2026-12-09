@@ -59,6 +59,9 @@ state/
 .pytest_cache/
 .kilo/
 
+# Runtime lock file (single-instance guard)
+runner.lock
+
 # Daily DB backups (V-66)
 backups/
 
