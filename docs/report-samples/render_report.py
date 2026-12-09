@@ -214,7 +214,7 @@ def render(D,P,out):
         L=[r for r in D['opt'] if r[0].startswith(nm) and (nm!='Nifty' or not r[0].startswith('Bank'))]
         mt=lambda r,c:re.search(r'Spot '+c+r' ₹([\d,]+)',r[11])
         lo=[num(mt(r,'≤').group(1)) for r in L if mt(r,'≤')];hi=[num(mt(r,'≥').group(1)) for r in L if mt(r,'≥')]
-        if not lo or not hi:return ''
+        if not lo or not hi or min(hi)<=max(lo):return ''
         a,b,sp=max(lo),min(hi),D[key][0];p=min(100,max(0,(sp-a)/(b-a)*100))
         return f"<div class='lad'><b style='font-size:13px'>{nm}: {sp:,.0f}</b> <span class='sub'>{(sp/a-1)*100:.1f}% above put trigger · {(b/sp-1)*100:.1f}% below call trigger</span><div class='tr'><i style='left:calc({p:.0f}% - 2px)'></i></div><div class='ends'><span>roll put ≤ {a:,.0f}</span><span>roll call ≥ {b:,.0f}</span></div></div>"
     ch={'HARVEST':('Harvest ½','c-a'),'DEFEND':('Trim','c-x'),'EXIT':('Exit','c-x')}
