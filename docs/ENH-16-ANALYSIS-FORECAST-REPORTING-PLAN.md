@@ -121,3 +121,45 @@ Fixes V-47, V-48, V-49 first, then:
 - Paper results never change live margin, tax or P&L; auto-promotion stays off until WP-G criteria are met and you approve.
 - Reports are model output, not investment advice; costs and tax are indicative.
 - Every work package ships with tests that run in CI and leave the tree clean.
+
+---
+
+## 7. Report Samples (`docs/report-samples/`) — New Rendering Engine
+
+A standalone renderer **`docs/report-samples/render_report.py`** (297 lines, added in commit `bb24e2e`) implements the **modern Manrope/CSS-variables, responsive-grid layout** used by the three committed sample reports:
+- `report_0920_opening.html` (82 737 bytes) — Opening report, 09:20 AM
+- `report_0930_live.html` (80 276 bytes) — Live report, 09:30 AM  
+- `report_1545_close.html` (80 070 bytes) — Close report, 03:45 PM
+
+### What it does
+- Parses prior-interval HTML reports (produced by `report_html_renderer.convert_report_markdown_to_html()`) using BeautifulSoup.
+- Extracts all KPIs, tables, Greeks, stress scenarios, directives, floor cushions, roll triggers, and data-health flags.
+- Rebuilds the report into a clean, dark/light-safe single-page layout with:
+  - **Hero bar** – Net P&L, ROI%, sleeve delta strips (Pillars / Swings / Options), data-flag count
+  - **"What to do" actions** – chip-coded actions (Trim / Watch / Hold / Harvest / Optional add) with rationale
+  - **Shares & Options together** – sleeve money table, Nifty/Bank Nifty roll-trigger ladders, combined stress matrix
+  - **Market & engine state** – 18-key grid (signals, breadth, directives, derivatives, theta velocity, macro, data health, self-heal, Pring K, forecast scorecard)
+  - **Engine checks** – auto-detected inconsistencies (e.g., "M&M add vs floor 3.1%", "VIX percentile 0.0%", "theta mismatch")
+  - **All 20 holdings table** – days, return%, net, progress, cushion, score, pill badge, risk bucket
+  - **Options book** – open legs with Entry → Live, 15m decay, trade decay, net P&L, status + roll trigger + Greeks
+  - **Closed today** – realized rolls with entry/exit timestamps and net P&L
+  - **Full engine report** – collapsible `<details>` sections preserving all original tables
+
+### Email / XSS safety
+- All user content escaped via `html.escape()`
+- CSP meta tag in `<head>` (`default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;`)
+- `color-scheme: light dark` for native dark-mode support
+- Inline Manrope font from Google Fonts (`display=swap`)
+
+### Validation
+Ran `python docs/report-samples/render_report.py --context 1 docs/report-samples/report_@.html ...` on Dec 9 interval files; regenerated all three samples with byte sizes **exactly matching** the committed files (82 737 / 80 276 / 80 070). No regressions.
+
+### Tests (added)
+- `tests/test_render_report.py` — smoke test covering `parse()`, `track()`, `build()`, and end-to-end generation of the three sample titles.
+
+### Production pipeline note
+The live pipeline (`mobile_desktop_runner.py:2727`, `trading_automation_engine.py:2063`) still uses `report_html_renderer.convert_report_markdown_to_html()` (email-safe tables). The samples provide the modern UI reference; a future phase can wire `render_report.py` into the runner when the CSS-variable layout is approved for email clients.
+
+---
+
+## 8. Guardrails
