@@ -99,8 +99,6 @@ class PortfolioManager:
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
-        return conn
-
     def _backup_dir(self) -> str:
         """Directory for timestamped DB backups (gitignored backups/)."""
         base = os.path.dirname(os.path.abspath(self.db_path)) or "."
