@@ -4475,6 +4475,22 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             mdr._release_runner_lock(lock_p)
             self.assertFalse(os.path.exists(lock_p))
 
+    def test_107_llm_record_disk_call_uses_atomic_write_json(self):
+        """Regression: llm_market_analyst._record_disk_call must import and use atomic_write_json without NameError."""
+        import tempfile
+        from unittest.mock import patch
+        import llm_market_analyst as lma
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            usage_p = os.path.join(td, "llm_usage.json")
+            with patch.object(lma, "USAGE_FILE", usage_p):
+                lma._record_disk_call("gemini", "gemini-3-flash-preview")
+            self.assertTrue(os.path.exists(usage_p))
+            with open(usage_p, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved["total_calls"], 1)
+            self.assertEqual(saved["calls"].get("gemini:gemini-3-flash-preview"), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
