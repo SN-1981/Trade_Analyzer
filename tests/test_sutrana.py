@@ -4443,6 +4443,38 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertIn("FINAL", rep_final)
             self.assertIn("25,570.00", rep_final)
 
+    def test_106_v65_runner_lock_stale_cleanup_and_live_conflict(self):
+        """V-65: Stale runner.lock from a dead PID is auto-cleared; live PID lock raises SystemExit(1); release cleans up."""
+        import tempfile
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            lock_p = os.path.join(td, "runner.lock")
+
+            # 1. Stale lock (dead PID) must be auto-cleared and acquired by current PID
+            with open(lock_p, "w", encoding="utf-8") as f:
+                f.write("999999")
+            with patch.object(mdr, "_is_pid_running", return_value=False):
+                mdr._acquire_runner_lock(lock_p)
+            self.assertTrue(os.path.exists(lock_p))
+            with open(lock_p, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), str(os.getpid()))
+
+            # 2. Live lock (alive PID) must refuse second launch with SystemExit(1)
+            with open(lock_p, "w", encoding="utf-8") as f:
+                f.write("42424")
+            with patch.object(mdr, "_is_pid_running", return_value=True):
+                with self.assertRaises(SystemExit) as ctx:
+                    mdr._acquire_runner_lock(lock_p)
+                self.assertEqual(ctx.exception.code, 1)
+
+            # 3. Release removes lock when owned by current PID
+            with open(lock_p, "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+            mdr._release_runner_lock(lock_p)
+            self.assertFalse(os.path.exists(lock_p))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

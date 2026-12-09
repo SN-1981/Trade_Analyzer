@@ -3591,6 +3591,76 @@ def run_scheduler_loop():
             log_telemetry("HEARTBEAT", heartbeat_msg)
             time.sleep(5)
 
+def _is_pid_running(pid: int) -> bool:
+    """Return True if a process with `pid` is currently alive."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _release_runner_lock(lock_path: str) -> None:
+    """Remove runner.lock only if it belongs to the current process."""
+    try:
+        if os.path.exists(lock_path):
+            with open(lock_path, "r", encoding="utf-8") as f:
+                owner = f.read().strip()
+            if owner in ("", str(os.getpid())):
+                os.remove(lock_path)
+    except OSError:
+        pass
+
+
+def _acquire_runner_lock(lock_path: str) -> None:
+    """V-65: Acquire single-instance lock, auto-clearing stale locks from dead PIDs."""
+    import atexit
+    for _ in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            atexit.register(_release_runner_lock, lock_path)
+            return
+        except FileExistsError:
+            old_pid = None
+            try:
+                with open(lock_path, "r", encoding="utf-8") as f:
+                    raw = f.read().strip()
+                if raw.isdigit():
+                    old_pid = int(raw)
+            except OSError:
+                pass
+            if old_pid is not None and _is_pid_running(old_pid):
+                log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {old_pid}) is already running. Exiting.", level="ERROR")
+                sys.exit(1)
+            log_telemetry("STALE_LOCK_REMOVED", f"Removing stale runner.lock (dead/invalid PID {old_pid}).", level="WARN")
+            try:
+                os.remove(lock_path)
+            except OSError:
+                log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {old_pid or 'unknown'}) holds runner.lock. Exiting.", level="ERROR")
+                sys.exit(1)
+    log_telemetry("RUNNER_CONFLICT", "Could not acquire runner.lock. Exiting.", level="ERROR")
+    sys.exit(1)
+
+
 def main():
     """V-53: Runtime entrypoint (initializes portfolio DB only when executed, never on import)."""
     # V-63: force UTF-8 on stdout/stderr so ₹/emoji never crash the process
@@ -3606,15 +3676,9 @@ def main():
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
 
-    # V-65: single-instance guard — refuse a second launch
+    # V-65: single-instance guard — refuse a second launch, auto-clean stale locks
     lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock")
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
-    except FileExistsError:
-        log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {os.getpid()}) is already running. Exiting.", level="ERROR")
-        sys.exit(1)
+    _acquire_runner_lock(lock_path)
 
     # Check for Log Pruning Request
     if clean_logs_requested:
