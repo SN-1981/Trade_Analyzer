@@ -23,6 +23,17 @@ import logging
 
 _logger = logging.getLogger("sutrana.runner")
 
+
+def inr(v, d=0):
+    """Return '+' if v >= 0 else '-' + '₹' + formatted absolute value."""
+    return ("+" if v >= 0 else "−") + "₹" + f"{abs(v):,.{d}f}"
+
+
+def pc(v, d=1):
+    """Return '+' if v >= 0 else '-' + formatted percentage."""
+    return ("+" if v >= 0 else "−") + f"{abs(v):.{d}f}%"
+
+
 # Auto-load environment variables from .env
 try:
     from dotenv import load_dotenv
@@ -862,6 +873,7 @@ def build_email_subject(
     vix_val: Optional[float] = None,
     vix_percentile: Optional[float] = None,
     data_degraded: bool = False,
+    kpis: Optional[Dict[str, Any]] = None,
 ) -> str:
     """V-33 / WP-E: Builds action-first email subject with honest Wilson CI (omit CSS when n < 30)."""
     act_prefix = "DATA DEGRADED" if data_degraded else (action_headline.strip() if action_headline else "NO ACTION")
@@ -943,6 +955,27 @@ def build_email_subject(
             sig_list.append(f"{exit_cnt} Exit")
         if sig_list:
             sub_parts.append(", ".join(sig_list))
+
+    # Enhancement 1: Net P&L, ROI%, actions, data flags (when KPIs supplied)
+    if kpis:
+        try:
+            net_val = float(kpis.get("portfolio_total_net") or kpis.get("net") or 0)
+            cap_val = float(kpis.get("portfolio_total_capital") or kpis.get("cap") or 0)
+            roi_val = (net_val / cap_val * 100.0) if cap_val else 0.0
+            actions = ", ".join(sig_list) if sig_list else "No Action"
+            _df = kpis.get("data_flags") or kpis.get("data_flag_list") or []
+            if isinstance(_df, dict):
+                _df = list(_df)
+            if isinstance(_df, list) and _df:
+                top_flags = ", ".join(str(x.get("key") if isinstance(x, dict) else x) for x in _df[:3])
+            else:
+                top_flags = "Data Flags: 0"
+            cap_txt = f"{cap_val/1e5:.1f} L" if cap_val else "—"
+            sub_parts.append(f"Net {inr(net_val)} ({pc(roi_val)}%) on ₹{cap_txt} deployed")
+            sub_parts.append(f" | {actions}")
+            sub_parts.append(f" | {top_flags}")
+        except (TypeError, ValueError):
+            pass
 
     return " | ".join(sub_parts)
 
@@ -1107,7 +1140,7 @@ def _send_mime_with_retries(
         raise last_exc
 
 
-def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, sleep_fn=None):
+def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, event_alerts: list = None, sleep_fn=None):
     """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue."""
     import email
     import email.utils
@@ -1157,6 +1190,25 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
     alt.attach(MIMEText(md_text, "plain", "utf-8"))
     alt.attach(MIMEText(html_body, "html", "utf-8"))
     msg.attach(alt)
+
+    # Event alerts in email body
+    if event_alerts:
+        alert_parts = []
+        for ev in event_alerts:
+            sev = ev.get("severity", "INFO").upper()
+            title = ev.get("title", "Untitled")[:80]
+            detail = (ev.get("detail") or "")[:120].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            if sev == "CRITICAL":
+                alert_parts.append(f"[CRITICAL] {title}: {detail}")
+            elif sev == "WARN":
+                alert_parts.append(f"[WARN] {title}: {detail}")
+            else:
+                alert_parts.append(f"[INFO] {title}: {detail}")
+        alert_text = " | ".join(alert_parts)
+        # Append to plain-text body
+        md_text += f"\n\n--- Event Alerts ---\n{alert_text}"
+        # Append to HTML body
+        html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {alert_text}</p>'
 
     attached_names = []
     if attachments:
@@ -1395,9 +1447,10 @@ def _run_phase_distribute(
             tech_bundle=tech_bundle,
             stock_decisions=stock_decisions,
             data_degraded=_is_degraded_source(data_source_label),
+            kpis=interval_kpis,
         )
         log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
-        send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html])
+        send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html], event_alerts=_ev_alerts)
 
 
 def _run_phase_mark_stocks(
@@ -2658,6 +2711,16 @@ def _run_phase_render_and_dispatch(
     atomic_write_json(out_json, interval_kpis)
     size_json = round(os.path.getsize(out_json) / 1024, 1)
     log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
+
+    # Load previous interval KPIs for hero delta bar (ENH-02)
+    prev_kpis = None
+    try:
+        with open("current_interval.json", "r", encoding="utf-8") as f:
+            prev_kpis = json.load(f)
+    except (OSError, ValueError):
+        prev_kpis = None
+    if prev_kpis and isinstance(prev_kpis, dict):
+        interval_kpis.setdefault("prev_kpis", prev_kpis)
 
     atomic_write_json("current_interval.json", interval_kpis)
 

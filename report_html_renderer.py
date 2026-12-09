@@ -727,6 +727,39 @@ def convert_report_markdown_to_html(
   </div>
 """
 
+    # ENH: Hero delta bar + data flag count (uses kpis when available)
+    hero_html = ""
+    if kpis:
+        _df = kpis.get("data_flags") or kpis.get("data_flag_list") or []
+        if isinstance(_df, dict):
+            _df = list(_df)
+        if isinstance(_df, list) and _df:
+            top_keys = ", ".join(str(x.get("key") if isinstance(x, dict) else x) for x in _df[:3])
+            hero_html += (
+                f'  <div style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:6px; padding:12px 16px; margin-bottom:20px; font-size:12px; font-family:Consolas, monospace;">'
+                f'<span style="font-weight:700; color:#0f172a;">Data Flags: <strong>{len(_df)}</strong></span>'
+                f' &bull; Top: {top_keys}</div>\n'
+            )
+        prev_kpis = kpis.get("prev_kpis") or {}
+        if isinstance(prev_kpis, dict):
+            deltas = []
+            for _k in ("nifty_spot", "options_net", "swings_net"):
+                _cur = kpis.get(_k)
+                _prev = prev_kpis.get(_k)
+                if _cur is not None and _prev is not None:
+                    try:
+                        _d = float(_cur) - float(_prev)
+                    except (TypeError, ValueError):
+                        continue
+                    if _d:
+                        deltas.append(f"{_k.replace('_', ' ').title()}: {(_d > 0 and '+' or '-')}{abs(_d):,.0f}")
+            if deltas:
+                hero_html += (
+                    f'  <div style="background-color:#ffffff; border:1px solid #e2e8f0; border-radius:6px; padding:12px 16px; margin-bottom:20px; font-size:12px; font-family:Consolas, monospace;">'
+                    f'<span style="font-weight:700; color:#0f172a;">Hero Delta:</span> &bull; ' + " &bull; ".join(deltas) + '</div>\n'
+                )
+    push_box_html += hero_html
+
     # 3. Extract KPIs (Nifty, Bank Nifty, Options Net, Swings Net)
     # Phase C2: Prioritize structured `kpis` dict if passed
     if kpis:
