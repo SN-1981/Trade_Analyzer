@@ -3448,12 +3448,12 @@ def run_scheduler_loop():
             else:
                 executed_today.clear()
 
-        is_trading_day, session_desc = evaluate_market_calendar(now_ist)
+        trading_day, session_desc = evaluate_market_calendar(now_ist)
 
         # H1: Trigger on now >= scheduled time (not exact-minute == match) to avoid missed ticks.
         # Comparison uses total minutes since midnight so a brief sleep overrun never skips a run.
         now_minutes = now_ist.hour * 60 + now_ist.minute
-        if is_trading_day:
+        if trading_day:
             for trigger_hm, idx, tag in MASTER_TIMETABLE:
                 t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                 trigger_minutes = t_h * 60 + t_m
