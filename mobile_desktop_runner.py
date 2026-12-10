@@ -955,11 +955,11 @@ def build_email_subject(
             pct, lo, hi = _wilson_ci_pct(hits_est, n_evals)
             sub_parts.append(f"Hit: n={n_evals}, {pct:.0f}% [{lo:.0f}-{hi:.0f}]")
 
+    sig_list = []
     if stock_decisions:
         entry_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
         accum_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
         exit_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
-        sig_list = []
         if entry_cnt:
             sig_list.append(f"{entry_cnt} Entry")
         if accum_cnt:
@@ -984,11 +984,11 @@ def build_email_subject(
             else:
                 top_flags = "Data Flags: 0"
             cap_txt = f"{cap_val/1e5:.1f} L" if cap_val else "—"
-            sub_parts.append(f"Net {inr(net_val)} ({pc(roi_val)}%) on ₹{cap_txt} deployed")
-            sub_parts.append(f" | {actions}")
-            sub_parts.append(f" | {top_flags}")
-        except (TypeError, ValueError):
-            pass
+            sub_parts.append(f"Net {inr(net_val)} ({pc(roi_val)}) on ₹{cap_txt} deployed")
+            sub_parts.append(actions)
+            sub_parts.append(top_flags)
+        except Exception as _kpi_exc:
+            _logger.debug("subject KPI enhancement skipped: %s", _kpi_exc)
 
     return " | ".join(sub_parts)
 
@@ -1476,6 +1476,7 @@ def _run_phase_distribute(
     tech_bundle: Optional[Dict[str, Any]],
     stock_decisions: Optional[List[Dict[str, Any]]],
     one_minute: Optional[Dict[str, Any]] = None,
+    interval_kpis: Optional[Dict[str, Any]] = None,
 ):
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
     dispatch_native_alert(push_alert)
@@ -1501,20 +1502,38 @@ def _run_phase_distribute(
     email_every = os.getenv("EMAIL_EVERY_INTERVAL", "false").lower() in ("true", "1", "yes")
     if not no_email_flag and (force_test_flag or email_every or is_email_milestone(timestamp_str)):
         prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
-        sub = build_email_subject(
-            timestamp_str=timestamp_str,
-            nifty_spot=nifty_spot,
-            interval_num=interval_num,
-            prefix=prefix,
-            latest_eval=latest_eval,
-            latest_forecast=latest_forecast,
-            rolling_metrics=rolling_metrics,
-            pre_market_audit=pre_market_audit,
-            tech_bundle=tech_bundle,
-            stock_decisions=stock_decisions,
-            data_degraded=_is_degraded_source(data_source_label),
-            kpis=interval_kpis,
-        )
+        # Regression guard (9638413): kpis must come from the parameter, never an
+        # undefined name; and any subject-build failure must fall back, not abort.
+        try:
+            sub = build_email_subject(
+                timestamp_str=timestamp_str,
+                nifty_spot=nifty_spot,
+                interval_num=interval_num,
+                prefix=prefix,
+                latest_eval=latest_eval,
+                latest_forecast=latest_forecast,
+                rolling_metrics=rolling_metrics,
+                pre_market_audit=pre_market_audit,
+                tech_bundle=tech_bundle,
+                stock_decisions=stock_decisions,
+                data_degraded=_is_degraded_source(data_source_label),
+                kpis=interval_kpis,
+            )
+        except Exception as _sub_exc:
+            log_telemetry("EMAIL_SUBJECT_FALLBACK", f"build_email_subject failed ({_sub_exc}); retrying without KPIs.", level="WARN")
+            sub = build_email_subject(
+                timestamp_str=timestamp_str,
+                nifty_spot=nifty_spot,
+                interval_num=interval_num,
+                prefix=prefix,
+                latest_eval=latest_eval,
+                latest_forecast=latest_forecast,
+                rolling_metrics=rolling_metrics,
+                pre_market_audit=pre_market_audit,
+                tech_bundle=tech_bundle,
+                stock_decisions=stock_decisions,
+                data_degraded=_is_degraded_source(data_source_label),
+            )
         log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
         # ENH-16 §7.1 Phase 3/5: attach one-minute view only when attach/primary
         # flags are on AND the shadow result confirms an attachable file.
@@ -2877,6 +2896,7 @@ def _run_phase_render_and_dispatch(
         tech_bundle=tech_bundle,
         stock_decisions=stock_decisions,
         one_minute=_one_minute_result,
+        interval_kpis=interval_kpis,
     )
 
 

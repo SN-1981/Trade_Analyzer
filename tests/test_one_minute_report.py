@@ -7,6 +7,7 @@ latest-file lookup, and email body-note / attachment gating.
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -187,3 +188,55 @@ def test_dashboard_one_minute_route_and_view_param():
     runner = (BASE / "mobile_desktop_runner.py").read_text(encoding="utf-8")
     assert "one_minute/latest.html" in runner
     assert "find_latest_one_minute" in runner
+
+
+def test_distribute_reaches_send_milestone_report(tmp_path, monkeypatch):
+    """Regression (9638413): _run_phase_distribute referenced an undefined
+    `interval_kpis` name, raising NameError before any email was sent.
+    This test executes the full distribute path with SMTP captured."""
+    import mobile_desktop_runner as mdr
+
+    monkeypatch.setenv("EMAIL_EVERY_INTERVAL", "true")
+    monkeypatch.setattr(mdr.sys, "argv", [sys.argv[0]])
+    sent = {}
+
+    def fake_send(*args, **kwargs):
+        sent["args"] = args
+        sent["kwargs"] = kwargs
+        return True
+
+    with patch.object(mdr, "dispatch_native_alert", lambda *a, **k: None), \
+         patch.object(mdr, "evaluate_event_alerts", return_value=[]), \
+         patch.object(mdr, "send_milestone_report", side_effect=fake_send):
+        mdr._run_phase_distribute(
+            timestamp_str="10:00 AM",
+            interval_num=5,
+            nifty_spot=25943.90,
+            banknifty_spot=64365.25,
+            options_legs=[],
+            swing_assets=[],
+            heavyweights=[],
+            data_source_label="KITE_REMOTE_MCP",
+            current_date_str="2026-12-09",
+            push_alert="NO ACTION",
+            report_md="# test",
+            html_content="<p>html</p>",
+            out_md=str(tmp_path / "interval_1000.md"),
+            out_html=str(tmp_path / "interval_1000.html"),
+            latest_eval=None,
+            latest_forecast=None,
+            rolling_metrics=None,
+            pre_market_audit=None,
+            tech_bundle=None,
+            stock_decisions=[],
+            interval_kpis={
+                "portfolio_total_net": 90861.64,
+                "portfolio_total_capital": 2450783.0,
+                "data_flags": [{"key": "VIX_STALE"}],
+            },
+        )
+    assert "args" in sent, "send_milestone_report was never called (distribute aborted)"
+    subject = sent["args"][0]
+    assert "Net +₹90,862" in subject, subject
+    assert "(+3.7%)" in subject and "%%" not in subject, subject
+    assert "VIX_STALE" in subject, subject
