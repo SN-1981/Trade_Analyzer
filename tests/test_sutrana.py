@@ -3574,6 +3574,71 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("backfill_daily_market_snapshots", src)
         self.assertIn("WP_A_BACKFILL_SKIP", src)
 
+    def test_111_wp_g_baseline_comparison_wiring(self):
+        """B2: forecasts phase stores baseline_comparison from real horizon stats (source + behavior)."""
+        import inspect
+        import mobile_desktop_runner as mdr
+
+        src = inspect.getsource(mdr._run_phase_forecasts_and_paper_horizons)
+        self.assertIn("compare_horizon_vs_baseline", src)
+        self.assertIn("baseline_comparison", src)
+        self.assertIn("HORIZON_BASELINE_BEAT", src)
+
+        from interval_feedback_loop import InterIntervalFeedbackLoop
+        rows = InterIntervalFeedbackLoop.compare_horizon_vs_baseline(
+            [
+                {"horizon_tag": "W1", "underlying": "NIFTY", "sample_count": 32, "expectancy_inr": 1800.0},
+                {"horizon_tag": "M1", "underlying": "NIFTY", "sample_count": 40, "expectancy_inr": 900.0},
+            ],
+            baseline_expectancy_inr=1350.0,
+        )
+        self.assertTrue(rows[0]["beats_baseline"])
+        self.assertFalse(rows[1]["beats_baseline"])
+
+    def test_112_wp_f_weekly_digest_wiring(self):
+        """B2: Friday 08:45 distribute sends the WP-F weekly digest (mocked portfolio + SMTP sink)."""
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        friday = datetime(2026, 12, 11, 20, 45, tzinfo=ist)  # Friday
+        self.assertEqual(friday.weekday(), 4)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "b2_digest.db"))
+            pm.record_realized_option_trade(
+                "Nifty 25,500 CE", "NIFTY", "CE", 25500.0, 65, 100.0, 80.0,
+                close_reason="PROFIT", closed_at="2026-12-11 10:00:00",
+            )
+            subjects = []
+
+            def fake_send(subject, *a, **k):
+                subjects.append(subject)
+                return True
+
+            class _FakeDT(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return friday
+
+            with patch.object(mdr, "portfolio", pm),                  patch.object(mdr, "dispatch_native_alert", lambda *a, **k: None),                  patch.object(mdr, "evaluate_event_alerts", return_value=[]),                  patch.object(mdr, "send_milestone_report", side_effect=fake_send),                  patch.object(mdr, "get_ist_now", return_value=friday),                  patch.dict(os.environ, {"EMAIL_EVERY_INTERVAL": "true"}),                  patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py"]):
+                mdr._run_phase_distribute(
+                    timestamp_str="08:45 PM", interval_num=25,
+                    nifty_spot=25943.90, banknifty_spot=64365.25,
+                    options_legs=[], swing_assets=[], heavyweights=[],
+                    data_source_label="KITE_REMOTE_MCP", current_date_str="2026-12-11",
+                    push_alert="NO ACTION", report_md="# r", html_content="<p>h</p>",
+                    out_md=os.path.join(td, "i.md"), out_html=os.path.join(td, "i.html"),
+                    latest_eval=None, latest_forecast=None, rolling_metrics=None,
+                    pre_market_audit=None, tech_bundle=None, stock_decisions=[],
+                    interval_kpis={},
+                )
+            weekly = [s for s in subjects if s.startswith("SuTrAna Weekly Review")]
+            self.assertEqual(len(weekly), 1, f"expected exactly one weekly digest, got subjects={subjects}")
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
