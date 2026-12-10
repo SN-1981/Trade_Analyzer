@@ -3608,6 +3608,60 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         ast_len = run_int.end_lineno - run_int.lineno + 1
         self.assertLessEqual(ast_len, 150, msg=f"run_interval AST length {ast_len} > 150")
 
+    def test_108_no_undefined_names(self):
+        """Static gate (2026-12-10 email104): zero undefined-name references across
+        top-level modules, checked with stdlib symtable (proper lexical scoping).
+
+        Motivation: commit 9638413 referenced `interval_kpis` inside
+        _run_phase_distribute without it being bound there, silently killing
+        every milestone email for a day — unit tests of the individual callees
+        could not see it. This gate fails CI on any F821-class name.
+        """
+        import builtins
+        import pathlib
+        import symtable
+
+        repo_dir = pathlib.Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        implicit = set(dir(builtins)) | {
+            "__file__", "__name__", "__doc__", "__package__", "__loader__",
+            "__spec__", "__builtins__", "__cached__", "__annotations__",
+        }
+
+        def undefined_names(src, filename):
+            top = symtable.symtable(src, filename, "exec")
+            found = []
+
+            def walk(table, inherited):
+                bound_here = {
+                    s.get_name()
+                    for s in table.get_symbols()
+                    if s.is_assigned() or s.is_imported() or s.is_namespace() or s.is_parameter()
+                }
+                available = inherited | bound_here
+                for s in table.get_symbols():
+                    name = s.get_name()
+                    if (
+                        s.is_referenced()
+                        and not s.is_assigned()
+                        and not s.is_imported()
+                        and not s.is_namespace()
+                        and not s.is_parameter()
+                        and not s.is_free()
+                        and name not in available
+                        and name not in implicit
+                    ):
+                        found.append(f"{filename}: undefined name {name!r}")
+                for child in table.get_children():
+                    walk(child, available)
+
+            walk(top, set())
+            return found
+
+        findings = []
+        for py_file in sorted(repo_dir.glob("*.py")):
+            findings.extend(undefined_names(py_file.read_text(encoding="utf-8"), py_file.name))
+        self.assertEqual(findings, [], msg=f"Undefined-name findings: {findings}")
+
     def test_94_wp_a_data_foundation_tables_backfill_and_gap_honesty(self):
         """ENH-16 WP-A: 4 persistent tables, >=750 daily bar backfill, MISSING_GAP honesty on feed-down, RV & Data Health SLOs."""
         import tempfile

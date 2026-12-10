@@ -18,7 +18,7 @@ import json
 import time
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable, Tuple
 import urllib.request
 import urllib.error
 import http.cookiejar

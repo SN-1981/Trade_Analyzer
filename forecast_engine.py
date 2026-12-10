@@ -21,7 +21,10 @@ Features:
 """
 
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
+
+IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 
 
 GANN_DEFAULT_REFERENCE = 18800.0
