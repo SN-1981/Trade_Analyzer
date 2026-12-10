@@ -268,7 +268,7 @@ def render(D,P,out):
     body=f"""<main>
 <div class="top"><span><b>{kind} report</b> · {D['date']} · {D['time']} · interval {D['n']}</span><span>VIX {D['vix']:.2f} · Nifty {D['nifty'][0]:,.0f} ({pc(D['nifty'][1],2)}) · Bank Nifty {D['bank'][0]:,.0f} ({pc(D['bank'][1],2)})</span></div>
 <section class="card hero"><span class="v{tone}">{vt}</span><h1 class="{'ng' if D['net']<0 else 'pg'}">{inr(D['net'])}</h1>
-<div class="sub">Net after tax and costs · {pc(D['roi'],2)} on ₹{D['cap']/1e5:.1f} L deployed (₹{D['cap']-1970783:,.0f} options margin)</div>
+<div class="sub">Net after tax and costs · {pc(D['roi'],2)} on ₹{D['cap']/1e5:.1f} L deployed (₹{om:,.0f} options margin)</div>
 {sl('Pillars','10 stocks',D['pil'])}{sl('Swings','10 stocks',D['sw'])}{sl('Options','session: '+inr(D['fno_open'])+' open, '+inr(D['fno_real'])+' booked',D['fno'])}
 <div class="dl"><div>{since}<b>{inr(D['net']-P['net']) if P else '–'}</b></div><div>Pillars<b>{pdelta('pil')}</b></div><div>Swings<b>{pdelta('sw')}</b></div><div>Options<b>{pdelta('fno')}</b></div></div>{push}{pre}{money}</section>
 <section class="card"><h2>What to do</h2>{''.join(f"<div class='act'><span class='chip c-{q[5]}'>{q[1]}</span><div><b>{E(q[2])}</b><p>{E(q[3])}</p></div></div>" for q in Q)}
@@ -285,6 +285,7 @@ def render(D,P,out):
 <p class="foot">Gross {inr(D['gross'])}, tax provision {inr(D['tax'])}; the rest of the gap to net is costs. Shares-plus-options stress assumes equity moves 1:1 with the index and is an estimate; tax on open positions is indicative. Model output for personal research only, not investment advice.</p></main>"""
     out=out.replace('@',f"{mn//60:02d}{mn%60:02d}_{kind.lower()}");t=f"{kind} report {D['time']} · {D['date']}"
     open(out,'w',encoding='utf-8').write(f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>{t}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&display=swap" rel="stylesheet"><style>{CSS}</style></head><body>{body}</body></html>""")
     tk=lambda x:set(re.findall(r'\d[\d,.]*\d|\d',x));src=tk(D['T']);got=tk(BeautifulSoup(open(out,encoding='utf-8').read(),'html.parser').get_text(' '));miss=sorted(src-got)
     return kind,len(Q),len(F),f"{(1-len(miss)/len(src))*100:.1f}% of {len(src)} source numbers",f"{ntab}/{len(D['soup'].select('table.tbl'))} tables",miss[:12]

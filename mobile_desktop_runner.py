@@ -90,6 +90,19 @@ from kite_mcp_server import (
 from portfolio_manager import portfolio
 from trade_classifier import classify_risk
 
+# ENH-16 §7.1: one-minute shadow view (flag-gated, never on the critical path).
+# Import is guarded so a missing/broken wrapper can never block startup.
+try:
+    from one_minute_report import (
+        generate_for_interval as _one_minute_generate,
+        one_minute_attach_enabled as _one_minute_attach_enabled,
+        one_minute_primary_enabled as _one_minute_primary_enabled,
+    )
+except Exception:  # pragma: no cover - defensive
+    _one_minute_generate = None
+    _one_minute_attach_enabled = None
+    _one_minute_primary_enabled = None
+
 PORT = 8080
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 LOGS_BASE_DIR = os.getenv("LOGS_BASE_DIR", "logs")
@@ -1140,7 +1153,7 @@ def _send_mime_with_retries(
         raise last_exc
 
 
-def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, event_alerts: list = None, sleep_fn=None):
+def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, event_alerts: list = None, sleep_fn=None, one_minute_attachment=None, one_minute_primary: bool = False):
     """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue."""
     import email
     import email.utils
@@ -1186,6 +1199,28 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
     msg["Date"] = email.utils.formatdate(localtime=True)
     msg["Message-ID"] = email.utils.make_msgid(domain=domain_part)
 
+    # ENH-16 §7.1 Phase 3/5: resolve the one-minute attachment BEFORE building
+    # the body parts, so the body note is part of the attached MIMEText.
+    _om_resolved = None
+    _om_name = ""
+    if one_minute_attachment and os.path.exists(one_minute_attachment):
+        _om_size = os.path.getsize(one_minute_attachment)
+        _om_name = os.path.basename(one_minute_attachment)
+        if _om_size <= max_attach_bytes:
+            _om_resolved = one_minute_attachment
+        else:
+            log_telemetry("ONE_MINUTE_ATTACH_SKIP", f"One-minute attachment skipped (oversized: {_om_size} bytes): {_om_name}", level="WARN")
+            _om_name = ""
+    if _om_resolved:
+        md_text += f"\n\n--- One-Minute View ---\nOne-minute view: {_om_name}"
+        _om_banner = ""
+        if one_minute_primary:
+            _om_banner = ('<p style="margin:12px 0; padding:10px 14px; border:1px solid #bfdbfe; '
+                          'border-left:4px solid #2563eb; border-radius:6px; background-color:#eff6ff;">'
+                          '<b>One-minute view (primary):</b> open the attached file for the action-first summary.</p>')
+        html_body += (f'\n    <p class="sub" style="margin-top:8px"><b>One-Minute View:</b> {_om_name} (attached)</p>'
+                      + _om_banner)
+
     alt = MIMEMultipart("alternative")
     alt.attach(MIMEText(md_text, "plain", "utf-8"))
     alt.attach(MIMEText(html_body, "html", "utf-8"))
@@ -1224,6 +1259,18 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
                     part["Content-Disposition"] = f'attachment; filename="{fname}"'
                     msg.attach(part)
                     attached_names.append(fname)
+
+    # ENH-16 §7.1 Phase 3/5: attach the pre-resolved one-minute file (body note
+    # was already folded into md_text/html_body above, before alt.attach).
+    if _om_resolved and _om_name not in attached_names:
+        try:
+            with open(_om_resolved, "rb") as _omf:
+                _om_part = MIMEApplication(_omf.read(), Name=_om_name)
+                _om_part["Content-Disposition"] = f'attachment; filename="{_om_name}"'
+                msg.attach(_om_part)
+                attached_names.append(_om_name)
+        except OSError as _om_exc:
+            log_telemetry("ONE_MINUTE_ATTACH_SKIP", f"One-minute attachment skipped ({_om_name}): {_om_exc}", level="WARN")
 
     try:
         _send_mime_with_retries(msg, recipients, sender, password, smtp_host, smtp_port, sleep_fn=sleep_fn)
@@ -1271,6 +1318,24 @@ def start_local_dashboard():
             clean = posixpath.normpath(urllib.parse.unquote(raw_path))
             # Normalise Windows separators and strip leading slash for name check
             clean_name = clean.lstrip("/").replace("\\", "/")
+
+            # ENH-16 §7.1 Phase 4: latest one-minute view shortcut.
+            # Resolves to the newest *_one_minute.html under reports/.
+            if clean_name == "one_minute/latest.html":
+                latest = None
+                try:
+                    from one_minute_report import find_latest_one_minute as _find_om
+                    latest = _find_om(REPORTS_BASE_DIR)
+                except Exception:
+                    latest = None
+                if latest:
+                    rel = "/" + os.path.relpath(latest, ".").replace("\\", "/")
+                    self.send_response(302)
+                    self.send_header("Location", rel)
+                    self.end_headers()
+                else:
+                    self.send_error(404, "No one-minute view generated yet (enable ENABLE_ONE_MINUTE_VIEW)")
+                return
 
             allowed = False
             # Check exact filenames
@@ -1410,6 +1475,7 @@ def _run_phase_distribute(
     pre_market_audit: Optional[Dict[str, Any]],
     tech_bundle: Optional[Dict[str, Any]],
     stock_decisions: Optional[List[Dict[str, Any]]],
+    one_minute: Optional[Dict[str, Any]] = None,
 ):
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
     dispatch_native_alert(push_alert)
@@ -1450,7 +1516,28 @@ def _run_phase_distribute(
             kpis=interval_kpis,
         )
         log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
-        send_milestone_report(sub, report_md, html_content, attachments=[out_md, out_html], event_alerts=_ev_alerts)
+        # ENH-16 §7.1 Phase 3/5: attach one-minute view only when attach/primary
+        # flags are on AND the shadow result confirms an attachable file.
+        _om_attach_path = None
+        _om_primary = False
+        try:
+            _om_attach_on = bool(_one_minute_attach_enabled and _one_minute_attach_enabled())
+            _om_primary_on = bool(_one_minute_primary_enabled and _one_minute_primary_enabled())
+        except Exception:
+            _om_attach_on = _om_primary_on = False
+        if one_minute and one_minute.get("ok") and one_minute.get("html_path"):
+            if _om_primary_on:
+                _om_attach_path = one_minute["html_path"]
+                _om_primary = True
+            elif _om_attach_on and one_minute.get("attach"):
+                _om_attach_path = one_minute["html_path"]
+        send_milestone_report(
+            sub, report_md, html_content,
+            attachments=[out_md, out_html],
+            event_alerts=_ev_alerts,
+            one_minute_attachment=_om_attach_path,
+            one_minute_primary=_om_primary,
+        )
 
 
 def _run_phase_mark_stocks(
@@ -2737,6 +2824,26 @@ def _run_phase_render_and_dispatch(
     with open("current_interval.html", "w", encoding="utf-8") as f:
         f.write(html_content)
 
+    # ENH-16 §7.1 Phase 1: shadow one-minute generation. Production artifacts
+    # above are already persisted, so a failure here can never block dispatch.
+    _one_minute_result = None
+    if _one_minute_generate is not None:
+        try:
+            _one_minute_result = _one_minute_generate(daily_dir)
+            if _one_minute_result.get("ok"):
+                log_telemetry(
+                    "ONE_MINUTE_VIEW",
+                    f"Generated {os.path.basename(str(_one_minute_result.get('html_path') or ''))} "
+                    f"kind={_one_minute_result.get('kind')} actions={_one_minute_result.get('actions')} "
+                    f"flags={_one_minute_result.get('flags')} coverage={_one_minute_result.get('coverage')}% "
+                    f"tables={_one_minute_result.get('tables')}",
+                )
+            elif _one_minute_result.get("reason") and "disabled" not in str(_one_minute_result.get("reason")):
+                log_telemetry("ONE_MINUTE_SKIPPED", str(_one_minute_result.get("reason")), level="WARN")
+        except Exception as _om_exc:  # never block dispatch
+            log_telemetry("ONE_MINUTE_SKIPPED", f"shadow generation failed soft: {_om_exc}", level="WARN")
+            _one_minute_result = None
+
     try:
         portfolio.record_decision_log(
             trading_date=current_date_str,
@@ -2769,6 +2876,7 @@ def _run_phase_render_and_dispatch(
         pre_market_audit=pre_market_audit,
         tech_bundle=tech_bundle,
         stock_decisions=stock_decisions,
+        one_minute=_one_minute_result,
     )
 
 
