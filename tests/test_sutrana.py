@@ -2115,12 +2115,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("Bank Nifty:", OptionGreeksEngine.render_markdown_greeks_table(g1))
         self.assertIn("per 1 vol-point of option IV", OptionGreeksEngine.render_markdown_greeks_table(g1))
 
-        # V-11: GEX multiplies by lot_size & skips missing gamma
-        gex = DerivativesEngine.compute_net_gex([
-            {"option_type": "CE", "gamma": 0.001, "oi": 100000, "lot_size": 65},
-            {"option_type": "PE", "oi": 100000, "lot_size": 65},  # missing gamma -> skipped, no 0.0001!
-        ], 25000.0)
-        self.assertGreater(gex, 100.0)
+        # V-11: compute_net_gex removed in Group-A sweep (production GEX is inline in the OI phase)
 
         # V-12 & V-13: VWAP proxy flagged & BB uses population std (N)
         vw_proxy = TechnicalIndicatorEngine.compute_vwap(25700.0, 25500.0, 25600.0)
