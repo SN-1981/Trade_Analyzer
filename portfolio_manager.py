@@ -151,36 +151,6 @@ class PortfolioManager:
         _shutil.copy2(backup_path, self.db_path)
         return True
 
-    def _daily_backup(self) -> bool:
-        """Create a timestamped backup of the current db into backups/."""
-        import time as _time
-        import sqlite3 as _sqlite3
-        # Use sqlite3 backup API for a consistent copy
-        src = self.db_path
-        bdir = self._backup_dir()
-        now = datetime.now()
-        ts = now.strftime("%Y%m%d_%H%M%S")
-        backup_path = os.path.join(bdir, f"portfolio_backup_{ts}.db")
-        try:
-            src_conn = _sqlite3.connect(src, timeout=30)
-            dst_conn = _sqlite3.connect(backup_path)
-            with dst_conn:
-                src_conn.backup(dst_conn)
-            dst_conn.close()
-            src_conn.close()
-            # Keep last 14 backups
-            import glob as _glob
-            for f in _glob.glob(os.path.join(bdir, "portfolio_backup_*.db"))[14:]:
-                try:
-                    os.remove(f)
-                except OSError:
-                    pass
-            _logger.info(f"V-66: daily backup written to {backup_path}")
-            return True
-        except Exception as exc:
-            _logger.error(f"V-66: daily backup failed: {exc}")
-            return False
-
     def _init_db(self):
         """Initializes database schema and seeds initial portfolio if empty."""
         with self._get_connection() as conn:
@@ -1243,38 +1213,6 @@ class PortfolioManager:
             return _run(conn)
         with self._get_connection() as c:
             return _run(c)
-
-    def update_rolling_forecast_metrics(self, metrics: Dict[str, Any], conn: Optional[sqlite3.Connection] = None):
-        """Persists updated rolling 7d/30d forecast metrics into cache table."""
-        def _run(c: sqlite3.Connection):
-            cur = c.cursor()
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
-            cur.execute("""
-            INSERT OR REPLACE INTO forecast_rolling_metrics (
-                trading_date, total_forecasts,
-                directional_accuracy_7d, amplitude_accuracy_7d, composite_success_7d,
-                directional_accuracy_30d, composite_success_30d, all_time_hit_rate,
-                current_bias_offset, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                metrics.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
-                int(metrics.get("total_forecasts", 1)),
-                float(metrics.get("directional_accuracy_7d", 100.0)),
-                float(metrics.get("amplitude_accuracy_7d", 80.0)),
-                float(metrics.get("composite_success_7d", 90.0)),
-                float(metrics.get("directional_accuracy_30d", 100.0)),
-                float(metrics.get("composite_success_30d", 90.0)),
-                float(metrics.get("all_time_hit_rate", 100.0)),
-                float(metrics.get("current_bias_offset", 0.0)),
-                now_str
-            ))
-            c.commit()
-
-        if conn is not None:
-            _run(conn)
-        else:
-            with self._get_connection() as c:
-                _run(c)
 
     def record_stock_decisions(self, decisions: List[Dict[str, Any]], conn: Optional[sqlite3.Connection] = None):
         """Bulk inserts or replaces stock action decisions for current interval."""
@@ -3329,21 +3267,6 @@ class PortfolioManager:
         else:
             with self._get_connection() as c:
                 _run(c)
-
-    def get_chain_summaries(self, underlying: str = "NIFTY", limit: int = 252, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
-        und = normalize_underlying(underlying)
-
-        def _run(c: sqlite3.Connection):
-            rows = c.execute(
-                "SELECT * FROM chain_summary WHERE underlying = ? ORDER BY trading_date DESC, timestamp DESC LIMIT ?",
-                (und, int(limit)),
-            ).fetchall()
-            return [dict(r) for r in rows]
-
-        if conn is not None:
-            return _run(conn)
-        with self._get_connection() as c:
-            return _run(c)
 
     def compute_and_store_realized_vol_daily(
         self, underlying: str = "NIFTY", trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None

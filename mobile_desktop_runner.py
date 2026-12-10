@@ -1548,6 +1548,29 @@ def _run_phase_distribute(
             one_minute_primary=_om_primary,
         )
 
+    # ENH-16 WP-F (B2 wiring, 2026-12-10): weekly trade review digest on Friday's
+    # final milestone. Fail-soft: any failure here never affects the milestone email.
+    try:
+        _is_friday_close = (get_ist_now().weekday() == 4 and "08:45" in str(timestamp_str))
+        if _is_friday_close and not no_email_flag:
+            import html as _html_escape
+            _ledger = portfolio.get_closed_trade_ledger(book="ALL")
+            _rm = portfolio.compute_trade_review_metrics(_ledger)
+            _dlog_count = len(portfolio.get_decision_logs(limit=500) or [])
+            _digest_notes = [f"Decision log entries replayable this week: {_dlog_count}"]
+            _digest_md = CanonicalReportAssembler.build_weekly_digest(
+                _ledger, _rm, rule_adherence_notes=_digest_notes,
+            )
+            _digest_html = f"<html><body><pre>{_html_escape.escape(_digest_md)}</pre></body></html>"
+            send_milestone_report(
+                f"SuTrAna Weekly Review — {current_date_str} "
+                f"(Net ₹{_rm.get('total_net_pnl_inr', 0.0):+,.0f}, {int(_rm.get('n_trades', 0))} trades)",
+                _digest_md, _digest_html, attachments=[],
+            )
+            log_telemetry("WP_F_WEEKLY_DIGEST", f"Sent weekly digest: trades={_rm.get('n_trades')} net={_rm.get('total_net_pnl_inr')}")
+    except Exception as _wd_exc:
+        log_telemetry("WP_F_WEEKLY_DIGEST_SKIP", f"weekly digest skipped: {_wd_exc}", level="WARN")
+
 
 def _run_phase_mark_stocks(
     heavyweights: List[Dict[str, Any]],
@@ -2581,6 +2604,35 @@ def _run_phase_forecasts_and_paper_horizons(
                 spot_map={"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot},
             )
             horizon_feedback_stats = portfolio.get_horizon_feedback_stats()
+            # ENH-16 WP-G (B2 wiring, 2026-12-10): fixed-baseline comparison per horizon.
+            # Baseline = mean expectancy across horizons with n>=1 (honest proxy until a
+            # true fixed-delta baseline book exists); stored on the feedback eval dict.
+            try:
+                _cmp_rows = feedback_loop.compare_horizon_vs_baseline(
+                    [
+                        {
+                            "horizon_tag": str(s.get("horizon_tag", "")),
+                            "underlying": str(s.get("underlying", "NIFTY")),
+                            "sample_count": int(s.get("sample_count") or 0),
+                            "expectancy_inr": float(s.get("expectancy_inr") or 0.0),
+                        }
+                        for s in (horizon_feedback_stats or [])
+                    ],
+                    baseline_expectancy_inr=(
+                        sum(float(s.get("expectancy_inr") or 0.0) for s in (horizon_feedback_stats or []))
+                        / max(1, len(horizon_feedback_stats or []))
+                    ),
+                )
+                horizon_fb_eval["baseline_comparison"] = _cmp_rows
+                for _cr in _cmp_rows:
+                    if _cr.get("beats_baseline"):
+                        log_telemetry(
+                            "HORIZON_BASELINE_BEAT",
+                            f"{_cr.get('underlying')}:{_cr.get('horizon_tag')} expectancy beats baseline by "
+                            f"₹{_cr.get('excess_expectancy_inr', 0.0):+,.2f} (n={_cr.get('sample_count')})",
+                        )
+            except Exception as _cmp_exc:
+                _logger.debug("WP-G baseline comparison skipped: %s", _cmp_exc)
             for _psig in horizon_fb_eval.get("promotion_signals", []):
                 log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
                 if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
