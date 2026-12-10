@@ -214,4 +214,19 @@ The current path — `CanonicalReportAssembler.assemble_report()` → `report_ht
 
 ---
 
+## 7.2 Cleanup Audit — Dead-Code Sweep & WP-A/F/G Wiring (2026-12-10)
+
+Triggered by the 2026-12-10 email outage (`9638413` undefined-name regression). A repo-wide trace (entry points → `_run_phase_*` seams → call graph) found ~40 never-called functions. Disposition:
+
+- **Group A — deleted** (24 helpers + `OptionsDecayScrubber` class + their tests): `derivatives_engine` PCR/max-pain/GEX/rollover/IV-skew/orderbook/health helpers (production computes these inline), `stock_action_engine` Renko/Ichimoku/ATR-Chandelier, `forecast_engine` key-levels/quantile-bands/robust-OLS/3× walkforward backtests, `exchange_specs.estimate_index_vwap_settlement` (CAS-5 display now fed by literal estimates in tests; booking path unaffected), `trading_automation_engine` web-search plumbing + `audit_strangle`, runner's `get_latest_completed_interval`/`get_latest_log_pointer`/`_load_holiday_calendar`. Tests `test_17/26/27/43/44/62/71/98` trimmed to live paths; `test_89`, `test_E02`, `test_E04` deleted with their subjects.
+- **Group B1 — wired**: `record_iv_snapshot` now persists per-interval IV snapshots from live book Greeks in `_run_phase_oi_and_snapshot` (WP-B term structure/skew finally has a data source); startup backfill in `main()` fetches 3y bars via `fetch_multi_year_market_bars` when `daily_market_snapshot` is below the 750-row SLO (fail-soft, skipped under `--test`).
+- **Group B2 — wired**: WP-G `compare_horizon_vs_baseline` runs every interval in the forecasts phase (baseline = cross-horizon mean expectancy, stored as `baseline_comparison`, telemetry on beats); WP-F weekly digest sends Fridays 20:45 from `_run_phase_distribute` (ledger + review metrics + decision-log count), fail-soft. Deleted instead: `get_chain_summaries`, `update_rolling_forecast_metrics`, `_daily_backup` (backup machinery is `_backup_dir`/`_restore_db`/pre-migration snapshots — untouched).
+- **Kept deliberately**: `BaseMarketDataProvider` trio + `UnifiedMarketPipeline` (V-15 stubs, unused by the runner — flagged for a future decision), `record_realized_option_trade` (public seeding API over `_insert_realized_option_row`), tax-rate helpers in `cost_and_tax_model` (used via `default_tax_profile` attributes).
+- **Static gate**: `test_108_no_undefined_names` (stdlib `symtable`) fails CI on any undefined-name reference — proven to flag the original `9638413` bug. It also surfaced 4 latent instances, now fixed (`forecast_engine` datetime/IST_OFFSET, `trading_automation_engine` `_logger`, `interval_feedback_loop` `logging`, typing imports in `kite_mcp_server`/`llm_market_analyst`).
+- **Tests**: `test_109` (IV wiring), `test_110` (backfill guard), `test_111` (WP-G compare), `test_112` (WP-F digest wiring).
+
+> Lesson recorded: "implemented + unit-tested" ≠ "wired". Every work package needs at least one end-to-end seam test through `_run_phase_*` (see `test_distribute_reaches_send_milestone_report`, `test_109`).
+
+---
+
 ## 8. Guardrails
