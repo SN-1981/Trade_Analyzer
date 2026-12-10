@@ -1958,6 +1958,7 @@ def _run_phase_oi_and_snapshot(
     bn_fut_val: float,
     bn_basis: float,
     bn_coc: float,
+    portfolio_greeks: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, float, float, Optional[float], Optional[float], Optional[float], Dict[str, Any]]:
     """V-28: Compute Nifty & Bank Nifty live OI summaries, Net GEX, and persist derivatives_snapshot."""
     live_pcr_oi = 1.15
@@ -2131,6 +2132,57 @@ def _run_phase_oi_and_snapshot(
             })
         portfolio.compute_and_store_realized_vol_daily("NIFTY", current_date_str)
         portfolio.compute_and_store_realized_vol_daily("BANKNIFTY", current_date_str)
+
+        # ENH-16 WP-A (B1 wiring, 2026-12-10): persist IV term/skew snapshots from
+        # live book Greeks so WP-B volatility context has a real data source.
+        # atm_iv = mean IV of legs nearest ATM per underlying; 25d IVs = leg closest
+        # to |delta|=0.25 per type (None when no such leg — never fabricated).
+        try:
+            _pg_legs = (portfolio_greeks or {}).get("legs") or []
+            _spot_map = {"NIFTY": nifty_spot, "BANKNIFTY": banknifty_spot}
+            for _und in ("NIFTY", "BANKNIFTY"):
+                _u_legs = [
+                    g for g in _pg_legs
+                    if str(g.get("underlying", "")).upper() == _und and g.get("iv_pct") is not None
+                ]
+                if not _u_legs:
+                    continue
+                _spot_u = float(_spot_map.get(_und) or 0)
+                _atm_leg = min(
+                    _u_legs,
+                    key=lambda g: abs(float(g.get("strike_price") or 0) - _spot_u) if _spot_u > 0 else 0,
+                )
+                def _iv_near_delta(_legs, _otype):
+                    _cands = [
+                        g for g in _legs
+                        if str(g.get("option_type", "")).upper() == _otype and g.get("contract_delta") is not None
+                    ]
+                    if not _cands:
+                        return None
+                    return min(_cands, key=lambda g: abs(abs(float(g["contract_delta"])) - 0.25))["iv_pct"]
+                _exp_u = str(_atm_leg.get("expiry_date") or "")[:10]
+                _htag_u = "W0"
+                try:
+                    if _exp_u:
+                        _dte_u = (datetime.strptime(_exp_u, "%Y-%m-%d").date() - get_ist_now().date()).days
+                        _htag_u = "W0" if _dte_u <= 7 else "M1"
+                except (ValueError, TypeError):
+                    _htag_u = "W0"
+                _fwds = [float(g["forward_ref"]) for g in _u_legs if g.get("forward_ref")]
+                portfolio.record_iv_snapshot({
+                    "trading_date": current_date_str,
+                    "timestamp": timestamp_str,
+                    "underlying": _und,
+                    "horizon_tag": _htag_u,
+                    "expiry_date": _exp_u,
+                    "atm_iv": _atm_leg.get("iv_pct"),
+                    "put_25d_iv": _iv_near_delta(_u_legs, "PE"),
+                    "call_25d_iv": _iv_near_delta(_u_legs, "CE"),
+                    "forward_price": (sum(_fwds) / len(_fwds)) if _fwds else None,
+                    "source": "LIVE_MCP",
+                })
+        except (ValueError, TypeError, KeyError, OSError) as _iv_err:
+            _logger.debug("WP-A iv_snapshot persistence skipped: %s", _iv_err)
     except (ValueError, TypeError, KeyError, OSError) as _wpa_err:
         _logger.debug("WP-A snapshot persistence skipped: %s", _wpa_err)
 
@@ -3213,6 +3265,7 @@ def _run_phase_execute_and_render(
         bn_fut_val=bn_fut_val,
         bn_basis=bn_basis,
         bn_coc=bn_coc,
+        portfolio_greeks=portfolio_greeks,
     )
 
     n_vwap_spread = float(nifty_tech.get("vwap_spread_pct", 0.0)) if nifty_tech else 0.0
@@ -3777,6 +3830,24 @@ def main():
     if hasattr(portfolio, "_get"):
         portfolio._get()
     force_dry_run = "--test" in sys.argv or "--dry-run" in sys.argv or "--force-now" in sys.argv
+
+    # ENH-16 WP-A (B1 wiring, 2026-12-10): one-time historical backfill when the
+    # daily snapshot store is below the 750-row SLO. Never blocks startup;
+    # skipped entirely in --test/--dry-run so tests never hit the network.
+    if not force_dry_run:
+        try:
+            _snap_cnt = portfolio.get_daily_snapshot_count()
+            if _snap_cnt < 750:
+                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (<750 SLO); fetching 3y history…")
+                from kite_mcp_server import fetch_multi_year_market_bars as _fetch_multi_bars
+                _bars = _fetch_multi_bars(years=3, timeout=20) or []
+                if _bars:
+                    _bf = portfolio.backfill_daily_market_snapshots(_bars)
+                    log_telemetry("WP_A_BACKFILL", f"Backfill complete: inserted={_bf.get('inserted')} gaps={_bf.get('gaps')}")
+                else:
+                    log_telemetry("WP_A_BACKFILL", "No bars returned (feed unavailable); will retry next restart.", level="WARN")
+        except Exception as _bf_exc:
+            log_telemetry("WP_A_BACKFILL_SKIP", f"startup backfill skipped: {_bf_exc}", level="WARN")
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
 
