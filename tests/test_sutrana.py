@@ -3634,6 +3634,40 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             weekly = [s for s in subjects if s.startswith("SuTrAna Weekly Review")]
             self.assertEqual(len(weekly), 1, f"expected exactly one weekly digest, got subjects={subjects}")
 
+    def test_113_evening_legacy_slots_not_runnable(self):
+        """2026-12-10: after 04:30 PM the next scheduled run is 08:45 PM — evening
+        legacy timetable slots (17:00-20:30, idx 31-39) must never be reported
+        as next, pre-warmed, or auto-fired (was: 16:58 MCP pre-warm for 17:00)."""
+        from datetime import datetime, timezone, timedelta
+        import mobile_desktop_runner as mdr
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+
+        # Gate semantics
+        for tag in ("05:00 PM", "05:30 PM", "06:00 PM", "06:30 PM", "07:00 PM",
+                    "07:30 PM", "08:00 PM", "08:15 PM", "08:30 PM"):
+            self.assertFalse(mdr.is_runnable_milestone(tag), tag)
+        for tag in ("09:02 AM", "04:00 PM", "04:30 PM", "08:45 PM"):
+            self.assertTrue(mdr.is_runnable_milestone(tag), tag)
+
+        # 2026-12-10 (Thursday) after the 04:30 PM milestone -> next is 08:45 PM today
+        n_dt, n_desc, _ = mdr.get_next_scheduled_event(datetime(2026, 12, 10, 16, 32, tzinfo=ist))
+        self.assertEqual(n_dt, datetime(2026, 12, 10, 20, 45, tzinfo=ist))
+        self.assertIn("08:45 PM", n_desc)
+
+        # Evening hours still point at 08:45 PM, never at a legacy slot
+        n_dt2, _, _ = mdr.get_next_scheduled_event(datetime(2026, 12, 10, 18, 5, tzinfo=ist))
+        self.assertEqual(n_dt2, datetime(2026, 12, 10, 20, 45, tzinfo=ist))
+
+        # After 08:45 PM -> next trading day's first milestone (09:02 AM)
+        n_dt3, n_desc3, _ = mdr.get_next_scheduled_event(datetime(2026, 12, 11, 21, 0, tzinfo=ist))
+        self.assertEqual(n_dt3, datetime(2026, 12, 14, 9, 2, tzinfo=ist))  # Fri -> Mon
+        self.assertIn("09:02", n_desc3)
+
+        # Intraday sanity: mid-morning still resolves to the next 15-min slice
+        n_dt4, _, _ = mdr.get_next_scheduled_event(datetime(2026, 12, 10, 10, 7, tzinfo=ist))
+        self.assertEqual(n_dt4, datetime(2026, 12, 10, 10, 15, tzinfo=ist))
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
