@@ -1143,8 +1143,42 @@ def _send_mime_with_retries(
         raise last_exc
 
 
+def _resolve_one_minute_body(one_minute_attachment):
+    """Read the one-minute HTML for PRIMARY body use. Returns (html_str, size) or (None, reason).
+
+    Defensive: missing/unreadable/empty/fragment files fall back to the
+    production body — never raise, never send an empty primary body.
+    """
+    if not one_minute_attachment:
+        return None, "no attachment path"
+    try:
+        with open(one_minute_attachment, "rb") as _f:
+            raw = _f.read()
+    except OSError as _e:
+        return None, f"unreadable: {_e}"
+    if not raw:
+        return None, "empty file"
+    try:
+        text = raw.decode("utf-8", "replace")
+    except Exception as _e:  # pragma: no cover - decode(replace) cannot raise in practice
+        return None, f"decode failed: {_e}"
+    if "<html" not in text.lower() or "<body" not in text.lower():
+        return None, "not a full HTML document (missing <html>/<body>)"
+    return text, len(raw)
+
+
 def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, event_alerts: list = None, sleep_fn=None, one_minute_attachment=None, one_minute_primary: bool = False):
-    """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue."""
+    """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue.
+
+    ENH-16 §7.1 PRIMARY (2026-12-10): when one_minute_primary is set and the
+    one-minute file resolves to a complete HTML document within the size cap,
+    that document becomes the HTML body part (plus a compact footer: event
+    alerts + pointers). The production HTML is NOT embedded as the body in
+    that mode; it remains attached (attachments=[out_md, out_html]) and on
+    disk exactly as before. The plain-text part always carries the full
+    markdown report. Any one-minute failure falls back to the production
+    body with the Phase-5 banner note, so mail is never lost.
+    """
     import email
     import email.utils
     import uuid
@@ -1201,8 +1235,69 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
         else:
             log_telemetry("ONE_MINUTE_ATTACH_SKIP", f"One-minute attachment skipped (oversized: {_om_size} bytes): {_om_name}", level="WARN")
             _om_name = ""
+
+    # Event alerts — folded in BEFORE alt.attach (the old post-attach append
+    # never reached the MIME parts; see ENH-16 §7.1 note, fixed here for both modes).
+    _alert_text = ""
+    if event_alerts:
+        _alert_parts = []
+        for ev in event_alerts:
+            sev = ev.get("severity", "INFO").upper()
+            title = ev.get("title", "Untitled")[:80]
+            detail = (ev.get("detail") or "")[:120].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            if sev == "CRITICAL":
+                _alert_parts.append(f"[CRITICAL] {title}: {detail}")
+            elif sev == "WARN":
+                _alert_parts.append(f"[WARN] {title}: {detail}")
+            else:
+                _alert_parts.append(f"[INFO] {title}: {detail}")
+        _alert_text = " | ".join(_alert_parts)
+
+    # PRIMARY body swap (2026-12-10): one-minute document replaces the HTML
+    # body part; production HTML stays in attachments. Any failure -> fallback.
+    _om_primary_html = None
+    _om_primary_reason = ""
+    if one_minute_primary and _om_resolved:
+        _om_primary_html, _om_primary_reason = _resolve_one_minute_body(_om_resolved)
+        if _om_primary_html is None:
+            log_telemetry(
+                "ONE_MINUTE_PRIMARY_FALLBACK",
+                f"One-minute primary body unavailable ({_om_primary_reason}); using production HTML body.",
+                level="WARN",
+            )
+
+    _attach_names_hint = []
+    for _ap in (attachments or []):
+        if isinstance(_ap, (str, os.PathLike)):
+            _attach_names_hint.append(os.path.basename(str(_ap)))
+
     if _om_resolved:
         md_text += f"\n\n--- One-Minute View ---\nOne-minute view: {_om_name}"
+    if _alert_text:
+        md_text += f"\n\n--- Event Alerts ---\n{_alert_text}"
+
+    if _om_primary_html is not None:
+        # --- Replacement mode: one-minute document is the HTML body. ---
+        _foot_parts = []
+        if _alert_text:
+            _foot_parts.append(f'<p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>')
+        _foot_parts.append(
+            '<p class="sub" style="margin-top:8px"><b>One-Minute View (primary):</b> '
+            f'this body is the attached {_om_name}; the full production report is attached as '
+            f'{", ".join(_attach_names_hint) or "the .md/.html attachments"}.</p>'
+        )
+        _foot_html = "\n".join(_foot_parts)
+        _close_idx = _om_primary_html.lower().rfind("</body>")
+        if _close_idx >= 0:
+            html_body = _om_primary_html[:_close_idx] + _foot_html + _om_primary_html[_close_idx:]
+        else:
+            html_body = _om_primary_html + _foot_html
+        log_telemetry(
+            "ONE_MINUTE_PRIMARY",
+            f"Email HTML body replaced with one-minute view ({_om_name}); production MD/HTML remain attached.",
+        )
+    elif _om_resolved:
+        # --- Fallback / attach-only mode: production body + note (+ banner). ---
         _om_banner = ""
         if one_minute_primary:
             _om_banner = ('<p style="margin:12px 0; padding:10px 14px; border:1px solid #bfdbfe; '
@@ -1210,30 +1305,15 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
                           '<b>One-minute view (primary):</b> open the attached file for the action-first summary.</p>')
         html_body += (f'\n    <p class="sub" style="margin-top:8px"><b>One-Minute View:</b> {_om_name} (attached)</p>'
                       + _om_banner)
+        if _alert_text:
+            html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
+    elif _alert_text:
+        html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
 
     alt = MIMEMultipart("alternative")
     alt.attach(MIMEText(md_text, "plain", "utf-8"))
     alt.attach(MIMEText(html_body, "html", "utf-8"))
     msg.attach(alt)
-
-    # Event alerts in email body
-    if event_alerts:
-        alert_parts = []
-        for ev in event_alerts:
-            sev = ev.get("severity", "INFO").upper()
-            title = ev.get("title", "Untitled")[:80]
-            detail = (ev.get("detail") or "")[:120].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            if sev == "CRITICAL":
-                alert_parts.append(f"[CRITICAL] {title}: {detail}")
-            elif sev == "WARN":
-                alert_parts.append(f"[WARN] {title}: {detail}")
-            else:
-                alert_parts.append(f"[INFO] {title}: {detail}")
-        alert_text = " | ".join(alert_parts)
-        # Append to plain-text body
-        md_text += f"\n\n--- Event Alerts ---\n{alert_text}"
-        # Append to HTML body
-        html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {alert_text}</p>'
 
     attached_names = []
     if attachments:

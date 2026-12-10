@@ -12,8 +12,10 @@ Design rules (zero-risk):
 - Flag-gated by environment (all default OFF):
     ENABLE_ONE_MINUTE_VIEW     master switch for shadow generation
     ENABLE_ONE_MINUTE_ATTACH   also attach the file to milestone emails
-    ENABLE_ONE_MINUTE_PRIMARY  present the one-minute view as primary in email
-                               (production HTML body remains embedded)
+    ENABLE_ONE_MINUTE_PRIMARY  one-minute HTML becomes the email HTML body
+                               (implies attach; production MD/HTML remain
+                               attached and on disk; plain-text part keeps
+                               the full markdown report)
   Rollback at any phase = set the flag(s) off.
 - Stateless rebuild per call: parse today's interval HTMLs in time order,
   track() each, render only the latest (mirrors the sample CLI exactly).
