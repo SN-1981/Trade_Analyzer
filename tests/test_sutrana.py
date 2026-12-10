@@ -1735,21 +1735,36 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("NIFTY_PE", md)
 
     def test_51_options_entry_exit_timestamp_and_expiry(self):
-        """TODO-P26: Options Table 2.1 & 2.2 show Entered At, Expiry, and ENTRY/EXIT badges."""
+        """TODO-P26: Options Table 2.1 & 2.2 show Entered At, Expiry, and ENTRY/EXIT badges.
+
+        Deterministic (2026-12-10): pins the engine clock to 2026-12-04 10:00 —
+        entry/recency windows are relative to `now`, and an expiry in the past
+        (or now >= 15:00) makes EXPIRY_SETTLE mask NEW_ENTRY. Previously this
+        used wall-clock `now` + a fixed 2026-12-08 expiry, so it passed only
+        before 08-Dec-2026 15:00 IST.
+        """
         import tempfile, shutil
         from datetime import datetime
+        from unittest.mock import patch
         from portfolio_manager import PortfolioManager
         from trading_automation_engine import CanonicalReportAssembler
+
+        _pinned_now = datetime(2026, 12, 4, 10, 0, 0)
+
+        class _PinnedDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return _pinned_now
 
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p26_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p26.db")
             shutil.copy2(portfolio.db_path, db_copy)
             pm = PortfolioManager(db_path=db_copy)
-            now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_s = _pinned_now.strftime("%Y-%m-%d %H:%M:%S")
             pm.record_realized_option_trade(
                 "Nifty 25,500 PE", "NIFTY", "PE", 25500.0, 75, 103.8, 159.9,
-                close_reason="ROLLED_CLOSED", closed_at=now_s, expiry_date="2026-12-08"
+                close_reason="ROLLED_CLOSED", closed_at=now_s, expiry_date="2026-12-29"
             )
             realized = pm.get_realized_options_trades(session_date=now_s[:10])
             active_legs = [
@@ -1758,7 +1773,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                     "underlying": "NIFTY",
                     "option_type": "PE",
                     "strike_price": 25350.0,
-                    "expiry_date": "2026-12-08",
+                    "expiry_date": "2026-12-29",
                     "entered_at": now_s,
                     "lot_size": 75,
                     "lots": 1,
@@ -1769,14 +1784,15 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                     "min_margin_inr": 150000.0,
                 }
             ]
-            md, _ = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=realized)
+            with patch("trading_automation_engine.datetime", _PinnedDT):
+                md, _ = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=realized)
             self.assertIn("Entered At", md)
             self.assertIn("15m Decay % (4–5% Target)", md)
             self.assertIn("Trade Decay %", md)
             self.assertIn("+5.00%", md)
             self.assertIn("+3.55%", md)
             self.assertIn("🟢 NEW_ENTRY", md)
-            self.assertIn("08-Dec-2026", md)
+            self.assertIn("29-Dec-2026", md)
             self.assertIn("🔄 ROLLED_OUT (ROLLED_CLOSED)", md)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
