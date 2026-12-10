@@ -3521,6 +3521,59 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         ast_len = run_int.end_lineno - run_int.lineno + 1
         self.assertLessEqual(ast_len, 150, msg=f"run_interval AST length {ast_len} > 150")
 
+    def test_109_wp_a_iv_snapshot_wiring(self):
+        """B1: _run_phase_oi_and_snapshot persists iv_snapshot rows from live Greeks (was: never called)."""
+        import tempfile
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from derivatives_engine import derivatives_engine as _deriv_eng
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "b1_iv.db"))
+            greeks = {"legs": [
+                {"underlying": "NIFTY", "name": "Nifty 25,900 CE", "option_type": "CE",
+                 "strike_price": 25900.0, "expiry_date": "2026-12-15", "iv_pct": 14.2,
+                 "contract_delta": 0.42, "forward_ref": 25960.0},
+                {"underlying": "NIFTY", "name": "Nifty 25,400 PE", "option_type": "PE",
+                 "strike_price": 25400.0, "expiry_date": "2026-12-15", "iv_pct": 15.1,
+                 "contract_delta": -0.27, "forward_ref": 25960.0},
+                {"underlying": "BANKNIFTY", "name": "Bank Nifty 64,000 PE", "option_type": "PE",
+                 "strike_price": 64000.0, "expiry_date": "2026-12-29", "iv_pct": 16.4,
+                 "contract_delta": -0.24, "forward_ref": 64420.0},
+            ]}
+            with patch.object(mdr, "portfolio", pm):
+                mdr._run_phase_oi_and_snapshot(
+                    chain_data=[], strike_oi_analysis={}, mcp_data={},
+                    banknifty_spot=64365.0, nifty_spot=25943.0, live_vix_val=14.4,
+                    derivatives_engine=_deriv_eng,
+                    current_date_str="2026-12-10", interval_num=5, timestamp_str="10:00 AM",
+                    nifty_fut_val=25980.0, n_basis=37.0, n_coc=14.0,
+                    bn_fut_val=64465.0, bn_basis=100.0, bn_coc=1.5,
+                    portfolio_greeks=greeks,
+                )
+            with pm._get_connection() as conn:
+                rows = conn.execute(
+                    "SELECT underlying, horizon_tag, atm_iv, put_25d_iv, call_25d_iv FROM iv_snapshot ORDER BY underlying"
+                ).fetchall()
+            self.assertEqual([r[0] for r in rows], ["BANKNIFTY", "NIFTY"])
+            by_und = {r[0]: r for r in rows}
+            self.assertEqual(by_und["NIFTY"][1], "W0")        # expiry <=7d from 2026-12-10
+            self.assertAlmostEqual(by_und["NIFTY"][2], 14.2)   # nearest-ATM leg IV
+            self.assertAlmostEqual(by_und["NIFTY"][3], 15.1)   # PE leg closest to |d|=0.25
+            self.assertAlmostEqual(by_und["BANKNIFTY"][1], "M1")  # 19d to expiry
+
+    def test_110_wp_a_startup_backfill_guard(self):
+        """B1: startup backfills daily snapshots only below the 750-row SLO (source-level guard)."""
+        import inspect
+        import mobile_desktop_runner as mdr
+
+        src = inspect.getsource(mdr.main)
+        self.assertIn("get_daily_snapshot_count", src)
+        self.assertIn("fetch_multi_year_market_bars", src)
+        self.assertIn("backfill_daily_market_snapshots", src)
+        self.assertIn("WP_A_BACKFILL_SKIP", src)
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
