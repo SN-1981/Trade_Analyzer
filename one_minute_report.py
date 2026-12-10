@@ -260,4 +260,3 @@ def find_latest_one_minute(reports_base: str = "reports"):
         return max(candidates, key=os.path.getmtime)
     except Exception:
         return None
-    return result

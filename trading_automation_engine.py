@@ -18,8 +18,11 @@ Implements:
 import os
 import sys
 import json
+import logging
 import re
 from datetime import datetime, date
+
+_logger = logging.getLogger("sutrana.trading_engine")
 from enum import Enum
 from typing import Dict, List, Optional, Any, Tuple
 import numpy as np
