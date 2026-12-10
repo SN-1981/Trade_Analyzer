@@ -947,16 +947,40 @@ class PortfolioManager:
             return _run(c)
 
     def get_historical_nifty_closes(self, limit: int = 180, conn: Optional[sqlite3.Connection] = None) -> List[float]:
-        """ENH-07: Returns ascending daily Nifty 50 close series from derivatives_snapshot."""
+        """ENH-07 + E1 (2026-12-10): Returns ascending daily Nifty 50 close series.
+
+        Prefers the authoritative `daily_market_snapshot` closes (246+ days via
+        backfill + daily capture); falls back to per-day last ticks from
+        `derivatives_snapshot` when the snapshot store is empty/thin. The two
+        sources are merged by date with snapshot values winning, so history
+        stays correct across weekends/restarts.
+        """
         def _run(c: sqlite3.Connection) -> List[float]:
-            cur = c.cursor()
-            cur.execute("""
-            SELECT nifty_spot FROM derivatives_snapshot
-            WHERE id IN (SELECT MAX(id) FROM derivatives_snapshot GROUP BY trading_date)
-            ORDER BY trading_date ASC
-            LIMIT ?
-            """, (int(limit),))
-            return [float(r[0]) for r in cur.fetchall() if r and r[0] and float(r[0]) > 0]
+            by_date: Dict[str, float] = {}
+            # Fallback first (per-day last ticks), snapshot overwrites on overlap.
+            try:
+                cur = c.cursor()
+                cur.execute("""
+                SELECT trading_date, nifty_spot FROM derivatives_snapshot
+                WHERE id IN (SELECT MAX(id) FROM derivatives_snapshot GROUP BY trading_date)
+                ORDER BY trading_date ASC
+                """)
+                for r in cur.fetchall():
+                    if r and r[0] and r[1] and float(r[1]) > 0:
+                        by_date[str(r[0])[:10]] = float(r[1])
+            except sqlite3.Error:
+                pass
+            try:
+                for d, px in c.execute("""
+                SELECT trading_date, nifty_close FROM daily_market_snapshot
+                WHERE nifty_close IS NOT NULL AND nifty_close > 0 AND COALESCE(source,'') != 'MISSING_GAP'
+                ORDER BY trading_date ASC
+                """).fetchall():
+                    by_date[str(d)[:10]] = float(px)
+            except sqlite3.Error:
+                pass
+            dates = sorted(by_date.keys())
+            return [by_date[d] for d in dates[-int(limit):]]
 
         if conn is not None:
             return _run(conn)
@@ -964,8 +988,25 @@ class PortfolioManager:
             return _run(c)
 
     def get_snapshot_close_for_date(self, trading_date: str, conn: Optional[sqlite3.Connection] = None) -> Optional[float]:
-        """ENH-05: Retrieves actual Nifty close from derivatives_snapshot on or before trading_date."""
+        """ENH-05 + E1 (2026-12-10): Retrieves actual Nifty close on or before trading_date.
+
+        Prefers `daily_market_snapshot` (authoritative daily close incl.
+        backfilled history); falls back to the last `derivatives_snapshot`
+        tick on/before the date when no snapshot row exists.
+        """
         def _run(c: sqlite3.Connection) -> Optional[float]:
+            try:
+                row = c.execute("""
+                SELECT nifty_close FROM daily_market_snapshot
+                WHERE trading_date <= ? AND nifty_close IS NOT NULL AND nifty_close > 0
+                  AND COALESCE(source,'') != 'MISSING_GAP'
+                ORDER BY trading_date DESC
+                LIMIT 1
+                """, (str(trading_date)[:10],)).fetchone()
+                if row and row[0] and float(row[0]) > 0:
+                    return float(row[0])
+            except sqlite3.Error:
+                pass
             cur = c.cursor()
             cur.execute("""
             SELECT nifty_spot FROM derivatives_snapshot
