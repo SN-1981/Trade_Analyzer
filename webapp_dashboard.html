@@ -216,6 +216,7 @@
     </div>
     <div style="display:flex; gap:10px; align-items:center;">
       <a href="/portfolio_db_viewer.html" class="badge" style="text-decoration:none; background:#1e293b; border:1px solid #3b82f6; color:#93c5fd; padding:6px 12px; font-weight:600;">📁 SQLite DB Explorer</a>
+      <a href="/one_minute/latest.html" class="badge" id="btnOneMinute" style="text-decoration:none; background:#1e293b; border:1px solid #8b5cf6; color:#c4b5fd; padding:6px 12px; font-weight:600;">⚡ One-Minute View</a>
       <span class="badge" id="sourceBadge" style="background:#1e293b; color:#93c5fd;">CONNECTING...</span>
       <span class="badge" id="lastSyncBadge" style="background:#1e293b; color:#94a3b8;">SYNC: —</span>
       <span class="badge">STCG (20.8%) & F&O (31.2%) ACTIVE</span>
@@ -814,6 +815,17 @@
     // Run immediately and poll every 60 seconds
     pollLiveTelemetry();
     setInterval(pollLiveTelemetry, 60000);
+
+    // ENH-16 §7.1 Phase 4: ?view=one-minute opens the latest one-minute view.
+    // e.g. http://localhost:8080/webapp_dashboard.html?view=one-minute
+    try {
+      const viewParam = new URLSearchParams(window.location.search).get('view');
+      if (viewParam === 'one-minute') {
+        window.location.href = '/one_minute/latest.html';
+      }
+    } catch (e) {
+      console.warn('[ONE-MINUTE VIEW] query parse skipped:', e);
+    }
   </script>
 
   <footer style="margin-top:36px; padding:20px 0; border-top:1px solid var(--card-border); text-align:center; font-size:0.8rem; color:var(--text-muted); font-family:var(--font-mono); line-height:1.7;">
