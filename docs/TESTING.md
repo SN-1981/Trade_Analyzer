@@ -1,9 +1,9 @@
 # SuTrAna — Testing
 
 ## Test Suite
-- File: `tests/test_sutrana.py`
-- Run: `python -m unittest tests/test_sutrana.py`
-- Current: **62 tests, 62/62 passing** (`test_01`–`test_62`)
+- Files: `tests/test_sutrana.py`, `tests/test_one_minute_report.py`, `tests/test_render_report.py`, `tests/test_settlement_safety.py`, `tests/test_exchange_specs.py`
+- Run: `python -m pytest tests/ -q`
+- Current (2026-12-10): **175 passed, 0 failed** (full suite, daemon running concurrently)
 
 ## Recent Coverage Additions (`test_39`–`test_62`)
 | Test | Area |
@@ -20,7 +20,7 @@
 | `test_48` | LLM `<think>`/truncation guard & top collapsible HTML commentary |
 | `test_49` | `09:15` open calibration cap exclusion & loss-minimization bypass (`can_roll_wing`) |
 | `test_50` | Autonomous self-healing closed-loop feedback (`2`-slice escalation & `1.30x` `width_scale`) |
-| `test_51` | Options Table 2.1 & 2.2 `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, `🟢 NEW_ENTRY`, and `🔄 ROLLED_OUT` badges |
+| `test_51` | Options Table 2.1 & 2.2 `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, `🟢 NEW_ENTRY`, and `🔄 ROLLED_OUT` badges (clock-pinned deterministic fixture) |
 | `test_52` | 2-Tier hard stop with Oversold/OI-Wall reversal guard (`REVERSAL_SUPPORT_HOLD` vs ITM Tier-2) |
 | `test_53` | Term-Structure expiry overlay (`Desk Activity` strike labels, `15m/Day` & `Since-Trade` decay %, `Feedback Risk / Exit Callout`) |
 | `test_54` | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, & Desk/Feedback overlay |
@@ -64,9 +64,17 @@
 | test_20 | SQLite zero-loss migration |
 | test_25 | Proactive roll triggers & realized ledger |
 | test_26–test_101 | Live OI, expiry auto-settlement, forward forecast, `V-02..V-29`, `V-32..V-53`, live India VIX, VIX-enhanced forecast/strangle, Kite index OHLC, Bank Nifty OI/Futures, ENH-14, Phase 1C, Phase 1D, Phase 4, Phase 8 & ENH-16 WP-A..WP-H (`101/101` pass in temp DB) |
+| test_102–test_107 | Scheduler symbols, stale-feed forecast withholding (`test_103`), CAS timetable labels (`test_104`), CAS-3/CAS-5 settlement mechanics (`test_105`), runner lock (`test_106`), `atomic_write_json` (`test_107`) |
+| test_108 | Static undefined-name gate (`symtable`) — blocks `9638413`-class regressions |
+| test_109–test_113 | WP-A IV wiring, startup backfill guard (attempt-once), WP-G baseline compare, WP-F weekly digest, evening legacy slots non-runnable |
+| test_114–test_115 | Catalog E1 (snapshot-preferring close readers) & E2 (`volatility_context`/`macro_vix_regime` in `interval_kpis` JSON) |
+| test_one_minute_report.py | ENH-16 §7.1 one-minute view: flag gating, shadow gen, PRIMARY body replacement + fallback, dashboard route, distribute regression |
+| test_render_report.py | Sample-engine `parse/track/build` + CSP + first-interval `P=None` |
+| test_settlement_safety.py | ENH-17/V-54–V-56 settlement safety, CAS rules-as-data (incl. `SNAPSHOT_CLOSE` from `daily_market_snapshot`) |
 
 ## Known Failure
 - `test_11_startup_seeding_and_afterhours_tape`: `bridge is None` — Kite/MCP unavailable outside market hours. Not a code bug; expected behavior.
+- Tests must be **live-DB-state isolated** (temp copies + fixture-owned counts): several tests copy `portfolio.db` while the daemon writes to it. See `test_05`/`test_20`/`test_36` isolation notes (2026-12-10) — asserting on live counts races live settlements.
 '
 
 ## Planned Enhancement Tests (T‑E01 – T‑E11)
