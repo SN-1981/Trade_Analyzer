@@ -22,10 +22,10 @@ Backfill reality (2026-12-10): Bhavcopy MCP `get_index_history` caps at ~12 mont
 | A2 | Volatility context: VIX rank/percentile (252d), VRP 10d/20d + regime, term slope (W0 vs M1/M2), 25Δ skew, expected move | `compute_volatility_context()` `derivatives_engine.py:331`, called `mobile_desktop_runner.py:3243` | `_vix_hist` (252d from `daily_market_snapshot`), latest `iv_snapshot` ×10, latest RV row | every interval | Report Tier-2 §4 *Volatility Context* + appendix block (`assemble_report(volatility_context=…)`, runner:2821); email-subject VIX percentile via A3 |
 | A3 | Macro VIX regime → strangle width multiplier | `evaluate_macro_regime()` `derivatives_engine.py:414`, called runner:3255 | live VIX + `_vix_hist` (≥20 pts → percentile regime replaces static 16.5 rule) | every interval | Telemetry `MACRO_VIX_REGIME`; `effective_width_scale` (0.85–1.50×) drives roll strike selection in `_run_phase_options_defense_and_rolls` |
 | A4 | Data Health SLOs | `compute_data_health_slos()` `portfolio_manager.py:3354`, called runner:2820 | all 4 tables (valid rows, last-30d missing %, latest timestamps) | every interval (report assembly) | Report *Data Health & Execution Guard* banner; monthly checklist (`docs/MONTHLY_REVIEW_CHECKLIST.md`) |
-| A5 | Settlement fallback close lookup | `get_snapshot_close_for_date()` `portfolio_manager.py` ⚠ reads `derivatives_snapshot`, **not** `daily_market_snapshot` | per-date close | on expiry settlement | `settle_expiring_options()` provisional/final booking |
-| A6 | Historical closes for feedback/forecast | `get_historical_nifty_closes(limit=180)` ⚠ reads `derivatives_snapshot` (per-day last tick), topped up from Bhavcopy `query_nse_index_history` when <60 | runner:3194–3206 | every interval | `close_series` → Hurst/FLD + Pring-K in feedback loop; overnight gap forecast `close_series` |
+| A5 | Settlement fallback close lookup | `get_snapshot_close_for_date()` `portfolio_manager.py` (E1 ✅ 2026-12-10: prefers `daily_market_snapshot`, falls back to `derivatives_snapshot`) | per-date close | on expiry settlement + morning forecast reconciliation | `settle_expiring_options()` provisional/final booking (already snapshot-based internally) |
+| A6 | Historical closes for feedback/forecast | `get_historical_nifty_closes(limit=180)` `portfolio_manager.py` (E1 ✅: merge-by-date, snapshot wins), topped up from Bhavcopy `query_nse_index_history` when <60 | runner:3194–3206 | every interval | `close_series` → Hurst/FLD + Pring-K in feedback loop; overnight gap forecast `close_series` |
 
-⚠ A5/A6 are documented *opportunities* (§4), not current WP-A consumption.
+> E1 correction (2026-12-10): settlement's internal price resolution already read `daily_market_snapshot` (`SNAPSHOT_CLOSE`/`CLOSING_PRICE_PROVISIONAL` paths in `_price_for`); E1 closed the remaining two public readers (A5/A6 above).
 
 ## 3. Cadence map (what runs when)
 
@@ -42,13 +42,13 @@ Design note: interval cadence is **correct for display/width decisions** (A2/A3 
 
 ## 4. Enhancement opportunities (ranked)
 
-### E1 — Wire `daily_market_snapshot` into A5/A6 readers (S, do first)
+### E1 — Wire `daily_market_snapshot` into A5/A6 readers (S) ✅ DONE 2026-12-10 (`ef2be08`, `test_114`)
 `get_historical_nifty_closes()` and `get_snapshot_close_for_date()` read `derivatives_snapshot` (one possibly-stale tick per day from *live runs only* — 5 days of history existed on 10-Dec) while `daily_market_snapshot` now holds 246 authoritative OHLC closes.
 - **Change:** prefer `daily_market_snapshot.nifty_close` (source ≠ `MISSING_GAP`), fall back to `derivatives_snapshot`.
 - **Win:** Hurst/Pring/forecast close_series and settlement's provisional close become correct on day one, including after weekends/restarts; forecast evaluation stops depending on whether the daemon happened to run that day.
 - **Risk:** low — read-path swap with fallback; cover with `test_settlement_safety`-style fixture.
 
-### E2 — `volatility_context` into `interval_kpis` JSON (S)
+### E2 — `volatility_context` into `interval_kpis` JSON (S) ✅ DONE 2026-12-10 (`ef2be08`, `test_115`)
 A2 output never enters `interval_kpis` (verified absent from the dict at runner:2933+), so the one-minute view and dashboard JSON cannot show VIX-percentile/VRP/term-slope/skew/expected-move as structured fields — only the markdown block carries them.
 - **Change:** add `"volatility_context": volatility_context` (+ `macro_vix_regime`) to `interval_kpis`; surface in one-minute hero/context grid and dashboard.
 - **Win:** PRIMARY emails and dashboard show the WP-B story without HTML scraping; enables E5 alerting on structured fields.
@@ -64,7 +64,7 @@ A1 fires every interval but the row only changes after 15:30. Move the *store* t
 - **Surfaces:** 08:45 PM forecast appendix (quantile band beside the point forecast), governance scorecard `learning_enabled`.
 - **Honest expectation:** likely outcome is "no model beats baseline" — that is a *result*, and WP-H already encodes it.
 
-### E5 — Event alerts from WP-B regimes (S, needs E2)
+### E5 — Event alerts from WP-B regimes (S, unblocked by E2 ✅)
 New `evaluate_event_alerts` rules on structured fields: VRP20 crosses below 0 (`NEGATIVE_VRP_CAUTION`), term slope < −0.5 (`BACKWARDATION_INVERSION`), VIX percentile ≥ 90 or ≤ 10. Today these exist only as report text.
 - **Cadence:** every interval evaluation (already the alert cadence); surfaces: push + email `[WARN]` fold-in (now actually delivered post-`01cfdb2`).
 
