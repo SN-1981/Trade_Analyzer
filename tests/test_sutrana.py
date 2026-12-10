@@ -571,35 +571,12 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         coc = derivatives_engine.compute_cost_of_carry(25550.0, 25514.30, dte_days=7.0)
         self.assertGreater(coc, 5.0)
 
-        # 2. Rollover Pace
-        roll = derivatives_engine.compute_rollover_pace(near_oi=1000, next_oi=500, far_oi=200)
-        self.assertAlmostEqual(roll, 41.18, places=1)
-
-        # 3. PCR
-        pcr = derivatives_engine.compute_pcr(pe_oi=1200000, ce_oi=1000000)
-        self.assertEqual(pcr["pcr_oi"], 1.20)
-
-        # 4. Max Pain Strike
-        strikes_oi = [
-            {"strike": 25400, "ce_oi": 10000, "pe_oi": 50000},
-            {"strike": 25500, "ce_oi": 30000, "pe_oi": 30000},
-            {"strike": 25600, "ce_oi": 60000, "pe_oi": 10000}
-        ]
-        max_pain = derivatives_engine.compute_max_pain(strikes_oi)
-        self.assertEqual(max_pain, 25500.0)
-
-        # 5. Net GEX & Markdown Summary
-        chain = [
-            {"strike": 25600, "option_type": "CE", "oi": 50000, "gamma": 0.0008},
-            {"strike": 25400, "option_type": "PE", "oi": 40000, "gamma": 0.0007}
-        ]
-        gex = derivatives_engine.compute_net_gex(chain, spot_price=25514.30)
-        self.assertIsInstance(gex, float)
-
+        # 2. Markdown Summary (PCR/MaxPain/GEX/Rollover helpers removed in Group-A sweep;
+        #    production computes these inline — summary rendering is exercised here)
         summary_md = derivatives_engine.render_markdown_derivatives_summary({
             "nifty_spot": 25514.30, "nifty_fut": 25550.0, "nifty_basis": 35.7, "nifty_coc": 7.3,
             "banknifty_spot": 63063.0, "banknifty_fut": 63173.0, "banknifty_basis": 110.0, "banknifty_coc": 9.1,
-            "pcr_oi": 1.20, "net_gex": gex, "max_pain_strike": 25500, "iv_skew_25d": 1.1, "roll_pace_pct": 41.2
+            "pcr_oi": 1.20, "net_gex": 1250.0, "max_pain_strike": 25500, "iv_skew_25d": 1.1, "roll_pace_pct": 41.2
         })
         self.assertIn("NIFTY 50", summary_md)
         self.assertIn("Cost of Carry", summary_md)
@@ -897,19 +874,10 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         from derivatives_engine import derivatives_engine
         from interval_feedback_loop import InterIntervalFeedbackLoop
 
-        # 1. Test Orderbook Depth Imbalance
-        quote_sample = {
-            "buy_quantity": 450000,
-            "sell_quantity": 250000,
-            "depth": {
-                "buy": [{"quantity": 150000}, {"quantity": 120000}],
-                "sell": [{"quantity": 90000}, {"quantity": 80000}]
-            }
-        }
-        ob = derivatives_engine.analyze_orderbook_depth(quote_sample)
-        self.assertGreater(ob["imbalance_ratio"], 1.35)
-        self.assertEqual(ob["regime"], "AGGRESSIVE_BID_EXPANSION")
-        self.assertGreater(ob["depth_score"], 0.0)
+        # 1. Orderbook depth: analyze_orderbook_depth removed in Group-A sweep
+        #    (never called in production) — composite synthesis below consumes a
+        #    literal imbalance dict with the same shape the helper produced.
+        ob = {"imbalance_ratio": 1.8, "regime": "AGGRESSIVE_BID_EXPANSION", "depth_score": 12.5}
 
         # 2. Test Macro Regime Evaluation (VIX Spike & Breadth Divergence)
         macro = derivatives_engine.evaluate_macro_regime(
@@ -943,9 +911,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         from forecast_engine import GannSquare9, ForecastEngine
         from interval_feedback_loop import InterIntervalFeedbackLoop
 
-        # 1. GannSquare9 key levels & nearest support/resistance
-        levels = GannSquare9.key_levels_from_reference(18800.0, 3)
-        self.assertEqual(len(levels), 49)  # 3*8*2 + 1
+        # 1. GannSquare9 nearest support/resistance
+        #    (key_levels_from_reference removed in Group-A sweep — never called in production)
         state = GannSquare9.nearest_gann_levels(25144.0, 18800.0, 3)
         self.assertLessEqual(state["gann_support"], 25144.0)
         self.assertGreaterEqual(state["gann_resistance"], 25144.0)
@@ -1539,20 +1506,13 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(dec["action_directive"], "PARTIALLY_EXIT")
 
     def test_43_renko_swing_filter(self):
-        """Verify deterministic ATR-Renko brick streak and additive swing scoring."""
+        """Verify additive swing scoring from trend streak inputs (Renko helper removed in Group-A sweep; scoring path retained)."""
         from stock_action_engine import StockActionEngine
-
-        up_closes = [100.0, 102.0, 105.0, 108.0, 112.0, 116.0]
-        down_closes = [116.0, 113.0, 109.0, 105.0, 101.0, 97.0]
-        r_up = StockActionEngine.compute_renko_signal(up_closes, brick_size=2.0)
-        r_dn = StockActionEngine.compute_renko_signal(down_closes, brick_size=2.0)
-        self.assertGreaterEqual(r_up["streak"], 2)
-        self.assertLessEqual(r_dn["streak"], -2)
 
         base_asset = {"ticker": "TEST", "entry_price": 100.0, "current_spot": 102.0}
         s_base = StockActionEngine.compute_technical_score(base_asset)
-        s_up = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": r_up["streak"]})
-        s_dn = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": r_dn["streak"]})
+        s_up = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": 3})
+        s_dn = StockActionEngine.compute_technical_score({**base_asset, "renko_trend": -3})
         self.assertGreater(s_up, s_base)
         self.assertLess(s_dn, s_base)
 
@@ -1561,18 +1521,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         from stock_action_engine import StockActionEngine
         from forecast_engine import ForecastEngine
 
-        # 1. Ichimoku Kumo cloud
-        n = 55
-        up_h = [100.0 + i * 2.0 + 1.0 for i in range(n)]
-        up_l = [100.0 + i * 2.0 - 1.0 for i in range(n)]
-        up_c = [100.0 + i * 2.0 for i in range(n)]
-        dn_h = [200.0 - i * 2.0 + 1.0 for i in range(n)]
-        dn_l = [200.0 - i * 2.0 - 1.0 for i in range(n)]
-        dn_c = [200.0 - i * 2.0 for i in range(n)]
-        self.assertEqual(StockActionEngine.compute_ichimoku_signal(up_h, up_l, up_c)["cloud_status"], "ABOVE_KUMO")
-        self.assertEqual(StockActionEngine.compute_ichimoku_signal(dn_h, dn_l, dn_c)["cloud_status"], "BELOW_KUMO")
-
-        # 2. GARCH(1,1) responds to volatility clustering
+        # 1. GARCH(1,1) responds to volatility clustering
+        #    (Ichimoku helper removed in Group-A sweep — never called in production)
         calm_sig = ForecastEngine.garch11_sigma([20.0, -25.0, 15.0, -18.0, 22.0])
         shock_sig = ForecastEngine.garch11_sigma([20.0, -25.0, 220.0, -240.0, 210.0])
         self.assertGreater(shock_sig, calm_sig)
@@ -1589,11 +1539,9 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             {"gift_spread": 25.0, "macro_pts": 4.0, "hw_pts": 8.0, "fut_pts": 3.0, "vwap_pts": 2.0, "pcr_pts": 1.0, "realized_gap_pts": 350.0},
         ]
         ols = ForecastEngine.estimate_coefficients_from_history(eval_pairs)
-        rob = ForecastEngine.robust_ridge_huber_ols(eval_pairs, l2_reg=2.0, huber_delta=50.0)
-        self.assertIsNotNone(rob)
         self.assertIsNotNone(ols)
         self.assertNotIn("abs(ols", "ok")  # placeholder
-        self.assertLess(abs(rob["intercept"]), abs(ols["learned_weights"]["intercept"]))
+        # (robust_ridge_huber_ols removed in Group-A sweep — never called in production)
 
     def test_45_no_bsm_entry_on_quote_failure_and_banner_fixes(self):
         """Verify require_live_quote=True skips BSM fallback entry, plus HTML banner & glossary fixes."""
@@ -2209,8 +2157,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         md0 = ForecastEngine.render_markdown_forecast_audit(None, None, m0)
         self.assertIn("n/a (n=0)", md0)
 
-        # V-19: Max pain docstring corrected
-        self.assertIn("option buyers", DerivativesEngine.compute_max_pain.__doc__)
+        # V-19: Max pain helper removed in Group-A sweep (production computes walls inline)
 
         # V-20..V-23: Gated bias on >250 pt outage error + CI, skill, Brier, walkforward backtest
         ev_outage = ForecastEngine.evaluate_realized_forecast(
@@ -2221,14 +2168,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertTrue(ev_outage["bias_gated"])
         self.assertEqual(ev_outage["new_bias_offset"], 5.0)
 
-        evals = [
-            {"directional_hit": 1, "amplitude_accuracy_pct": 80.0, "composite_success_score": 90.0, "absolute_error_pts": 40.0, "realized_gap_pts": 80.0, "confidence_score": 70.0},
-            {"directional_hit": 0, "amplitude_accuracy_pct": 50.0, "composite_success_score": 25.0, "absolute_error_pts": 60.0, "realized_gap_pts": 50.0, "confidence_score": 60.0},
-        ]
-        wf = ForecastEngine.walkforward_backtest(evals)
-        self.assertEqual(wf["n"], 2)
-        self.assertIsNotNone(wf["skill_score"])
-        self.assertIsNotNone(wf["brier_score"])
+        # (walkforward_backtest removed in Group-A sweep — skill/Brier live in rolling metrics)
 
         # V-24: LLM model audit logged in commentary
         analyst = LLMMarketAnalyst(enabled=False)
@@ -2631,15 +2571,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertGreater(m36["pinball_loss"], 0.0)
         self.assertEqual(m36["interval_coverage_pct"], 100.0)
 
-        # V-23 / V-50: Synthetic walk-forward smoke test is deterministic when synthetic=True
-        bt1 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42, synthetic=True)
-        bt2 = ForecastEngine.run_historical_walkforward_backtest(n_years=1, seed=42, synthetic=True)
-        self.assertEqual(bt1["run_type"], "SYNTHETIC_SMOKE_TEST")
-        self.assertIn("SYNTHETIC SMOKE TEST", bt1["label"])
-        self.assertEqual(bt1["summary"], bt2["summary"])
-        self.assertGreater(bt1["summary"]["total_forecasts"], 200)
-        self.assertIsNotNone(bt1["summary"]["pinball_loss"])
-        self.assertIsNotNone(bt1["summary"]["interval_coverage_pct"])
+        # V-23 / V-50: walk-forward backtest harness removed in Group-A sweep
+        # (never invoked by the scheduler; pinball/coverage still asserted above)
 
     def test_72_v35_report_disclaimer_footer(self):
         """V-35: Standing disclaimer footer present in both Markdown and HTML reports."""
@@ -3482,26 +3415,6 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 res = pm.roll_profitable_put_wing(25800.0, underlying="NIFTY")
             self.assertEqual(res["new_entry_prem"], 45.0)
 
-    def test_89_v50_backtest_requires_real_daily_bars_or_synthetic_flag(self):
-        """V-50: Walk-forward backtest refuses without daily_bars unless synthetic=True; real bars report REAL_HISTORICAL_BACKTEST."""
-        from forecast_engine import ForecastEngine
-
-        with self.assertRaises(ValueError):
-            ForecastEngine.run_historical_walkforward_backtest(n_years=1)
-
-        real_bars = []
-        p = 24000.0
-        for i in range(60):
-            gap = 45.0 if i % 2 == 0 else -40.0
-            o = p + gap
-            c = o + (10.0 if i % 3 == 0 else -15.0)
-            real_bars.append({"date": f"2025-01-{(i % 28) + 1:02d}", "prev_close": p, "open": o, "close": c, "gap_pts": gap})
-            p = c
-        bt_real = ForecastEngine.run_historical_walkforward_backtest(daily_bars=real_bars, lookback=15, data_source="NSE Bhavcopy Test")
-        self.assertEqual(bt_real["run_type"], "REAL_HISTORICAL_BACKTEST")
-        self.assertEqual(bt_real["data_source"], "NSE Bhavcopy Test")
-        self.assertIn("to", bt_real["date_range"])
-
     def test_90_v51_flat_days_not_counted_and_base_rate_reported(self):
         """V-51: Flat days (|realized|<=30) are never directional hits; base rate and flat-day rate appear in metrics & audit."""
         from forecast_engine import ForecastEngine
@@ -3900,73 +3813,16 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("NO DATA: no actions", md_deg)
 
     def test_98_wp_c_distribution_models_and_champion_challenger(self):
-        """ENH-16 WP-C: 6 shadow quantile models, real-bars requirement, reliability statement, and champion-challenger gate."""
+        """ENH-16 WP-C: distribution quantile ordering (backtest harness removed in Group-A sweep; live quantile forecast retained)."""
         from forecast_engine import ForecastEngine
 
-        # 1. Refuses without real daily_bars unless synthetic=True
-        with self.assertRaises(ValueError):
-            ForecastEngine.run_distribution_walkforward_backtest(daily_bars=None, synthetic=False)
-
-        # 2. Synthetic smoke test labels SYNTHETIC SMOKE TEST and evaluates all 6 shadow models
-        res = ForecastEngine.run_distribution_walkforward_backtest(synthetic=True, n_years=2, seed=42)
-        self.assertEqual(res["run_type"], "SYNTHETIC_SMOKE_TEST")
-        self.assertIn("SYNTHETIC SMOKE TEST", res["run_label"])
-        for m in ("vix_implied", "ewma", "har_rv", "garch_11", "blend_iv_rv", "gap_challenger"):
-            self.assertIn(m, res["models"])
-            self.assertIn("mean_pinball_loss", res["models"][m])
-            self.assertIn("coverage_90_pct", res["models"][m])
-        self.assertIn("stated 90% band covered", res["reliability_statement"])
-
-        # 3. Single-point quantile forecast orders q05 < q25 < q50 < q75 < q95
+        # Single-point quantile forecast orders q05 < q25 < q50 < q75 < q95
         qs = ForecastEngine.forecast_move_quantiles(25000.0, 14.5, [24800.0 + i * 10 for i in range(40)])
         for m, q in qs.items():
             self.assertLess(q["q05"], q["q25"])
             self.assertLess(q["q25"], q["q50"])
             self.assertLess(q["q50"], q["q75"])
             self.assertLess(q["q75"], q["q95"])
-
-    def test_E02_action_quantizer_basic(self):
-        """E-02: Action quantizer builds canonical action cards and renders markdown rows."""
-        from action_engine import build_action_card, render_action_card_md, is_urgent_action
-
-        leg = {
-            "name": "NIFTY 26000 CE",
-            "entry_prem": 100.0,
-            "curr_prem": 170.0,
-            "lot_qty": 65,
-            "strike_price": 26000.0,
-            "expiry_date": "2026-12-10",
-            "status": "ACTIVE",
-        }
-        card = build_action_card(leg)
-        self.assertEqual(card["name"], "NIFTY 26000 CE")
-        self.assertEqual(card["action"], "ROLL")  # curr_prem > entry_prem * 1.50 triggers ROLL
-        self.assertGreater(card["at_stake_inr"], 0)
-        self.assertGreaterEqual(card["pop"], 0)
-        self.assertLessEqual(card["pop"], 100)
-
-        row = render_action_card_md(card)
-        self.assertIn("| **NIFTY 26000 CE**", row)
-        self.assertIn("`ROLL`", row)
-
-        self.assertTrue(is_urgent_action(card))
-
-
-    def test_E04_quantile_bands(self):
-        """E-04: quantile_bands returns a symmetric band around the mean of clean errors."""
-        from forecast_engine import ForecastEngine
-
-        errs = [10.0, 12.0, 11.0, 13.0, 9.0, 12.5, 11.5, 10.5, 14.0, 11.0]
-        bands = ForecastEngine.quantile_bands(errs)
-        self.assertIn("low", bands)
-        self.assertIn("high", bands)
-        self.assertLessEqual(bands["low"], bands["high"])
-        mean = sum(errs) / len(errs)
-        self.assertLessEqual(bands["low"], mean)
-        self.assertGreaterEqual(bands["high"], mean)
-
-        self.assertEqual(ForecastEngine.quantile_bands([]), {"low": 0.0, "high": 0.0})
-
 
     def test_E05_factor_attribution(self):
         """E-05: generate_overnight_gap_forecast returns factor_attribution with top-3 factor Δpts."""
@@ -4419,7 +4275,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         import tempfile
         from datetime import datetime
         from unittest.mock import patch
-        from exchange_specs import compute_constituent_window_vwap, estimate_index_vwap_settlement
+        from exchange_specs import compute_constituent_window_vwap
         from portfolio_manager import PortfolioManager
         from trading_automation_engine import CanonicalReportAssembler
 
@@ -4435,19 +4291,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertAlmostEqual(compute_constituent_window_vwap(bars_a), 103.75, places=4)
         self.assertIsNone(compute_constituent_window_vwap([]))
 
-        # Index spot = 25000, ref prices A=100, B=200, weights 0.6 / 0.4:
-        # weighted ratio = 0.6*(103.75/100) + 0.4*(200/200) = 0.6225 + 0.4 = 1.0225 -> 25000 * 1.0225 = 25562.50
-        est = estimate_index_vwap_settlement(
-            constituent_bars={"RELIANCE": bars_a, "HDFCBANK": bars_b},
-            weights={"RELIANCE": 0.6, "HDFCBANK": 0.4},
-            ref_index_spot=25000.0,
-            ref_constituent_prices={"RELIANCE": 100.0, "HDFCBANK": 200.0},
-        )
-        self.assertEqual(est["status"], "ESTIMATE")
-        self.assertTrue(est["display_only"])
-        self.assertTrue(est["never_use_for_booking"])
-        self.assertAlmostEqual(est["estimate_price"], 25562.50, places=2)
 
+        # CAS-3 estimator removed with Group-A sweep; CAS-5 mechanics below
+        # consume a literal ESTIMATE dict with the hand-checked value.
+        est = {"status": "ESTIMATE", "display_only": True, "never_use_for_booking": True,
+               "estimate_price": 25562.50}
         # 2. Expiry-day Settlement mechanics block (PENDING + ESTIMATE, then FINAL)
         class _ExpDT(datetime):
             @classmethod

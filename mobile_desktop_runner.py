@@ -649,12 +649,6 @@ def get_or_create_daily_log_file(base_dir: str = LOGS_BASE_DIR, target_dt: datet
     os.makedirs(target_dir, exist_ok=True)
     return os.path.join(target_dir, f"telemetry_{date_str}.log")
 
-# DEPRECATED: No longer used. Kept for backward compatibility.
-def get_latest_log_pointer(base_dir: str = LOGS_BASE_DIR) -> str:
-    """Returns path to the convenience latest log pointer."""
-    os.makedirs(base_dir, exist_ok=True)
-    return os.path.join(base_dir, "latest_telemetry.log")
-
 def log_telemetry(category: str, message: str, level: str = "INFO"):
     """
     1. Prints clean color-coded status to console.
@@ -763,10 +757,6 @@ def get_holiday_calendar(target_dt: Optional[datetime] = None, force_refresh: bo
             log_telemetry("CALENDAR_REFRESH", f"Calendar load error for {cal_path}: {e}", level="WARN")
             
     return _HOLIDAY_CACHE["holidays"], _HOLIDAY_CACHE["special_sessions"]
-
-def _load_holiday_calendar() -> tuple[dict, dict]:
-    """Backward compatibility wrapper."""
-    return get_holiday_calendar()
 
 NSE_HOLIDAYS_2026, SPECIAL_SESSIONS_2026 = get_holiday_calendar()
 
@@ -3496,20 +3486,6 @@ def get_next_scheduled_event(now_ist: datetime):
                 desc = get_schedule_description(trigger_hm, target_date)
                 return cand_dt, desc, delta
     return None, None, None
-
-def get_latest_completed_interval(now_ist: datetime):
-    """
-    Determines the most recent completed milestone based on current IST clock time.
-    For example, at 09:48 PM (21:48), returns (25, '08:45 PM').
-    Between 04:30 PM and 08:45 PM, returns (25, '04:30 PM').
-    Before 09:02 AM, returns prior session close (25, '08:45 PM').
-    """
-    current_hm = now_ist.strftime("%H:%M")
-    past = [(hm, idx, tag) for hm, idx, tag in MASTER_TIMETABLE if hm <= current_hm]
-    if past:
-        _, idx, tag = past[-1]
-        return idx, tag
-    return 25, "08:45 PM"
 
 def format_timedelta(td: timedelta) -> str:
     """Formats timedelta into human readable format: Xh Ym Zs."""

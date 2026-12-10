@@ -119,45 +119,6 @@ class WebSearchMarketDataProvider(BaseMarketDataProvider):
 
         return MarketStatus.OPEN_REGULAR, "Regular Trading Session Active."
 
-    def build_search_queries(self, target_date: date) -> List[str]:
-        """
-        Formulates precise keyword-based search queries to retrieve verified 
-        cash closing settlements, option chain shifts, and heavyweight movements.
-        """
-        d_str = target_date.strftime("%d-%b-%Y")
-        d_long = target_date.strftime("%B %d, %Y")
-        return [
-            f"NSE India trading holiday circular {target_date.strftime('%Y-%m-%d')}",
-            f"Share Market Today Nifty 50 Bank Nifty closing bell {d_str}",
-            f"Nifty 50 closing price {d_long} official settlement",
-            f"NSE F&O expiry calendar {target_date.year} Nifty Bank Nifty dates"
-        ]
-
-    def parse_web_closing_data(self, raw_text: str) -> Dict[str, Any]:
-        """
-        Parses fetched news/exchange text into structured market indices and breadth.
-        Extracts Nifty, Bank Nifty, and closing breadth metrics.
-        """
-        parsed_data = {
-            "nifty_spot": None,
-            "banknifty_spot": None,
-            "trading_status": "PARSED_FROM_WEB",
-            "extracted_notes": []
-        }
-
-        # Regex heuristics for closing figures
-        nifty_match = re.search(r"Nifty\s*(?:50)?\s*(?:closed|settled|at)\s*(?:at\s*)?([2-3][0-9],[0-9]{3}(?:\.[0-9]+)?)", raw_text, re.IGNORECASE)
-        if nifty_match:
-            val_str = nifty_match.group(1).replace(",", "")
-            parsed_data["nifty_spot"] = float(val_str)
-
-        bn_match = re.search(r"Bank\s*Nifty\s*(?:closed|settled|at)\s*(?:at\s*)?([4-6][0-9],[0-9]{3}(?:\.[0-9]+)?)", raw_text, re.IGNORECASE)
-        if bn_match:
-            val_str = bn_match.group(1).replace(",", "")
-            parsed_data["banknifty_spot"] = float(val_str)
-
-        return parsed_data
-
     def get_spot_indices(self) -> Dict[str, Any]:
         """V-15: Never fabricate hardcoded fallback spot/VIX levels."""
         return {
@@ -437,22 +398,6 @@ class TaxAndCapitalCalculator:
             "tax_regime": tax_regime.value
         }
 
-class OptionsDecayScrubber:
-    @staticmethod
-    def audit_strangle(prev_premium: float, curr_premium: float, entry_premium: float) -> Dict[str, Any]:
-        interval_decay_pct = round(((prev_premium - curr_premium) / prev_premium) * 100.0, 2) if prev_premium > 0 else 0.0
-        total_decay_pct = round(((entry_premium - curr_premium) / entry_premium) * 100.0, 2) if entry_premium > 0 else 0.0
-        
-        target_met = 4.0 <= interval_decay_pct <= 5.0
-        breakeven_locked = total_decay_pct >= 50.0
-
-        return {
-            "interval_decay_pct": interval_decay_pct,
-            "total_decay_pct": total_decay_pct,
-            "target_met": target_met,
-            "breakeven_stop_locked": breakeven_locked,
-            "action": "HOLD_RISK_FREE (Breakeven Locked)" if breakeven_locked else "HOLD"
-        }
 
 # =========================================================================
 # 5. OVERNIGHT GLOBAL SENTIMENT REGRESSION (08:45 PM IST)
