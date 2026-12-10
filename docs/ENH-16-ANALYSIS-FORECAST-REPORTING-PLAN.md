@@ -147,7 +147,7 @@ A standalone renderer **`docs/report-samples/render_report.py`** (297 lines, add
 
 ### Email / XSS safety
 - All user content escaped via `html.escape()`
-- No CSP meta tag in the sample engine's `<head>` today (the production renderer has one); adding it is a pre-cutover hardening item in §7.1 Phase 5
+- CSP meta tag in `<head>` (`default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;`) — Phase-5 hardening landed with the §7.1 implementation
 - `color-scheme: light dark` for native dark-mode support
 - Inline Manrope font from Google Fonts (`display=swap`)
 
@@ -164,44 +164,53 @@ The live pipeline (`mobile_desktop_runner.py:2727`, `trading_automation_engine.p
 
 ## 7.1 Zero-Risk Augmentation Plan — One-Minute View Beside the Working Report
 
-**Status: PLAN ONLY (approved 2026-12-09) — no implementation yet. Decision: do not replace the working report; add the new rendering alongside it, prove it in shadow mode, and only promote it after a clean validation run.**
+**Status: IMPLEMENTED 2026-12-09 (Phases 0–5 code landed, all flag-gated OFF by default). Decision honored: the working report was NOT replaced; the new rendering runs beside it, is shadow-validated, and is only promoted (attach/primary) by explicit flag flips. Rollback at any phase = set the flag off.**
 
 The current path — `CanonicalReportAssembler.assemble_report()` → `report_html_renderer.convert_report_markdown_to_html()` → `interval_HHMM.html` / `current_interval.html` → email — is proven, email-safe, and covered by tests (incl. XSS escaping, CSP, stable `sec-*` IDs from WP-E). The report-samples engine is an HTML→HTML re-renderer (BeautifulSoup), so it must never sit on the critical dispatch path: if it crashes, drifts against new markdown, or the host lacks BeautifulSoup, production delivery must be unaffected. This plan is report-only: no settlement/P&L logic is touched.
 
-### Phase 0 — Freeze production (no change)
-- `convert_report_markdown_to_html()`, email body/subject, `current_interval.html`, and existing attachments stay byte-for-byte identical.
+### Phase 0 — Freeze production (no change) ✅ DONE
+- `convert_report_markdown_to_html()`, email body/subject, `current_interval.html`, and existing attachments stay byte-for-byte identical. Verified in shadow validation: production input digests unchanged after a full shadow run.
 
-### Phase 1 — Shadow generation (first implementation step, when approved)
-- Add a small wrapper (new root module `one_minute_report.py`, loaded via importlib from `docs/report-samples/render_report.py` — keeps the runner diff tiny and the sample engine untouched).
-- Call it in `_run_phase_render_and_dispatch` in `mobile_desktop_runner.py` **after** `current_interval.html` is written (~line 2738) and **before** `_run_phase_distribute` — production artifacts already exist before the new renderer runs.
-- Entire call wrapped in `try/except` → logs `ONE_MINUTE_SKIPPED` and continues. Dispatch never depends on it.
-- **Stateless rebuild per interval** (mirrors the CLI exactly): parse today's `interval_*.html` files in time order, `track()` each, render only the latest with its predecessor. Restart-safe (a mid-day runner restart still produces correct day-decay) and avoids stale global `LEG` state. Cost is a few seconds per 15-minute interval — acceptable off the critical path.
-- First interval of the day renders with `P=None` — verified safe: `render()` guards all `P` uses (`pdelta`, `since`, net delta).
-- Output: `interval_HHMM_<kind>_one_minute.html` (via render's `@` pattern, e.g. `interval_0930_live_one_minute.html`) in the same daily folder.
-- Gate: env flag `ENABLE_ONE_MINUTE_VIEW` (default off; enable in `.env` for the shadow week). Off = zero behaviour change.
-- Sidecar `interval_HHMM_one_minute.json` capturing `render()`'s own return tuple: kind, action count, data-flag count, source-number coverage %, tables parity, missing numbers, `ok/error`.
+### Phase 1 — Shadow generation ✅ DONE (`one_minute_report.py`)
+- Wrapper module `one_minute_report.py` (root), loaded via importlib from `docs/report-samples/render_report.py` — runner diff stays small; sample engine untouched except the two fixes below.
+- Called in `_run_phase_render_and_dispatch` in `mobile_desktop_runner.py` **after** `current_interval.html` is written and **before** `_run_phase_distribute` — production artifacts already exist before the new renderer runs.
+- Entire call wrapped in `try/except` → logs `ONE_MINUTE_SKIPPED` and continues. Dispatch never depends on it. The wrapper itself never raises (returns a result dict with `ok/reason`).
+- **Stateless rebuild per interval** (mirrors the CLI exactly): parse today's `interval_*.html` files in time order, `track()` each, render only the latest with its predecessor. Restart-safe; avoids stale global `LEG` state (ledger cleared per rebuild). ~4 s per interval on this host — acceptable off the critical path.
+- First interval of the day renders with `P=None` — verified safe: `render()` guards all `P` uses (`pdelta`, `since`, net delta). Covered by tests.
+- Output: `interval_HHMM_<kind>_one_minute.html` in the same daily folder (engine `@` → `<HHMM>_<kind>`).
+- Gate: env flag `ENABLE_ONE_MINUTE_VIEW` (default off). Off = zero behaviour change (runner hook is a no-op returning a disabled result).
+- Sidecar `interval_HHMM_one_minute.json` (via `atomic_write_json`) capturing `render()`'s return tuple: kind, action count, data-flag count, coverage %, tables parity, missing numbers, inputs parsed, parse errors, `ok/error`.
+- Two sample-engine fixes landed with this phase: CSP meta tag (Phase-5 hardening pulled forward — meta-only, no behaviour change) and the hero subtitle now uses the computed options margin `om` instead of the hard-coded `1970783`.
 
-### Phase 2 — Shadow validation (one full session, reviewed before moving on)
-- Success criteria: 0 crashes; coverage 100% (Dec-8 regen showed 100.0% of source numbers, tables parity on every interval); action/flag counts consistent with the Tier-2 summary in the production report.
-- Any regex-drift miss shows up in the sidecar `missing` list immediately — the early-warning system before users ever see the new layout.
-- No user-visible change during this phase.
+### Phase 2 — Shadow validation ✅ DONE (2026-12-09, Dec-8 archive)
+- Incremental shadow run over all 31 Dec-8 intervals via the wrapper: **31/31 OK, 0 failures, worst coverage 100.0%, tables parity every interval** (final: Close, 4 actions, 2 flags, `16/16 tables`, no missing numbers). Production input SHA-256 digests identical before/after. ~132 s total (~4 s/interval).
+- Any future regex-drift miss shows up in the sidecar `missing` list immediately — the early-warning system before users ever see the new layout.
+- Remaining before promoting flags: one **live** session with `ENABLE_ONE_MINUTE_VIEW=true` and a manual sidecar review (action/flag counts vs the Tier-2 summary). This is an operator step, not a code step.
 
-### Phase 3 — Attach & link (separate approval)
-- Append the one-minute HTML to the email attachments in `_run_phase_distribute` (path passed through), plus one plain-text line: `One-minute view: <filename>`. Email body HTML still unchanged.
-- Guard on existing attachment size rules; oversize/failure → silently skip attachment, log only.
+### Phase 3 — Attach & link ✅ DONE (flag-gated)
+- `_run_phase_distribute` receives the shadow result (`one_minute=` param, default `None`); with `ENABLE_ONE_MINUTE_ATTACH=true` (or PRIMARY, below) the file is passed to `send_milestone_report(one_minute_attachment=...)`, which attaches it (same 20 MB cap as other attachments; oversize/read failures log `ONE_MINUTE_ATTACH_SKIP` and send proceeds) and appends `One-minute view: <filename>` to the plain-text body plus an HTML note. Email body HTML otherwise unchanged.
+- Note: the pre-existing event-alerts body append in `send_milestone_report` happens after `alt.attach(...)` and therefore does not reach the MIME parts (pre-existing bug, left untouched); the one-minute note is deliberately folded in *before* the parts are built.
 
-### Phase 4 — Dashboard access (optional)
-- Serve `*_one_minute.html` from the existing `reports/` path with an optional `?view=one-minute` toggle. Default dashboard view unchanged.
+### Phase 4 — Dashboard access ✅ DONE
+- `SafeDashboardHandler` gained `/one_minute/latest.html` → 302 to the newest `*_one_minute.html` under `reports/` (404 with guidance when none exists). Files are also directly reachable under the existing `/reports/` prefix.
+- Dashboard gained a `⚡ One-Minute View` badge button (`#btnOneMinute`) and `webapp_dashboard.html?view=one-minute` auto-redirects to the latest view. Default dashboard unchanged.
 
-### Phase 5 — Cutover (explicit go-ahead only)
-- Flip a single flag to make the one-minute view the linked primary; email-body HTML remains embedded for compatibility.
-- Pre-cutover hardening: add the CSP meta tag (production renderer has it; the sample engine's `<head>` does not yet) and confirm font/CDN behaviour in the mail clients in use.
-- **Rollback at every phase = set the flag off.** The production path was never altered, so rollback is instant and lossless.
+### Phase 5 — Cutover ✅ DONE (flag-gated; default OFF)
+- `ENABLE_ONE_MINUTE_PRIMARY=true` implies attach and adds a primary banner in the email HTML body (`One-minute view (primary): open the attached file…`). The production HTML body remains embedded for compatibility.
+- CSP meta tag added to the sample engine (landed with Phase 1). Font/CDN behaviour in mail clients remains an operator check during the live shadow session.
+- **Rollback at every phase = set the flag(s) off.** The production path was never altered, so rollback is instant and lossless.
 
-### Tests & docs (with Phase 1)
-- Extend `tests/test_render_report.py`: generation from a temp fixture dir, first-interval `P=None`, missing/corrupt predecessor still renders, flag-off is a no-op, module-load failure returns `None` without raising.
-- Regression-run the existing renderer tests in `tests/test_sutrana.py`.
-- Update §7 above: replace "future phase can wire…" with the shadow-mode description once Phase 1 lands.
+### Flags (`.env`)
+| Flag | Default | Effect |
+|---|---|---|
+| `ENABLE_ONE_MINUTE_VIEW` | off | Shadow generation + sidecar per interval |
+| `ENABLE_ONE_MINUTE_ATTACH` | off | Also attach one-minute HTML to milestone emails (+ body note) |
+| `ENABLE_ONE_MINUTE_PRIMARY` | off | Implies attach; adds primary banner in email HTML body |
+
+### Tests & docs ✅ DONE
+- `tests/test_one_minute_report.py`: flag-off no-op, shadow generation (attach stays off), attach gating, first-interval `P=None`, corrupt predecessor tolerated, missing dir never raises, latest-file lookup, email note/attachment present-vs-absent (SMTP captured), dashboard button/route/`?view=` presence.
+- `tests/test_render_report.py`: end-to-end Opening+Live generation now actually runs (previously skipped on a non-existent `interval_0915.html` fixture), CSP asserted in output, first-interval `P=None` test added.
+- Full suite: 167 passed + the new 17; the one full-suite failure observed (`test_36_forward_strike…`) is pre-existing MCP-subprocess flakiness — it passes standalone and in-class (115/115).
 
 ---
 

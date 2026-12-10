@@ -67,7 +67,6 @@ def test_track_and_build():
 def test_render_generates_html_for_opening_live_close():
     mod = _load_render_module()
     files = [
-        "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0915.html",
         "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html",
         "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0930.html",
     ]
@@ -77,17 +76,41 @@ def test_render_generates_html_for_opening_live_close():
     Ds = [mod.parse(f) for f in files]
     for D in Ds:
         mod.track(D)
-    out = os.path.join(tempfile.mkdtemp(prefix="render_report_test_"), "report_@.html")
+    tmpdir = tempfile.mkdtemp(prefix="render_report_test_")
     results = []
+    out = os.path.join(tmpdir, "report_@.html")
     for i, D in enumerate(Ds):
-        if i >= 1:
-            msg = mod.render(D, Ds[i - 1], out.replace("@", f"{i}"))
-            results.append(msg)
+        msg = mod.render(D, Ds[i - 1] if i > 0 else None, out)
+        results.append(msg)
     assert len(results) == 2
-    html = open(out.replace("@", "1"), encoding="utf-8").read()
-    assert "report" in html.lower() or "Live report" in html or "Opening report" in html
+    # @ expands to "<HHMM>_<kind>" from the report clock time.
+    opening = os.path.join(tmpdir, "report_0920_opening.html")
+    live = os.path.join(tmpdir, "report_0930_live.html")
+    assert os.path.exists(opening), f"opening output missing: {sorted(os.listdir(tmpdir))}"
+    assert os.path.exists(live), f"live output missing: {sorted(os.listdir(tmpdir))}"
+    html = open(live, encoding="utf-8").read()
     assert "<html" in html.lower()
-    assert "Data Flags" not in html  # no data-flag header in this renderer (it uses v-chip)
+    assert "What to do" in html
+    assert "Content-Security-Policy" in html  # Phase-5 hardening now landed
+    kind, n_actions, n_flags, coverage, tables, missing_nums = results[1]
+    assert kind == "Live"
+    assert coverage.startswith("100.0%")
+    assert missing_nums == []
+
+
+def test_render_first_interval_with_no_prev():
+    """render(D, None, out) must not raise (first interval of the day)."""
+    mod = _load_render_module()
+    src = "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html"
+    if not os.path.exists(src):
+        pytest.skip("Dec 9 interval input not present")
+    mod.LEG.clear()
+    D = mod.parse(src)
+    mod.track(D)
+    tmpdir = tempfile.mkdtemp(prefix="render_report_first_")
+    msg = mod.render(D, None, os.path.join(tmpdir, "report_@.html"))
+    assert msg[0] == "Opening"
+    assert os.path.exists(os.path.join(tmpdir, "report_0920_opening.html"))
 
 
 def test_sample_files_exist_with_expected_sizes():
