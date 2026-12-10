@@ -2773,6 +2773,7 @@ def _run_phase_render_and_dispatch(
     active_thresholds: Dict[str, Any],
     pre_market_audit: Optional[Dict[str, Any]],
     volatility_context: Optional[Dict[str, Any]] = None,
+    macro_vix_regime: Optional[Dict[str, Any]] = None,
 ) -> None:
     """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
     from forecast_engine import ForecastEngine
@@ -2972,6 +2973,10 @@ def _run_phase_render_and_dispatch(
         "options_legs": options_legs,
         "swing_assets": swing_assets,
         "inter_interval_feedback": feedback,
+        # E2 (2026-12-10): WP-B volatility context as structured JSON for the
+        # one-minute view / dashboard (was markdown-only).
+        "volatility_context": volatility_context or {},
+        "macro_vix_regime": macro_vix_regime or {},
         "technical_indicators": tech_bundle,
         "options_greeks": portfolio_greeks,
         "derivatives_snapshot": snapshot_dict,
@@ -3307,6 +3312,7 @@ def _run_phase_derivatives_and_feedback(
         "effective_width_scale": effective_width_scale,
         "feedback_md": feedback_md,
         "volatility_context": volatility_context,
+        "macro_vix_regime": macro_vix_regime,
     }
 
 
@@ -3489,6 +3495,7 @@ def _run_phase_execute_and_render(
         active_thresholds=active_thresholds,
         pre_market_audit=pre_market_audit,
         volatility_context=df.get("volatility_context"),
+        macro_vix_regime=df.get("macro_vix_regime"),
     )
 
 

@@ -3750,6 +3750,80 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         n_dt4, _, _ = mdr.get_next_scheduled_event(datetime(2026, 12, 10, 10, 7, tzinfo=ist))
         self.assertEqual(n_dt4, datetime(2026, 12, 10, 10, 15, tzinfo=ist))
 
+    def test_114_e1_readers_prefer_daily_snapshot(self):
+        """E1 (catalog): get_historical_nifty_closes + get_snapshot_close_for_date prefer
+        daily_market_snapshot (incl. backfilled history), fall back to derivatives_snapshot."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "e1.db"))
+            # derivatives_snapshot: only 2 days of live ticks
+            pm.record_derivatives_snapshot({
+                "trading_date": "2026-12-09", "interval_id": 25, "timestamp_str": "08:45 PM",
+                "nifty_spot": 25963.35, "nifty_fut": 25998.0, "nifty_basis": 35.0, "nifty_coc": 7.0,
+                "banknifty_spot": 64365.0, "banknifty_fut": 64465.0, "banknifty_basis": 100.0, "banknifty_coc": 1.5,
+                "pcr_oi": 1.1, "pcr_vol": 1.0, "max_pain_strike": 25900.0, "iv_skew_25d": 1.2,
+                "net_gex": 18.5, "roll_pace_pct": 50.0,
+            })
+            pm.record_derivatives_snapshot({
+                "trading_date": "2026-12-10", "interval_id": 25, "timestamp_str": "08:45 PM",
+                "nifty_spot": 25719.45, "nifty_fut": 25755.0, "nifty_basis": 35.0, "nifty_coc": 7.0,
+                "banknifty_spot": 63869.0, "banknifty_fut": 63969.0, "banknifty_basis": 100.0, "banknifty_coc": 1.5,
+                "pcr_oi": 1.1, "pcr_vol": 1.0, "max_pain_strike": 25700.0, "iv_skew_25d": 1.2,
+                "net_gex": 18.5, "roll_pace_pct": 50.0,
+            })
+            # daily_market_snapshot: backfilled history (snapshot wins on overlap)
+            for d, px in (("2026-12-04", 25698.9), ("2026-12-07", 25921.2), ("2026-12-10", 25750.0)):
+                pm.record_daily_market_snapshot({
+                    "trading_date": d, "nifty_close": px,
+                    "india_vix": 14.0, "source": "BHAVCOPY_MCP",
+                })
+            closes = pm.get_historical_nifty_closes(limit=180)
+            self.assertEqual(closes, [25698.9, 25921.2, 25963.35, 25750.0])
+            self.assertEqual(pm.get_snapshot_close_for_date("2026-12-10"), 25750.0)
+            self.assertEqual(pm.get_snapshot_close_for_date("2026-12-08"), 25921.2)
+            # MISSING_GAP rows are never used as closes
+            pm.record_daily_market_snapshot({"trading_date": "2026-12-11", "source": "MISSING_GAP"})
+            self.assertEqual(pm.get_snapshot_close_for_date("2026-12-12"), 25750.0)
+            self.assertNotIn(None, pm.get_historical_nifty_closes(limit=180))
+
+    def test_115_e2_volatility_context_in_interval_json(self):
+        """E2 (catalog): run_interval smoke — volatility_context + macro_vix_regime land
+        in current_interval.json as structured fields (was markdown-only)."""
+        import tempfile, shutil, json
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            old_cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                pm_tmp = PortfolioManager(db_path=os.path.join(td, "e2.db"))
+                fake_mcp = {
+                    "status": "LIVE_KITE_FEED", "source": "MCP_BRIDGE", "timestamp": "10:15 AM",
+                    "nifty_50": 25650.0, "bank_nifty": 63275.0, "stocks_ltp": {},
+                    "options_data": {}, "option_chain": [], "stock_derivatives": {},
+                }
+                with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}), \
+                     patch.object(mdr, "portfolio", pm_tmp), \
+                     patch.object(mdr, "get_spot_indices_impl", return_value=fake_mcp), \
+                     patch.object(mdr, "refresh_mcp_bridge", return_value=True), \
+                     patch.object(mdr, "fetch_stock_ltp", return_value=None), \
+                     patch.object(mdr, "dispatch_native_alert", return_value=True), \
+                     patch.object(mdr, "send_milestone_report", return_value=True), \
+                     patch.object(mdr.sys, "argv", ["mobile_desktop_runner.py", "--test", "--no-email"]):
+                    mdr.run_interval(5, "10:15 AM", nifty_spot=25650.0, banknifty_spot=63275.0)
+                with open(os.path.join(td, "current_interval.json"), encoding="utf-8") as f:
+                    kpis = json.load(f)
+                self.assertIn("volatility_context", kpis)
+                self.assertIn("macro_vix_regime", kpis)
+                self.assertIsInstance(kpis["volatility_context"], dict)
+                self.assertIsInstance(kpis["macro_vix_regime"], dict)
+            finally:
+                os.chdir(old_cwd)
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
