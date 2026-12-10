@@ -157,6 +157,87 @@ def _msg_text(msg):
     return "\n".join(chunks)
 
 
+def _body_parts(msg):
+    """Return (plain_text, html_text, attachment_filenames) from a captured MIME msg."""
+    plain, html = "", ""
+    names = []
+    for part in msg.walk():
+        ctype = part.get_content_type()
+        if ctype == "text/plain":
+            plain += part.get_payload(decode=True).decode("utf-8", "replace")
+        elif ctype == "text/html":
+            html += part.get_payload(decode=True).decode("utf-8", "replace")
+        name = part.get_filename()
+        if name:
+            names.append(name)
+    return plain, html, names
+
+
+def test_email_primary_body_replaces_production_html(tmp_path, monkeypatch):
+    """PRIMARY=true: one-minute HTML is the body; production HTML only attached;
+    plain-text part keeps the full markdown report; footer points at attachments."""
+    import one_minute_report as om
+    _seed(tmp_path)
+    monkeypatch.setenv("ENABLE_ONE_MINUTE_VIEW", "true")
+    result = om.generate_for_interval(str(tmp_path))
+    assert result["ok"] is True
+    om_path = tmp_path / "interval_0930_live_one_minute.html"
+    om_html = om_path.read_text(encoding="utf-8")
+    (tmp_path / "interval_0930.md").write_text("# full production markdown", encoding="utf-8")
+    (tmp_path / "interval_0930.html").write_text("<html><body>PRODUCTION-HTML-MARKER</body></html>", encoding="utf-8")
+
+    import mobile_desktop_runner as mdr
+    monkeypatch.setenv("TARGET_EMAIL", "you@example.com")
+    monkeypatch.setenv("MAIL_SENDER", "sender@example.com")
+    monkeypatch.setenv("MAIL_PASSWORD", "app-password")
+    monkeypatch.setenv("SUTRANA_OUTBOX_DIR", str(tmp_path / "outbox"))
+    captured = {}
+    with patch.object(mdr, "_send_mime_with_retries", side_effect=lambda m, *a, **k: captured.update(msg=m) or True):
+        ok = mdr.send_milestone_report(
+            "Test Subject", "# full production markdown",
+            "<html><body>PRODUCTION-HTML-MARKER</body></html>",
+            attachments=[str(tmp_path / "interval_0930.md"), str(tmp_path / "interval_0930.html")],
+            event_alerts=[{"severity": "CRITICAL", "title": "Stop hit", "detail": "RELIANCE"}],
+            one_minute_attachment=str(om_path), one_minute_primary=True,
+        )
+    assert ok is True
+    plain, html, names = _body_parts(captured["msg"])
+    # Body is the one-minute document (its unique hero marker), not production HTML
+    assert "PRODUCTION-HTML-MARKER" not in html
+    assert om_html.split("<body", 1)[1].split(">", 1)[1][:60] in html or "interval_0930_live_one_minute.html" in html
+    assert "One-Minute View (primary)" in html
+    assert "[CRITICAL] Stop hit" in html                      # event alerts reach the body now
+    assert "interval_0930.md" in html and "interval_0930.html" in html  # footer pointers
+    # Plain text keeps the full report + note + alerts
+    assert "# full production markdown" in plain
+    assert "One-minute view: interval_0930_live_one_minute.html" in plain
+    assert "[CRITICAL] Stop hit" in plain
+    # Old format + one-minute both attached
+    assert set(names) == {"interval_0930.md", "interval_0930.html", "interval_0930_live_one_minute.html"}
+
+
+def test_email_primary_fallback_when_fragment(tmp_path, monkeypatch):
+    """PRIMARY=true but file is a fragment/empty -> production body + banner, still sends."""
+    import mobile_desktop_runner as mdr
+    monkeypatch.setenv("TARGET_EMAIL", "you@example.com")
+    monkeypatch.setenv("MAIL_SENDER", "sender@example.com")
+    monkeypatch.setenv("MAIL_PASSWORD", "app-password")
+    monkeypatch.setenv("SUTRANA_OUTBOX_DIR", str(tmp_path / "outbox"))
+    frag = tmp_path / "interval_0930_live_one_minute.html"
+    frag.write_text("<p>fragment only</p>", encoding="utf-8")
+    captured = {}
+    with patch.object(mdr, "_send_mime_with_retries", side_effect=lambda m, *a, **k: captured.update(msg=m) or True):
+        ok = mdr.send_milestone_report(
+            "Test Subject", "plain body", "<p>PRODUCTION-BODY-MARKER</p>",
+            attachments=[], one_minute_attachment=str(frag), one_minute_primary=True,
+        )
+    assert ok is True
+    plain, html, names = _body_parts(captured["msg"])
+    assert "PRODUCTION-BODY-MARKER" in html
+    assert "One-minute view (primary)" in html
+    assert names == ["interval_0930_live_one_minute.html"]
+
+
 def test_email_note_and_attachment_when_present(tmp_path, monkeypatch):
     import one_minute_report as om
     _seed(tmp_path)
@@ -168,7 +249,8 @@ def test_email_note_and_attachment_when_present(tmp_path, monkeypatch):
     assert ok is True
     assert "One-minute view: interval_0930_live_one_minute.html" in text
     assert "[ATTACH:interval_0930_live_one_minute.html]" in text
-    assert "One-minute view (primary)" in text
+    # PRIMARY mode: one-minute document is the body, banner text lives in the footer.
+    assert "One-Minute View (primary)" in text
 
 
 def test_email_no_note_when_file_absent(tmp_path, monkeypatch):
