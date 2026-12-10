@@ -3503,6 +3503,25 @@ MASTER_TIMETABLE = [
     ("20:45", 40, "08:45 PM")
 ]
 
+# Legacy evening slots (idx 31-39): timetable rows kept so historical
+# interval_*.json numbering stays valid, but they are NOT runnable milestones.
+# The day's schedule ends at 04:30 PM (idx 30); the next run is 08:45 PM.
+# SCHEDULE_DESCRIPTIONS below intentionally has no entries for these tags.
+NON_RUNNABLE_TAGS = {
+    "05:00 PM", "05:30 PM", "06:00 PM", "06:30 PM",
+    "07:00 PM", "07:30 PM", "08:00 PM", "08:15 PM", "08:30 PM",
+}
+
+
+def is_runnable_milestone(tag: str) -> bool:
+    """True if the scheduler may auto-fire this milestone tag.
+
+    Evening legacy slots are excluded: after 04:30 PM the next scheduled run
+    is 08:45 PM. Explicit --test --interval requests bypass this gate by design.
+    """
+    return str(tag) not in NON_RUNNABLE_TAGS
+
+
 SCHEDULE_DESCRIPTIONS = {
     "09:02": "09:02 AM Pre-Open Gap & Equilibrium",
     "09:10": "09:10 AM Locked Pre-Open Equilibrium & Pre-Bell Directives",
@@ -3583,7 +3602,9 @@ def get_next_scheduled_event(now_ist: datetime):
         trade_ok, _ = evaluate_market_calendar(dummy_dt)
         if not trade_ok:
             continue
-        for trigger_hm, _, _ in MASTER_TIMETABLE:
+        for trigger_hm, _, _tag in MASTER_TIMETABLE:
+            if not is_runnable_milestone(_tag):
+                continue  # evening legacy slot — next runnable run is 08:45 PM
             h, m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
             cand_dt = datetime(target_date.year, target_date.month, target_date.day, h, m, 0, tzinfo=IST_OFFSET)
             if cand_dt > now_ist:
@@ -3678,6 +3699,8 @@ def run_scheduler_loop():
                 # Intraday slices only run before 4:30 PM IST; skip seeding after that.
                 if now_m <= 16 * 60 + 30:
                     for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                        if not is_runnable_milestone(tag):
+                            continue
                         t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                         trigger_minutes = t_h * 60 + t_m
                         if trigger_minutes < now_m - 2:
@@ -3729,7 +3752,7 @@ def run_scheduler_loop():
             for trigger_hm, idx, tag in MASTER_TIMETABLE:
                 t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                 trigger_minutes = t_h * 60 + t_m
-                if (now_minutes >= trigger_minutes and tag not in executed_today) and ((tag == "08:45 PM") or (now_minutes <= 16 * 60 + 30)):
+                if (now_minutes >= trigger_minutes and tag not in executed_today) and is_runnable_milestone(tag):
                     log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
                     try:
                         run_interval(idx, tag)
@@ -3760,14 +3783,26 @@ def run_scheduler_loop():
         delta_str = format_timedelta(next_delta) if next_delta else "N/A"
         seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
 
-        status_tag = "OPEN_REGULAR" if is_trading_day else "CLOSED_STANDBY"
+        _now_min = now_ist.hour * 60 + now_ist.minute
+        if not is_trading_day:
+            status_tag = "CLOSED_STANDBY"
+        elif _now_min < 9 * 60 + 2:
+            status_tag = "PRE_OPEN"
+        elif _now_min <= 16 * 60 + 30:
+            status_tag = "OPEN_REGULAR"
+        elif _now_min < 20 * 60 + 45:
+            status_tag = "POST_CLOSE"
+        else:
+            status_tag = "AFTER_HOURS"
 
         if seconds_until_next > 120:
             # More than 120 seconds away: sleep 30 seconds, NO heartbeat log.
             # Periodic stale-data refresh: if mcp_live_feed.json is older than
             # 90 minutes during a trading day, re-refresh proactively so the
             # forecast engine never starts from an overnight-stale snapshot.
-            if is_trading_day:
+            # Intraday-hours only: after 04:30 PM the 08:45 PM pre-warm (~20:43)
+            # is the refresh point; evening proactive refreshes are wasted MCP calls.
+            if is_trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
                 try:
                     bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
                     if bridge_data is None:
