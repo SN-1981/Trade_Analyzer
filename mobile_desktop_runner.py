@@ -4001,18 +4001,46 @@ def main():
     # ENH-16 WP-A (B1 wiring, 2026-12-10): one-time historical backfill when the
     # daily snapshot store is below the 750-row SLO. Never blocks startup;
     # skipped entirely in --test/--dry-run so tests never hit the network.
+    # Attempt-once (2026-12-10): the Bhavcopy MCP caps get_index_history at ~12
+    # months (~246 bars) regardless of `months`, so 750 is unreachable via this
+    # endpoint — a success marker prevents a futile re-fetch at every restart.
+    # Feed failures write NO marker (retry next restart). Force with
+    # FORCE_WP_A_BACKFILL=true. Daily live capture grows the store from here.
     if not force_dry_run:
         try:
             _snap_cnt = portfolio.get_daily_snapshot_count()
-            if _snap_cnt < 750:
-                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (<750 SLO); fetching 3y history…")
+            _bf_marker = os.path.join(STATE_DIR, "wp_a_backfill.json")
+            _bf_done = os.path.exists(_bf_marker)
+            _bf_force = os.getenv("FORCE_WP_A_BACKFILL", "").strip().lower() in ("true", "1", "yes")
+            if _snap_cnt < 750 and (_bf_force or not _bf_done):
+                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (<750 SLO); fetching history…")
                 from kite_mcp_server import fetch_multi_year_market_bars as _fetch_multi_bars
                 _bars = _fetch_multi_bars(years=3, timeout=20) or []
                 if _bars:
                     _bf = portfolio.backfill_daily_market_snapshots(_bars)
-                    log_telemetry("WP_A_BACKFILL", f"Backfill complete: inserted={_bf.get('inserted')} gaps={_bf.get('gaps')}")
+                    _new_cnt = portfolio.get_daily_snapshot_count()
+                    log_telemetry(
+                        "WP_A_BACKFILL",
+                        f"Backfill complete: inserted={_bf.get('inserted')} gaps={_bf.get('gaps')} "
+                        f"valid_rows={_new_cnt} (endpoint caps ~12mo/~246 bars; daily capture grows store from here)",
+                    )
+                    try:
+                        atomic_write_json(_bf_marker, {
+                            "attempted_at": get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "inserted": int(_bf.get("inserted") or 0),
+                            "gaps": int(_bf.get("gaps") or 0),
+                            "valid_rows_after": int(_new_cnt),
+                        })
+                    except Exception as _mk_exc:
+                        log_telemetry("WP_A_BACKFILL_SKIP", f"backfill marker write skipped: {_mk_exc}", level="WARN")
                 else:
                     log_telemetry("WP_A_BACKFILL", "No bars returned (feed unavailable); will retry next restart.", level="WARN")
+            elif _snap_cnt < 750 and _bf_done:
+                log_telemetry(
+                    "WP_A_BACKFILL_SKIP",
+                    f"Backfill already attempted ({_snap_cnt} valid rows <750 SLO; endpoint cap ~246). "
+                    "Set FORCE_WP_A_BACKFILL=true to retry.",
+                )
         except Exception as _bf_exc:
             log_telemetry("WP_A_BACKFILL_SKIP", f"startup backfill skipped: {_bf_exc}", level="WARN")
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))

@@ -3633,7 +3633,12 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertAlmostEqual(by_und["BANKNIFTY"][1], "M1")  # 19d to expiry
 
     def test_110_wp_a_startup_backfill_guard(self):
-        """B1: startup backfills daily snapshots only below the 750-row SLO (source-level guard)."""
+        """B1: startup backfills daily snapshots only below the 750-row SLO (source-level guard).
+
+        Attempt-once (2026-12-10): Bhavcopy caps at ~12mo/246 bars, so 750 is
+        unreachable via that endpoint — a success marker (state/wp_a_backfill.json)
+        stops a futile re-fetch at every restart; feed failures write no marker.
+        """
         import inspect
         import mobile_desktop_runner as mdr
 
@@ -3642,6 +3647,9 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("fetch_multi_year_market_bars", src)
         self.assertIn("backfill_daily_market_snapshots", src)
         self.assertIn("WP_A_BACKFILL_SKIP", src)
+        self.assertIn("wp_a_backfill.json", src)
+        self.assertIn("FORCE_WP_A_BACKFILL", src)
+        self.assertIn("Backfill already attempted", src)
 
     def test_111_wp_g_baseline_comparison_wiring(self):
         """B2: forecasts phase stores baseline_comparison from real horizon stats (source + behavior)."""
