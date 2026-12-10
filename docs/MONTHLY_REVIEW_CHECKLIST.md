@@ -2,8 +2,10 @@
 
 Run this checklist at the end of each calendar month before changing any risk budgets, model flags, or promotion settings.
 
+**Companion:** [`DATA_ANALYSIS_CATALOG.md`](DATA_ANALYSIS_CATALOG.md) — which analysis reads which WP-A table, at what cadence, surfacing where; enhancement backlog E1–E8.
+
 ## 1. Data Foundation & Feed Health (WP-A)
-- [ ] `daily_market_snapshot` has `>= 750` valid rows (`meets_750_row_slo == True`).
+- [ ] `daily_market_snapshot` valid-row count reviewed against the accumulation path (Bhavcopy caps at ~246; `meets_750_row_slo` flips only after ~2 years of daily capture — see catalog §1). Track the count trend, not just the boolean.
 - [ ] Last 30 trading days missing-gap rate (`pct_missing_30d`) is `< 5%`.
 - [ ] `iv_snapshot`, `chain_summary`, and `realized_vol_daily` are current as of the latest trading date.
 - [ ] Zero fabricated rows in any snapshot or report during feed outages (`MISSING_GAP` / `NO DATA` only).
