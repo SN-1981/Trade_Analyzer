@@ -229,4 +229,14 @@ Triggered by the 2026-12-10 email outage (`9638413` undefined-name regression). 
 
 ---
 
+## 7.3 Data Analysis Catalog (`docs/DATA_ANALYSIS_CATALOG.md`)
+
+Full map of the four WP-A tables × analyses × cadence × surfaces, plus ranked enhancements (E1–E8):
+
+- **Running today:** A1 realized-vol suite, A2 volatility context (VRP/term/skew/expected-move), A3 percentile-based macro VIX regime → width multiplier, A4 Data Health SLOs — all every interval.
+- **Top gaps found:** A5/A6 readers still read `derivatives_snapshot` instead of `daily_market_snapshot` (E1); `volatility_context` absent from `interval_kpis` JSON (E2); WP-C `forecast_move_quantiles` unwired with the ≥250-row real-data gate ~4 trading days away (E4); `chain_summary` written but never read (E6).
+- **Backfill ceiling:** Bhavcopy MCP caps at ~12mo/246 bars; 750-row SLO now accumulates via daily capture (attempt-once marker `f748e05`).
+
+---
+
 ## 8. Guardrails
