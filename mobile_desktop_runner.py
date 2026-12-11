@@ -3283,6 +3283,12 @@ def _run_phase_render_and_dispatch(
         # one-minute view / dashboard (was markdown-only).
         "volatility_context": volatility_context or {},
         "macro_vix_regime": macro_vix_regime or {},
+        # E6 (catalog, 2026-12-11): chain_summary history context, surfaced
+        # only at the 16:30 milestone (avoid interval noise). {} otherwise.
+        "chain_history_context": (
+            portfolio.compute_chain_history_context(current_date_str)
+            if "16:30" in str(timestamp_str) else {}
+        ),
         "technical_indicators": tech_bundle,
         "options_greeks": portfolio_greeks,
         "derivatives_snapshot": snapshot_dict,
