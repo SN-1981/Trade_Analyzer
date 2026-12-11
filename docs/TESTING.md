@@ -75,6 +75,10 @@
 | test_120 | Catalog E6: `chain_summary` history context (PCR percentile, max-pain migration, NO_DATA honesty) |
 | test_121 | Catalog E4: WP-C distribution walk-forward (pinball/coverage/CI; champion gates; scorecard integration) |
 | test_122 | Catalog E8: gated second-source backfill probe (disabled-by-default honesty, mocked reachability) |
+| test_123 | Protocol: live-session wall-clock guard (09:15–15:45) for defense mutations — stale slices cannot roll/harvest |
+| test_124 | Protocol: email subject carries the push `ACTION:` headline (distribute seam regression) |
+| test_125 | Protocol: banner PRE-OPEN/POST-CLOSE honesty + feed-age/session-aware "Live Streamed Feed" label |
+| test_126 | Protocol: LLM single-line logging (injected logger) + sparse 15-min heartbeat guard in scheduler |
 | test_one_minute_report.py | ENH-16 §7.1 one-minute view: flag gating, shadow gen, PRIMARY body replacement + fallback, dashboard route, distribute regression |
 | test_render_report.py | Sample-engine `parse/track/build` + CSP + first-interval `P=None` |
 | test_settlement_safety.py | ENH-17/V-54–V-56 settlement safety, CAS rules-as-data (incl. `SNAPSHOT_CLOSE` from `daily_market_snapshot`) |
