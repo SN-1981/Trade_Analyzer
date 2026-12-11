@@ -3286,6 +3286,70 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def compute_chain_history_context(
+        self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None
+    ) -> Dict[str, Any]:
+        """E6 (catalog, 2026-12-11): history analysis over the per-interval
+        ``chain_summary`` time-series (written every interval, previously read
+        by nothing live). For NIFTY/BANKNIFTY: latest PCR/max-pain/walls/GEX,
+        PCR percentile vs its own history (>=20 points, else None), and
+        max-pain migration vs the first row of the day. Descriptive only."""
+        def _pct(cur, hist):
+            clean = [float(v) for v in hist if v is not None and float(v) > 0]
+            if cur is None or len(clean) < 20:
+                return None, len(clean)
+            return round((sum(1 for v in clean if v <= float(cur)) / len(clean)) * 100.0, 1), len(clean)
+
+        def _run(c: sqlite3.Connection) -> Dict[str, Any]:
+            out: Dict[str, Any] = {}
+            for und in ("NIFTY", "BANKNIFTY"):
+                latest = c.execute(
+                    "SELECT trading_date, timestamp, pcr_oi, pcr_vol, max_pain, "
+                    "call_wall, put_wall, net_gex_cr, source FROM chain_summary "
+                    "WHERE underlying = ? ORDER BY trading_date DESC, timestamp DESC LIMIT 1",
+                    (und,),
+                ).fetchone()
+                if not latest:
+                    out[und] = {"status": "NO_DATA", "rows": 0}
+                    continue
+                latest = dict(latest)
+                hist = [r[0] for r in c.execute(
+                    "SELECT pcr_oi FROM chain_summary WHERE underlying = ? "
+                    "AND pcr_oi IS NOT NULL ORDER BY trading_date ASC, timestamp ASC LIMIT 500",
+                    (und,),
+                ).fetchall()]
+                pcr_pct, n_hist = _pct(latest.get("pcr_oi"), hist)
+                tdate = str(latest.get("trading_date") or trading_date or "")[:10]
+                first_today = c.execute(
+                    "SELECT max_pain FROM chain_summary WHERE underlying = ? AND trading_date = ? "
+                    "ORDER BY timestamp ASC LIMIT 1",
+                    (und, tdate),
+                ).fetchone()
+                mig = None
+                if first_today and first_today[0] is not None and latest.get("max_pain") is not None:
+                    mig = float(latest["max_pain"]) - float(first_today[0])
+                out[und] = {
+                    "status": "OK",
+                    "trading_date": latest.get("trading_date"),
+                    "timestamp": latest.get("timestamp"),
+                    "pcr_oi": latest.get("pcr_oi"),
+                    "pcr_vol": latest.get("pcr_vol"),
+                    "max_pain": latest.get("max_pain"),
+                    "call_wall": latest.get("call_wall"),
+                    "put_wall": latest.get("put_wall"),
+                    "net_gex_cr": latest.get("net_gex_cr"),
+                    "source": latest.get("source"),
+                    "pcr_percentile": pcr_pct,
+                    "pcr_history_n": n_hist,
+                    "max_pain_migration_today": mig,
+                }
+            return out
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
     def record_chain_summary(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
         """Persists per-expiry option chain summary (PCR, max pain, walls, net GEX)."""
         now_ist = datetime.now(IST_OFFSET)

@@ -4098,6 +4098,58 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual([e["type"] for e in fired5], ["vix_extreme_low"])
 
 
+    def test_120_e6_chain_history_context(self):
+        """Catalog E6 (2026-12-11): chain_summary (written every interval,
+        previously read by nothing) now yields a history context — latest
+        PCR/max-pain, PCR percentile vs its own history (>=20 gate),
+        max-pain migration vs first row today; NO_DATA honestly when empty."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "e6.db"))
+
+            # Empty table -> honest NO_DATA per underlying
+            empty = pm.compute_chain_history_context("2026-12-11")
+            self.assertEqual(empty["NIFTY"]["status"], "NO_DATA")
+            self.assertEqual(empty["BANKNIFTY"]["status"], "NO_DATA")
+
+            # 25 rows today: PCR climbing 0.90 -> 1.14, max pain 25600 -> 25700
+            for i in range(25):
+                pm.record_chain_summary({
+                    "trading_date": "2026-12-11", "timestamp": f"09:{i:02d}",
+                    "underlying": "NIFTY", "horizon_tag": "W0",
+                    "expiry_date": "2026-12-16",
+                    "pcr_oi": round(0.90 + i * 0.01, 2),
+                    "pcr_vol": 1.0,
+                    "max_pain": 25600.0 if i == 0 else 25700.0,
+                    "call_wall": 26000.0, "put_wall": 25200.0, "net_gex_cr": 18.5,
+                })
+            ctx = pm.compute_chain_history_context("2026-12-11")
+            nif = ctx["NIFTY"]
+            self.assertEqual(nif["status"], "OK")
+            self.assertAlmostEqual(nif["pcr_oi"], 1.14, places=2)
+            self.assertEqual(nif["pcr_percentile"], 100.0)  # latest is the max
+            self.assertEqual(nif["pcr_history_n"], 25)
+            self.assertAlmostEqual(nif["max_pain_migration_today"], 100.0, places=1)
+            self.assertEqual(ctx["BANKNIFTY"]["status"], "NO_DATA")
+
+            # Below the 20-point gate -> percentile None, never fabricated
+            pm2 = PortfolioManager(db_path=os.path.join(td, "e6b.db"))
+            for i in range(5):
+                pm2.record_chain_summary({
+                    "trading_date": "2026-12-11", "timestamp": f"09:{i:02d}",
+                    "underlying": "NIFTY", "horizon_tag": "W0",
+                    "expiry_date": "2026-12-16", "pcr_oi": 1.10,
+                    "max_pain": 25600.0,
+                })
+            ctx2 = pm2.compute_chain_history_context("2026-12-11")
+            self.assertEqual(ctx2["NIFTY"]["status"], "OK")
+            self.assertIsNone(ctx2["NIFTY"]["pcr_percentile"])
+            self.assertEqual(ctx2["NIFTY"]["pcr_history_n"], 5)
+            self.assertAlmostEqual(ctx2["NIFTY"]["max_pain_migration_today"], 0.0, places=1)
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
