@@ -3904,6 +3904,47 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(mdr._inline_email_css(""), "")
 
 
+    def test_117_resume_stale_slice_skip(self):
+        """2026-12-11 suspend incident: after an OS sleep the scheduler loop
+        burst through every elapsed slice hours late (09:02 ran at 15:15).
+        _stale_noncritical_slices_to_skip must return elapsed non-critical
+        runnable slices (>10m grace), never critical tags, never executed
+        ones, never within-grace ones, never evening legacy slots."""
+        from datetime import datetime, timezone, timedelta
+        import mobile_desktop_runner as mdr
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+
+        def at(hh, mm):
+            return datetime(2026, 12, 11, hh, mm, tzinfo=ist)
+
+        # Wake at 12:38 with nothing executed: morning+noon slices are stale;
+        # critical 04:30 PM/08:45 PM never skipped; legacy evening tags excluded.
+        skipped = mdr._stale_noncritical_slices_to_skip(at(12, 38), set())
+        self.assertIn("09:02 AM", skipped)
+        self.assertIn("09:10 AM", skipped)
+        self.assertIn("12:00 PM", skipped)
+        self.assertNotIn("04:30 PM", skipped)   # critical
+        self.assertNotIn("08:45 PM", skipped)   # critical
+        self.assertNotIn("05:00 PM", skipped)   # legacy non-runnable evening slot
+        self.assertNotIn("01:00 PM", skipped)   # future at 12:38
+
+        # Already-executed slices are not re-reported
+        skipped2 = mdr._stale_noncritical_slices_to_skip(at(12, 38), {"09:02 AM", "09:10 AM"})
+        self.assertNotIn("09:02 AM", skipped2)
+        self.assertNotIn("09:10 AM", skipped2)
+        self.assertIn("09:20 AM", skipped2)
+
+        # Grace window: at 09:05 nothing is stale yet (09:02 within 10m grace)
+        self.assertEqual(mdr._stale_noncritical_slices_to_skip(at(9, 5), set()), [])
+        # ...but at 09:20 the 09:02 slice is beyond grace and is skipped
+        self.assertIn("09:02 AM", mdr._stale_noncritical_slices_to_skip(at(9, 20), set()))
+
+        # Defensive: None executed-set and bogus clock must not raise
+        self.assertIsInstance(mdr._stale_noncritical_slices_to_skip(at(12, 38), None), list)
+        self.assertEqual(mdr._stale_noncritical_slices_to_skip(object(), set()), [])
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).

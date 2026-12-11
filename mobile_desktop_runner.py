@@ -3953,6 +3953,40 @@ def print_cockpit_banner(pid: int, now_ist: datetime, session_desc: str, next_dt
     print(f"  • Dedicated Daily Log: {os.path.abspath(daily_log_file)}", flush=True)
     print(border, flush=True)
 
+_STALE_SLICE_GRACE_MINUTES = 10
+
+
+def _stale_noncritical_slices_to_skip(now_ist, executed_today, grace_minutes=_STALE_SLICE_GRACE_MINUTES):
+    """Resume/staleness guard (2026-12-11 incident).
+
+    Returns runnable, non-critical milestone tags whose trigger time elapsed
+    more than ``grace_minutes`` ago and which have not executed yet. After an
+    OS suspend (Windows Kernel-Power 506/507) the plain ``now >= trigger``
+    latch otherwise bursts through every stale slice sequentially — e.g. the
+    09:02 AM pre-open interval "ran" at 15:15 with live trading decisions.
+    Critical milestones (CRITICAL_TAGS: 04:30 PM, 08:45 PM) are never skipped
+    here; they still run late via the normal latch / startup catch-up.
+    """
+    try:
+        now_minutes = now_ist.hour * 60 + now_ist.minute
+    except AttributeError:
+        return []
+    executed = executed_today or set()
+    skipped = []
+    for trigger_hm, _idx, tag in MASTER_TIMETABLE:
+        if tag in executed or tag in CRITICAL_TAGS:
+            continue
+        if not is_runnable_milestone(tag):
+            continue
+        try:
+            t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+        except (ValueError, IndexError, AttributeError):
+            continue
+        if (t_h * 60 + t_m) < now_minutes - int(grace_minutes):
+            skipped.append(tag)
+    return skipped
+
+
 def run_scheduler_loop():
     """
     Continuous scheduler loop.
@@ -4040,6 +4074,24 @@ def run_scheduler_loop():
                 executed_today.clear()
 
         trading_day, session_desc = evaluate_market_calendar(now_ist)
+
+        # Resume/staleness guard (2026-12-11): if the loop was suspended or
+        # otherwise stalled, skip stale non-critical slices instead of
+        # bursting through them hours late (critical tags still run).
+        if trading_day:
+            _stale_skips = _stale_noncritical_slices_to_skip(now_ist, executed_today)
+            if _stale_skips:
+                executed_today.update(_stale_skips)
+                save_executed_milestones(today_str, executed_today)
+                approaching_event_logged = None
+                bridge_refreshed_for = None
+                log_telemetry(
+                    "RESUME_SKIP",
+                    f"Skipped {len(_stale_skips)} stale non-critical slice(s) elapsed "
+                    f">{_STALE_SLICE_GRACE_MINUTES}m ago: {', '.join(_stale_skips)}. "
+                    "Resuming at next timely trigger (critical milestones still run).",
+                    level="WARN",
+                )
 
         # H1: Trigger on now >= scheduled time (not exact-minute == match) to avoid missed ticks.
         # Comparison uses total minutes since midnight so a brief sleep overrun never skips a run.
