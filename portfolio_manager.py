@@ -3286,6 +3286,36 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def get_daily_close_vix_series(
+        self, conn: Optional[sqlite3.Connection] = None
+    ) -> tuple:
+        """E4 (catalog, 2026-12-11): aligned (closes, vix) series from
+        ``daily_market_snapshot`` for the WP-C walk-forward. Rows with a
+        missing/invalid NIFTY close are dropped; missing VIX becomes None
+        at that index (never fabricated). Returns (closes, vix_list, dropped)."""
+        def _run(c: sqlite3.Connection) -> tuple:
+            rows = c.execute(
+                "SELECT trading_date, nifty_close, india_vix FROM daily_market_snapshot "
+                "WHERE nifty_close IS NOT NULL AND nifty_close > 0 AND source != 'MISSING_GAP' "
+                "ORDER BY trading_date ASC"
+            ).fetchall()
+            closes = [float(r[1]) for r in rows]
+            vix = []
+            for r in rows:
+                try:
+                    vix.append(float(r[2]) if r[2] is not None and float(r[2]) > 0 else None)
+                except (TypeError, ValueError):
+                    vix.append(None)
+            total = c.execute(
+                "SELECT COUNT(*) FROM daily_market_snapshot"
+            ).fetchone()[0]
+            return closes, vix, int(total) - len(closes)
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
     def compute_chain_history_context(
         self, trading_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None
     ) -> Dict[str, Any]:
