@@ -3861,32 +3861,41 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
     writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
     """
-    # 0-1. Ingest phase
-    _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
+    try:
+        # 0-1. Ingest phase
+        _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
 
-    # 2. Mark phase (stocks + options + expiry settlement)
-    _ing["heavyweights"], _ing["swing_assets"] = _run_phase_mark_stocks(
-        _ing["heavyweights"], _ing["swing_assets"], _ing["mcp_data"], _ing["is_trading_day"]
-    )
-    _ing["options_legs"] = _run_phase_mark_options(_ing["nifty_spot"], _ing["banknifty_spot"], _ing["mcp_data"])
+        # 2. Mark phase (stocks + options + expiry settlement)
+        _ing["heavyweights"], _ing["swing_assets"] = _run_phase_mark_stocks(
+            _ing["heavyweights"], _ing["swing_assets"], _ing["mcp_data"], _ing["is_trading_day"]
+        )
+        _ing["options_legs"] = _run_phase_mark_options(_ing["nifty_spot"], _ing["banknifty_spot"], _ing["mcp_data"])
 
-    # Phase F & Phase 2: Technicals, VIX regime, derivatives buildup, Greeks, & feedback
-    _df = _run_phase_derivatives_and_feedback(
-        interval_num=interval_num,
-        timestamp_str=timestamp_str,
-        nifty_spot=_ing["nifty_spot"],
-        banknifty_spot=_ing["banknifty_spot"],
-        mcp_data=_ing["mcp_data"],
-        data_source_label=_ing["data_source_label"],
-        mcp_timestamp=_ing["mcp_timestamp"],
-        options_legs=_ing["options_legs"],
-        heavyweights=_ing["heavyweights"],
-        swing_assets=_ing["swing_assets"],
-        data_is_stale=_ing["data_is_stale"],
-    )
+        # Phase F & Phase 2: Technicals, VIX regime, derivatives buildup, Greeks, & feedback
+        _df = _run_phase_derivatives_and_feedback(
+            interval_num=interval_num,
+            timestamp_str=timestamp_str,
+            nifty_spot=_ing["nifty_spot"],
+            banknifty_spot=_ing["banknifty_spot"],
+            mcp_data=_ing["mcp_data"],
+            data_source_label=_ing["data_source_label"],
+            mcp_timestamp=_ing["mcp_timestamp"],
+            options_legs=_ing["options_legs"],
+            heavyweights=_ing["heavyweights"],
+            swing_assets=_ing["swing_assets"],
+            data_is_stale=_ing["data_is_stale"],
+        )
 
-    # 3-6. Options defense, OI snapshot, stock matrix, forecasts, render & dispatch
-    _run_phase_execute_and_render(interval_num, timestamp_str, _ing, _df)
+        # 3-6. Options defense, OI snapshot, stock matrix, forecasts, render & dispatch
+        _run_phase_execute_and_render(interval_num, timestamp_str, _ing, _df)
+    except Exception as exc:
+        log_telemetry("RUN_INTERVAL_FAILED", f"Interval {interval_num} ({timestamp_str}) failed: {exc}", level="ERROR")
+        dispatch_native_alert(
+            f"RUN FAILED: Interval {interval_num} ({timestamp_str}) — {exc}",
+            title="SuTrAna Interval Failure",
+        )
+        # Re-raise so scheduler loop can handle it (mark as attempted, etc.)
+        raise
 
 def convert_all_markdown_reports():
     """Scans reports/ directory and converts any unconverted *.md reports to styled *.html files."""
@@ -4482,6 +4491,31 @@ def main():
     # V-65: single-instance guard — refuse a second launch, auto-clean stale locks
     lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock")
     _acquire_runner_lock(lock_path)
+
+    # Graceful shutdown handlers (SIGTERM, SIGINT) — ensure DB checkpoint and lock release
+    _shutdown_requested = False
+
+    def _graceful_shutdown(signum, frame):
+        nonlocal _shutdown_requested
+        if _shutdown_requested:
+            return
+        _shutdown_requested = True
+        log_telemetry("SHUTDOWN_SIGNAL", f"Received signal {signum}, initiating graceful shutdown...", level="WARN")
+        try:
+            _release_runner_lock(lock_path)
+        except Exception as e:
+            log_telemetry("SHUTDOWN_WARN", f"Lock release failed: {e}", level="WARN")
+        log_telemetry("SHUTDOWN_COMPLETE", "Graceful shutdown complete", level="INFO")
+        sys.exit(0)
+
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, _graceful_shutdown)
+        signal.signal(signal.SIGINT, _graceful_shutdown)
+        if hasattr(signal, "SIGBREAK"):  # Windows
+            signal.signal(signal.SIGBREAK, _graceful_shutdown)
+    except Exception as e:
+        log_telemetry("SIGNAL_SETUP_WARN", f"Signal handler setup failed: {e}", level="WARN")
 
     # Check for Log Pruning Request
     if clean_logs_requested:
