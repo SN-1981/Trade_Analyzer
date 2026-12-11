@@ -4413,6 +4413,75 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertNotIn("NO ACTION", subject)
 
 
+    def test_127_decay_verdict_split_flat_and_nodata(self):
+        """Decay split (2026-12-11, ENH-16 §7.4): measured-flat slices are
+        FLAT_NO_PREMIUM_CHANGE (streak RESETS), slices with no measurable leg
+        are NO_DECAY_DATA (streak HOLDS), genuine negative decay remains
+        PREMIUM_EXPANSION (streak increments). Previously flat/no-data fell
+        through to PREMIUM_EXPANSION and phantom-widened width 1.15->1.30.
+        Realized-loss widening is unchanged."""
+        from interval_feedback_loop import InterIntervalFeedbackLoop as FBL
+
+        # --- Verdicts from _compute_decay_velocity ---
+        flat_legs = [{"prev_prem": 100.0, "curr_prem": 100.0},
+                     {"prev_prem": 50.0, "curr_prem": 50.0}]
+        avg, verdict, _note = FBL._compute_decay_velocity(flat_legs)
+        self.assertEqual(avg, 0.0)
+        self.assertEqual(verdict, "FLAT_NO_PREMIUM_CHANGE")
+
+        avg2, verdict2, _n2 = FBL._compute_decay_velocity([{"prev_prem": 0.0, "curr_prem": 10.0}])
+        self.assertEqual(verdict2, "NO_DECAY_DATA")
+        _a3, verdict3, _n3 = FBL._compute_decay_velocity([])
+        self.assertEqual(verdict3, "NO_DECAY_DATA")
+
+        _a4, verdict4, _n4 = FBL._compute_decay_velocity([{"prev_prem": 100.0, "curr_prem": 110.0}])
+        self.assertEqual(verdict4, "PREMIUM_EXPANSION")  # genuine: -10% decay
+        _a5, verdict5, _n5 = FBL._compute_decay_velocity([{"prev_prem": 100.0, "curr_prem": 96.0}])
+        self.assertEqual(verdict5, "TARGET_VELOCITY_MET")  # exactly +4.00% hits the target band
+        _a6, verdict6, _n6 = FBL._compute_decay_velocity([{"prev_prem": 100.0, "curr_prem": 99.0}])
+        self.assertEqual(verdict6, "SLOWER_DECAY")         # +1.00% sub-target positive
+
+        # --- Streak transitions via evaluate_self_healing_feedback ---
+        def _prior(streak, verdict="PREMIUM_EXPANSION"):
+            return {"inter_interval_feedback": {
+                "decay_verdict": verdict,
+                "options_directives": [],
+                "self_healing": {"premium_expansion_streak": streak},
+            }}
+
+        legs = [{"name": "Nifty 25,500 PE", "underlying": "NIFTY", "option_type": "PE",
+                 "strike_price": 25500.0, "entry_prem": 100.0, "curr_prem": 100.0}]
+
+        # Flat after streak=1 -> RESET to 0, no widening (no realized loss)
+        r_flat = FBL.evaluate_self_healing_feedback(
+            _prior(1), {"decay_verdict": "FLAT_NO_PREMIUM_CHANGE", "options_directives": []},
+            legs, realized_fno_net=0.0)
+        self.assertEqual(r_flat["premium_expansion_streak"], 0)
+        self.assertEqual(r_flat["width_scale"], 1.15)
+
+        # No-data after streak=2 -> HOLD at 2 (width stays widened, honestly)
+        r_hold = FBL.evaluate_self_healing_feedback(
+            _prior(2), {"decay_verdict": "NO_DECAY_DATA", "options_directives": []},
+            legs, realized_fno_net=0.0)
+        self.assertEqual(r_hold["premium_expansion_streak"], 2)
+        self.assertEqual(r_hold["width_scale"], 1.30)
+
+        # Genuine expansion after streak=1 -> increments to 2 and widens
+        r_exp = FBL.evaluate_self_healing_feedback(
+            _prior(1), {"decay_verdict": "PREMIUM_EXPANSION", "options_directives": []},
+            legs, realized_fno_net=0.0)
+        self.assertEqual(r_exp["premium_expansion_streak"], 2)
+        self.assertEqual(r_exp["width_scale"], 1.30)
+
+        # Realized-loss widening untouched by the split (flat + loss -> 1.30)
+        r_loss = FBL.evaluate_self_healing_feedback(
+            _prior(0, "SLOWER_DECAY"),
+            {"decay_verdict": "FLAT_NO_PREMIUM_CHANGE", "options_directives": []},
+            legs, realized_fno_net=-5000.0)
+        self.assertEqual(r_loss["premium_expansion_streak"], 0)
+        self.assertEqual(r_loss["width_scale"], 1.30)
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
