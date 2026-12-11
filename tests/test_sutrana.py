@@ -3945,6 +3945,159 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(mdr._stale_noncritical_slices_to_skip(object(), set()), [])
 
 
+    def test_119_e7_atm_iv_percentile_from_history(self):
+        """Catalog E7 (2026-12-11): true ATM-IV percentile from iv_snapshot
+        history (WP-B's original wording) — >=20 points gate, descriptive
+        only; get_iv_snapshot_history returns chronological positive values;
+        below gate -> None fields (never fabricated)."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+        from derivatives_engine import DerivativesEngine
+
+        hist_25 = [10.0 + i * 0.5 for i in range(25)]  # 10.0 .. 22.0
+
+        # 1. Percentile computed when history present: W0 atm_iv = 16.0
+        vc = DerivativesEngine.compute_volatility_context(
+            india_vix=15.0,
+            vix_history=hist_25,
+            iv_snapshots=[{"horizon_tag": "W0", "atm_iv": 16.0, "put_25d_iv": 17.5, "call_25d_iv": 14.0}],
+            realized_vol_row={"rv_10d": 11.5, "garman_klass_20d": 12.0},
+            spot_price=25000.0,
+            atm_iv_history=hist_25,
+        )
+        self.assertAlmostEqual(vc["atm_iv_percentile"], 52.0, places=1)
+        self.assertEqual(vc["atm_iv_history_n"], 25)
+        self.assertAlmostEqual(vc["iv_vix_basis_pts"], 1.0, places=2)
+
+        # 2. Below the 20-point gate -> None (honest NO_DATA)
+        vc_small = DerivativesEngine.compute_volatility_context(
+            india_vix=15.0,
+            iv_snapshots=[{"horizon_tag": "W0", "atm_iv": 16.0}],
+            realized_vol_row={"rv_10d": 11.5, "garman_klass_20d": 12.0},
+            spot_price=25000.0,
+            atm_iv_history=hist_25[:10],
+        )
+        self.assertIsNone(vc_small["atm_iv_percentile"])
+        self.assertIsNone(vc_small["iv_vix_basis_pts"])
+        self.assertEqual(vc_small["atm_iv_history_n"], 10)
+
+        # 3. No W0 snapshot -> None even with history
+        vc_now0 = DerivativesEngine.compute_volatility_context(
+            india_vix=15.0,
+            iv_snapshots=[],
+            realized_vol_row={"rv_10d": 11.5, "garman_klass_20d": 12.0},
+            spot_price=25000.0,
+            atm_iv_history=hist_25,
+        )
+        self.assertIsNone(vc_now0["atm_iv_percentile"])
+
+        # 4. History reader: chronological, positive-only, horizon-filtered
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "e7.db"))
+            for i, iv in enumerate(hist_25):
+                pm.record_iv_snapshot({
+                    "trading_date": "2026-12-11", "timestamp": f"09:{i:02d}",
+                    "underlying": "NIFTY", "horizon_tag": "W0",
+                    "expiry_date": "2026-12-16", "atm_iv": iv,
+                })
+            pm.record_iv_snapshot({
+                "trading_date": "2026-12-11", "timestamp": "15:30",
+                "underlying": "NIFTY", "horizon_tag": "M1",
+                "expiry_date": "2026-12-30", "atm_iv": 99.0,
+            })
+            got = pm.get_iv_snapshot_history("NIFTY", "W0", limit=252)
+            self.assertEqual(got, hist_25)
+            self.assertEqual(pm.get_iv_snapshot_history("BANKNIFTY", "W0"), [])
+
+
+    def test_118_e3_rv_post_close_gate_and_e5_regime_alerts(self):
+        """Catalog E3+E5 (2026-12-11):
+        - E3: realized-vol store is due only post-close (>=15:30); intraday
+          slices skip the ~30x/day same-row rewrite; A2 reads latest stored row.
+        - E5: WP-B regime rules fire as structured WARN alerts on the E2
+          fields (negative VRP20 / backwardation / extreme VIX percentile),
+          deduped by bucketed fingerprints; absent fields -> no alerts."""
+        import tempfile
+        import mobile_desktop_runner as mdr
+
+        # --- E3 gate ---
+        self.assertFalse(mdr._rv_store_due("09:02 AM"))
+        self.assertFalse(mdr._rv_store_due("10:00 AM"))
+        self.assertFalse(mdr._rv_store_due("03:15 PM"))
+        self.assertTrue(mdr._rv_store_due("03:30 PM"))
+        self.assertTrue(mdr._rv_store_due("04:30 PM"))
+        self.assertTrue(mdr._rv_store_due("08:45 PM"))
+        self.assertTrue(mdr._rv_store_due("15:30"))
+        self.assertFalse(mdr._rv_store_due("garbage"))
+        self.assertFalse(mdr._rv_store_due(None))
+        self.assertFalse(mdr._rv_store_due(""))
+
+        # --- E5 rules ---
+        bad_ctx = {
+            "vrp_20d": -1.25,
+            "term_slope_pts": -0.9,
+            "vix_iv_percentile": 95.0,
+            "ref_iv_pct": 13.0,
+            "rv_20d_pct": 14.25,
+        }
+        good_ctx = {
+            "vrp_20d": 2.0,
+            "term_slope_pts": 1.0,
+            "vix_iv_percentile": 50.0,
+        }
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            sp = os.path.join(td, "alert_state.json")
+            fired = mdr.evaluate_event_alerts(
+                nifty_spot=25000.0, banknifty_spot=63000.0,
+                options_legs=[], swing_assets=[], heavyweights=[],
+                data_source_label="LIVE_MCP", today_iso="2026-12-11",
+                state_path=sp, volatility_context=bad_ctx,
+            )
+            self.assertEqual({e["type"] for e in fired},
+                             {"negative_vrp", "backwardation", "vix_extreme_high"})
+            self.assertTrue(all(e["severity"] == "WARN" for e in fired))
+
+            # Dedup: identical conditions next interval must not re-fire
+            fired2 = mdr.evaluate_event_alerts(
+                nifty_spot=25000.0, banknifty_spot=63000.0,
+                options_legs=[], swing_assets=[], heavyweights=[],
+                data_source_label="LIVE_MCP", today_iso="2026-12-11",
+                state_path=sp, volatility_context=bad_ctx,
+            )
+            self.assertEqual(fired2, [])
+
+            # Healthy context fires nothing
+            fired3 = mdr.evaluate_event_alerts(
+                nifty_spot=25000.0, banknifty_spot=63000.0,
+                options_legs=[], swing_assets=[], heavyweights=[],
+                data_source_label="LIVE_MCP", today_iso="2026-12-11",
+                state_path=os.path.join(td, "alert_state2.json"),
+                volatility_context=good_ctx,
+            )
+            self.assertEqual(fired3, [])
+
+            # No structured fields at all -> no regime alerts (backward compatible)
+            fired4 = mdr.evaluate_event_alerts(
+                nifty_spot=25000.0, banknifty_spot=63000.0,
+                options_legs=[], swing_assets=[], heavyweights=[],
+                data_source_label="LIVE_MCP", today_iso="2026-12-11",
+                state_path=os.path.join(td, "alert_state3.json"),
+            )
+            self.assertEqual([e for e in fired4 if e["type"] in
+                              ("negative_vrp", "backwardation", "vix_extreme_high", "vix_extreme_low")], [])
+
+            # Extreme-low percentile via macro regime fallback field
+            fired5 = mdr.evaluate_event_alerts(
+                nifty_spot=25000.0, banknifty_spot=63000.0,
+                options_legs=[], swing_assets=[], heavyweights=[],
+                data_source_label="LIVE_MCP", today_iso="2026-12-11",
+                state_path=os.path.join(td, "alert_state4.json"),
+                volatility_context={},
+                macro_vix_regime={"vix_percentile": 5.0},
+            )
+            self.assertEqual([e["type"] for e in fired5], ["vix_extreme_low"])
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
