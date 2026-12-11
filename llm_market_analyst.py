@@ -93,7 +93,10 @@ class LLMMarketAnalyst:
             self.model_waterfall = [primary] + [m for m in DEFAULT_FREE_MODELS if m != primary]
 
     def _log(self, category: str, message: str, level: str = "INFO"):
-        """Dispatches telemetry event to injected logger or writes directly to daily log archive."""
+        """Dispatches telemetry event to injected logger or writes directly to daily log archive.
+        Protocol (2026-12-11): with an injected logger, emit ONLY through it —
+        the runner's log_telemetry already prints the single timestamped line;
+        a second bare print here produced duplicate `[CATEGORY]` lines."""
         if self.logger:
             try:
                 self.logger(category, message, level=level)

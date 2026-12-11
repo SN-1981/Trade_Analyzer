@@ -1855,6 +1855,13 @@ def _run_phase_distribute(
         prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
         # Regression guard (9638413): kpis must come from the parameter, never an
         # undefined name; and any subject-build failure must fall back, not abort.
+        # Protocol (2026-12-11): subject must carry the same ACTION headline as
+        # the push alert — previously distribute never passed action_headline,
+        # so subjects always read NO ACTION even when the push said ACTION.
+        _act_headline = None
+        _pa = str(push_alert or "").strip()
+        if _pa.upper().startswith("ACTION:"):
+            _act_headline = _pa.split("|", 1)[0].strip()
         try:
             sub = build_email_subject(
                 timestamp_str=timestamp_str,
@@ -1867,6 +1874,7 @@ def _run_phase_distribute(
                 pre_market_audit=pre_market_audit,
                 tech_bundle=tech_bundle,
                 stock_decisions=stock_decisions,
+                action_headline=_act_headline,
                 data_degraded=_is_degraded_source(data_source_label),
                 kpis=interval_kpis,
             )
@@ -2177,6 +2185,20 @@ def _run_phase_mark_options(
     return options_legs
 
 
+def _is_live_session_window(now_ist=None) -> bool:
+    """Protocol guard (2026-12-11 incident): book-mutating defense actions
+    (rolls/harvests) are allowed only inside the live session window
+    09:15-15:45 IST on the wall clock. A late/resumed slice must never roll
+    the book under a stale slice label (09:02 ran at 15:15 with live rolls).
+    Explicit operator overrides (--rebalance-options) bypass by design."""
+    try:
+        now = now_ist or get_ist_now()
+        mins = now.hour * 60 + now.minute
+    except Exception:
+        return False
+    return (9 * 60 + 15) <= mins < (15 * 60 + 45)
+
+
 def _run_phase_options_defense_and_rolls(
     options_legs: List[Dict[str, Any]],
     feedback: Dict[str, Any],
@@ -2198,9 +2220,10 @@ def _run_phase_options_defense_and_rolls(
     directives = feedback.get("options_directives", [])
     has_proactive_crit = any(d.get("severity") == "CRITICAL" for d in directives)
     has_put_roll_opp = any(d.get("type") == "ASYMMETRIC_PUT_ROLL_UP" for d in directives)
+    _session_live = _is_live_session_window() or "--rebalance-options" in sys.argv
 
     # 3a. Asymmetric Put Roll-Up if Put decay >= 80% (never mutate during --test)
-    if "--test" not in sys.argv and bool(options_legs) and (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
+    if "--test" not in sys.argv and bool(options_legs) and _session_live and (is_trading_day or "--rebalance-options" in sys.argv) and (has_put_roll_opp or any(
         l.get("option_type") == "PE" and float(l.get("entry_prem", 0)) > 0 and (float(l.get("curr_prem", 0)) <= float(l.get("entry_prem", 0)) * 0.20)
         for l in options_legs
     )):
@@ -2210,7 +2233,7 @@ def _run_phase_options_defense_and_rolls(
             options_legs = portfolio.get_options_legs()
 
     # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31: >= 50% decay on CE or PE, NIFTY or BANKNIFTY)
-    if "--test" not in sys.argv and bool(options_legs) and is_trading_day and not "--rebalance-options" in sys.argv:
+    if "--test" not in sys.argv and bool(options_legs) and _session_live and is_trading_day and not "--rebalance-options" in sys.argv:
         for _h_leg in list(options_legs):
             _hu = "BANKNIFTY" if "BANK" in str(_h_leg.get("underlying", "")).upper() else "NIFTY"
             _hot = str(_h_leg.get("option_type", "")).upper()
@@ -2275,8 +2298,8 @@ def _run_phase_options_defense_and_rolls(
                 if _rev_hold:
                     log_telemetry("REVERSAL_SUPPORT_HOLD", f"Held {_u_norm} {_ot} ({_rev_reason}) — skipping Tier-1 roll at intraday extreme.", level="INFO")
                     continue
-            if not is_trading_day:
-                log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but exchange session is closed ({session_desc}).", level="INFO")
+            if not is_trading_day or not _session_live:
+                log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but live session window is closed ({session_desc}; wall-clock guard 09:15-15:45 IST).", level="INFO")
                 continue
             _allowed, _reason = portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
             if _allowed:
@@ -4058,7 +4081,13 @@ def print_cockpit_banner(pid: int, now_ist: datetime, session_desc: str, next_dt
     is_trading_day, _ = evaluate_market_calendar(now_ist)
     mcp_summary = mcp_connector.get_status_summary()
     if is_trading_day:
-        market_badge = f"🟢 OPEN — {session_desc}"
+        _now_min_b = now_ist.hour * 60 + now_ist.minute
+        if _now_min_b < 9 * 60 + 15:
+            market_badge = f"🟡 PRE-OPEN (trading day) — {session_desc}"
+        elif _now_min_b < 15 * 60 + 45:
+            market_badge = f"🟢 OPEN — {session_desc}"
+        else:
+            market_badge = f"🔵 POST-CLOSE (trading day) — {session_desc}"
     else:
         market_badge = f"🔴 CLOSED — {session_desc}"
 
@@ -4121,6 +4150,7 @@ def run_scheduler_loop():
     """
     pid = os.getpid()
     executed_today = set()
+    _last_sparse_hb = 0.0  # monotonic ts of last sparse (>120s branch) heartbeat
     consecutive_failures = 0
     last_alert_level = "SUCCESS"
     last_day_checked = None
@@ -4269,7 +4299,17 @@ def run_scheduler_loop():
             status_tag = "AFTER_HOURS"
 
         if seconds_until_next > 120:
-            # More than 120 seconds away: sleep 30 seconds, NO heartbeat log.
+            # More than 120 seconds away: sleep 30 seconds. Sparse heartbeat
+            # every ~15 min (protocol 2026-12-11): a long pre-open/overnight
+            # wait must stay distinguishable from a hang (the 07:17->12:38
+            # suspend was invisible). <60s/<120s branches heartbeat as before.
+            _now_mono = time.monotonic()
+            if _now_mono - _last_sparse_hb >= 900:
+                _last_sparse_hb = _now_mono
+                log_telemetry(
+                    "HEARTBEAT",
+                    f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {delta_str})",
+                )
             # Periodic stale-data refresh: if mcp_live_feed.json is older than
             # 90 minutes during a trading day, re-refresh proactively so the
             # forecast engine never starts from an overnight-stale snapshot.
@@ -4475,6 +4515,11 @@ def main():
     # and the stale-data path in get_spot_indices_impl() already handles that correctly.
     mcp_connector.refresh_connections(logger=log_telemetry)
     refresh_mcp_bridge()
+    # Protocol (2026-12-11): re-read the clock + next event AFTER the refresh
+    # (which can take ~90s) so the banner never shows a stale start time.
+    ist_now = get_ist_now()
+    is_trading_day, session_desc = evaluate_market_calendar(ist_now)
+    next_dt, next_desc, next_delta = get_next_scheduled_event(ist_now)
     if not is_trading_day:
         log_telemetry("HOLIDAY_STANDBY", f"Market Closed: {session_desc}. MCP refreshed (may return prior-close data); live tick ingestion paused.", level="INFO")
 

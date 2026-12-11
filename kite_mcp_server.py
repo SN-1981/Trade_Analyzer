@@ -1298,7 +1298,14 @@ class MultiMCPConnector:
                 if not is_trading_day:
                     nse1_status = "Standby (Preserved Settlement Tape)"
                 elif file_age <= 300:
-                    nse1_status = "Active (Live Streamed Feed)"
+                    # Protocol (2026-12-11): a fresh file outside live hours is
+                    # still prior-close tape, never "Live Streamed Feed".
+                    _now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+                    _in_live = (9 * 60 + 15) <= (_now_ist.hour * 60 + _now_ist.minute) < (15 * 60 + 45)
+                    nse1_status = (
+                        "Active (Live Streamed Feed)" if _in_live
+                        else f"Standby (Cached Tape, {int(file_age // 60)}m ago)"
+                    )
                 else:
                     nse1_status = f"Standby (Cached Tape, {int(file_age // 60)}m ago)"
             else:

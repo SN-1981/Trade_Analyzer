@@ -4273,6 +4273,146 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("unreachable", res3["detail"])
 
 
+    def test_125_banner_and_feed_status_honesty(self):
+        """Protocol (2026-12-11): pre-open launches must not badge 🟢 OPEN;
+        a fresh bridge file outside live hours must not claim
+        'Live Streamed Feed'."""
+        import io
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+        import kite_mcp_server as kms
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        pre_open = datetime(2026, 12, 11, 7, 15, tzinfo=ist)
+        buf = io.StringIO()
+        with redirect_stdout(buf), \
+             patch.object(mdr.mcp_connector, "get_status_summary", return_value="Kite: x"):
+            mdr.print_cockpit_banner(1234, pre_open, "Regular Trading Session",
+                                     pre_open, "09:02 AM Pre-Open", timedelta(hours=1))
+        out = buf.getvalue()
+        self.assertIn("PRE-OPEN", out)
+        self.assertNotIn("OPEN —", out)
+
+        midday = datetime(2026, 12, 11, 11, 0, tzinfo=ist)
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2), \
+             patch.object(mdr.mcp_connector, "get_status_summary", return_value="Kite: x"):
+            mdr.print_cockpit_banner(1234, midday, "Regular Trading Session",
+                                     midday, "11:15 AM", timedelta(minutes=15))
+        self.assertIn("OPEN —", buf2.getvalue())
+
+        # Fresh bridge file (mtime far future -> age<=300 path) -> label must
+        # still be honest about session: whenever this test runs outside
+        # 09:15-15:45 the Live label must not appear; inside, it may.
+        fresh = {"source": "NSE_MCP_SERVER_1", "nifty_50": 25000.0, "bank_nifty": 63000.0}
+        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh), \
+             patch("os.path.getmtime", return_value=9999999999.0):
+            summary = kms.connector.get_status_summary()
+        now_ist = datetime.now(ist)
+        in_live = (9 * 60 + 15) <= (now_ist.hour * 60 + now_ist.minute) < (15 * 60 + 45)
+        if in_live:
+            self.assertIn("Live Streamed Feed", summary)
+        else:
+            self.assertNotIn("Live Streamed Feed", summary)
+
+    def test_126_llm_single_log_line_and_sparse_heartbeat(self):
+        """Protocol (2026-12-11): (a) LLM _log with an injected logger emits
+        exactly one line through it (no bare duplicate print);
+        (b) the scheduler's >120s branch carries the sparse ~15-min heartbeat
+        guard so long waits are visible (source-level pin)."""
+        import inspect
+        from unittest.mock import patch
+        from llm_market_analyst import LLMMarketAnalyst
+        import mobile_desktop_runner as mdr
+
+        calls = []
+
+        def fake_logger(cat, msg, level="INFO"):
+            calls.append((cat, msg, level))
+
+        with patch.dict(os.environ, {"ENABLE_LLM_COMMENTARY": "false"}):
+            analyst = LLMMarketAnalyst(logger=fake_logger)
+            analyst._log("LLM_TEST", "hello protocol", level="WARN")
+        self.assertEqual(calls, [("LLM_TEST", "hello protocol", "WARN")])
+
+        src = inspect.getsource(mdr.run_scheduler_loop)
+        self.assertIn("_last_sparse_hb", src)
+        self.assertIn("HEARTBEAT", src)
+
+
+    def test_123_live_session_window_guard(self):
+        """Protocol (2026-12-11 incident): book-mutating defense actions are
+        allowed only inside the live wall-clock window 09:15-15:45 IST. The
+        09:02 slice that ran at 15:15 rolled/harvested the book under a stale
+        label — that must be impossible now."""
+        from datetime import datetime, timezone, timedelta
+        import mobile_desktop_runner as mdr
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+
+        def at(hh, mm):
+            return datetime(2026, 12, 11, hh, mm, tzinfo=ist)
+
+        self.assertFalse(mdr._is_live_session_window(at(7, 17)))    # pre-open launch
+        self.assertFalse(mdr._is_live_session_window(at(9, 2)))     # 09:02 slice label
+        self.assertFalse(mdr._is_live_session_window(at(9, 14)))
+        self.assertTrue(mdr._is_live_session_window(at(9, 15)))
+        self.assertTrue(mdr._is_live_session_window(at(12, 38)))    # resume moment: live
+        self.assertTrue(mdr._is_live_session_window(at(15, 44)))
+        self.assertFalse(mdr._is_live_session_window(at(15, 45)))
+        self.assertFalse(mdr._is_live_session_window(at(20, 45)))   # overnight milestone
+        self.assertFalse(mdr._is_live_session_window(object()))     # fail-soft closed
+
+    def test_124_subject_carries_push_action_headline(self):
+        """Protocol (2026-12-11): email subject must carry the push ACTION
+        headline. Regression: distribute never passed action_headline, so
+        subjects read NO ACTION while pushes said ACTION: EXIT …"""
+        import sys as _sys
+        from unittest.mock import patch
+        import mobile_desktop_runner as mdr
+
+        sent = {}
+
+        def fake_send(*args, **kwargs):
+            sent["args"] = args
+            sent["kwargs"] = kwargs
+            return True
+
+        with patch.dict(os.environ, {"EMAIL_EVERY_INTERVAL": "true"}), \
+             patch.object(mdr.sys, "argv", [_sys.argv[0]]), \
+             patch.object(mdr, "dispatch_native_alert", lambda *a, **k: None), \
+             patch.object(mdr, "evaluate_event_alerts", return_value=[]), \
+             patch.object(mdr, "send_milestone_report", side_effect=fake_send):
+            mdr._run_phase_distribute(
+                timestamp_str="10:00 AM",
+                interval_num=5,
+                nifty_spot=25943.90,
+                banknifty_spot=64365.25,
+                options_legs=[],
+                swing_assets=[],
+                heavyweights=[],
+                data_source_label="KITE_REMOTE_MCP",
+                current_date_str="2026-12-11",
+                push_alert="ACTION: EXIT ICICIBANK | [10:00 AM] Nifty ₹25,943.90 | Options Net +₹101",
+                report_md="# test",
+                html_content="<p>html</p>",
+                out_md="x.md",
+                out_html="x.html",
+                latest_eval=None,
+                latest_forecast=None,
+                rolling_metrics=None,
+                pre_market_audit=None,
+                tech_bundle=None,
+                stock_decisions=[],
+            )
+        self.assertIn("args", sent, "send_milestone_report was never called")
+        subject = sent["args"][0]
+        self.assertTrue(subject.startswith("ACTION: EXIT ICICIBANK"), subject)
+        self.assertNotIn("NO ACTION", subject)
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).
