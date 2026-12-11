@@ -1208,6 +1208,127 @@ class ForecastEngine:
             "gap_challenger": cls._quantile_set(float(gap_challenger_pts or 0.0), spot * sig_garch * h_sqrt),
         }
 
+    @classmethod
+    def run_distribution_walkforward(
+        cls,
+        closes: List[float],
+        vix_series: Optional[List[float]] = None,
+        min_train: int = 90,
+    ) -> Dict[str, Any]:
+        """E4 (catalog, 2026-12-11): minimal real-data expanding-window
+        walk-forward over daily closes. At each step t>=min_train, issues
+        1-step quantile forecasts from ``forecast_move_quantiles`` (VIX-
+        implied baseline vs EWMA/HAR-RV/GARCH/blend) and scores pinball loss
+        across q05..q95 plus 90% interval coverage. Champion rule (WP-C/H):
+        requires n_oos>=250, loss-differential CI excluding 0 vs baseline,
+        and coverage within +/-3pts of nominal 90% — otherwise
+        NO_MODEL_BEATS_BASELINE is the honest result (learning stays off).
+        """
+        pair_levels = (("q05", 0.05), ("q25", 0.25), ("q50", 0.50), ("q75", 0.75), ("q95", 0.95))
+        models = ("vix_implied", "ewma", "har_rv", "garch_11", "blend_iv_rv")
+        clean = [float(c) for c in (closes or []) if c is not None and float(c) > 0]
+        n = len(clean)
+        result: Dict[str, Any] = {
+            "n_rows": n,
+            "n_oos": 0,
+            "per_model": {},
+            "champion": None,
+            "headline_allowed": False,
+            "outcome": "INSUFFICIENT_DATA",
+            "reliability_statement": "n/a",
+        }
+        if n < int(min_train) + 30:
+            result["reliability_statement"] = (
+                f"insufficient data: {n} rows (<{int(min_train) + 30} needed for a walk-forward)"
+            )
+            return result
+
+        vix_all = list(vix_series or [])
+        loss_sum = {m: 0.0 for m in models}
+        loss_diffs = {m: [] for m in models}  # per-step (model - baseline) pinball
+        covered = {m: 0 for m in models}
+        n_oos = 0
+        for t in range(int(min_train), n):
+            hist = clean[:t]
+            realized = clean[t] - clean[t - 1]
+            vix_t = None
+            if t < len(vix_all) and vix_all[t] is not None:
+                try:
+                    vix_t = float(vix_all[t])
+                except (TypeError, ValueError):
+                    vix_t = None
+            forecasts = cls.forecast_move_quantiles(clean[t - 1], vix_t, hist, horizon_days=1)
+            step_losses = {}
+            for m in models:
+                qs = forecasts.get(m) or {}
+                tot = 0.0
+                used = 0
+                for qk, lvl in pair_levels:
+                    if qk not in qs:
+                        continue
+                    diff = realized - float(qs[qk])
+                    tot += max(lvl * diff, (lvl - 1.0) * diff)
+                    used += 1
+                if used:
+                    step_losses[m] = tot / used
+                    loss_sum[m] += step_losses[m]
+                if "q05" in qs and "q95" in qs and float(qs["q05"]) <= realized <= float(qs["q95"]):
+                    covered[m] += 1
+            base = step_losses.get("vix_implied")
+            if base is not None:
+                for m in models:
+                    if m in step_losses:
+                        loss_diffs[m].append(step_losses[m] - base)
+            n_oos += 1
+
+        if n_oos == 0:
+            return result
+
+        def _ci95(diffs):
+            k = len(diffs)
+            if k < 2:
+                return (0.0, 0.0)
+            mean_d = sum(diffs) / k
+            var_d = sum((d - mean_d) ** 2 for d in diffs) / (k - 1)
+            se = math.sqrt(var_d / k) if var_d > 0 else 0.0
+            return (round(mean_d - 1.96 * se, 4), round(mean_d + 1.96 * se, 4))
+
+        per_model = {}
+        champion = None
+        best_key = None
+        for m in models:
+            ci = _ci95(loss_diffs[m]) if m != "vix_implied" else (0.0, 0.0)
+            cov = round(covered[m] / n_oos * 100.0, 2) if n_oos else None
+            per_model[m] = {
+                "pinball_loss": round(loss_sum[m] / n_oos, 4) if n_oos else None,
+                "coverage_90_pct": cov,
+                "loss_diff_vs_baseline": round(sum(loss_diffs[m]) / len(loss_diffs[m]), 4) if loss_diffs[m] else None,
+                "loss_diff_ci95": ci,
+            }
+            # WP-C champion rule: enough OOS, CI excludes 0 (upper < 0), coverage ~90±3.
+            if (m != "vix_implied" and n_oos >= 250 and ci[1] < 0.0
+                    and cov is not None and abs(cov - 90.0) <= 3.0):
+                if best_key is None or per_model[m]["pinball_loss"] < per_model[best_key]["pinball_loss"]:
+                    best_key = m
+        result["n_oos"] = n_oos
+        result["per_model"] = per_model
+        if best_key is not None:
+            champion = best_key
+            result["champion"] = champion
+            result["headline_allowed"] = True
+            result["outcome"] = f"CHAMPION:{champion}"
+            result["reliability_statement"] = (
+                f"champion {champion}: pinball {per_model[champion]['pinball_loss']} vs baseline "
+                f"{per_model['vix_implied']['pinball_loss']} over {n_oos} OOS days (CI excludes 0)"
+            )
+        else:
+            result["outcome"] = "NO_MODEL_BEATS_BASELINE"
+            result["reliability_statement"] = (
+                f"no model beats VIX-implied baseline under WP-C gates over {n_oos} OOS days "
+                f"({n} rows; champion needs >=250 OOS + CI<0 + coverage 90±3)"
+            )
+        return result
+
     @staticmethod
     def build_governance_scorecard(
         dist_backtest: Optional[Dict[str, Any]] = None,

@@ -4150,6 +4150,89 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertAlmostEqual(ctx2["NIFTY"]["max_pain_migration_today"], 0.0, places=1)
 
 
+    def test_121_e4_distribution_walkforward_honest_gates(self):
+        """Catalog E4 (2026-12-11): WP-C real-data walk-forward harness —
+        expanding-window pinball/coverage vs VIX-implied baseline; champion
+        ONLY under n_oos>=250 + CI<0 + coverage 90±3 (small-n wins do not
+        crown); governance scorecard reflects the honest outcome."""
+        import math
+        import random
+        import tempfile
+        from portfolio_manager import PortfolioManager
+        from forecast_engine import ForecastEngine
+
+        # Deterministic synthetic series: GBM-ish with vol clustering seed=7
+        rng = random.Random(7)
+        closes = [25000.0]
+        vixs = []
+        vol = 0.010
+        for _ in range(399):
+            vol = max(0.004, min(0.03, 0.92 * vol + 0.08 * abs(rng.gauss(0.0, 0.012))))
+            closes.append(closes[-1] * math.exp(rng.gauss(0.0, vol)))
+            vixs.append(round(vol * math.sqrt(252.0) * 100.0, 2))
+
+        wf = ForecastEngine.run_distribution_walkforward(closes, vixs, min_train=90)
+        self.assertEqual(wf["n_rows"], 400)
+        self.assertEqual(wf["n_oos"], 310)
+        self.assertEqual(set(wf["per_model"]),
+                         {"vix_implied", "ewma", "har_rv", "garch_11", "blend_iv_rv"})
+        for m, row in wf["per_model"].items():
+            self.assertGreater(row["pinball_loss"], 0.0, m)
+            self.assertTrue(0.0 <= row["coverage_90_pct"] <= 100.0, m)
+            self.assertEqual(len(row["loss_diff_ci95"]), 2, m)
+        # Baseline's own diff is identically zero
+        self.assertEqual(wf["per_model"]["vix_implied"]["loss_diff_vs_baseline"], 0.0)
+
+        # Champion honesty: allowed ONLY if all WP-C gates hold simultaneously
+        if wf["headline_allowed"]:
+            ch = wf["champion"]
+            self.assertIsNotNone(ch)
+            self.assertLess(wf["per_model"][ch]["loss_diff_ci95"][1], 0.0)
+            self.assertLessEqual(abs(wf["per_model"][ch]["coverage_90_pct"] - 90.0), 3.0)
+            self.assertLess(wf["per_model"][ch]["pinball_loss"],
+                            wf["per_model"]["vix_implied"]["pinball_loss"])
+        else:
+            self.assertEqual(wf["outcome"], "NO_MODEL_BEATS_BASELINE")
+            self.assertIn("no model beats", wf["reliability_statement"])
+
+        # Small-n: never a champion even if a challenger wins on pinball
+        wf_small = ForecastEngine.run_distribution_walkforward(closes[:150], vixs[:150], min_train=90)
+        self.assertEqual(wf_small["n_oos"], 60)
+        self.assertFalse(wf_small["headline_allowed"])
+        self.assertIsNone(wf_small["champion"])
+
+        # Insufficient rows: honest INSUFFICIENT_DATA, no exceptions
+        wf_tiny = ForecastEngine.run_distribution_walkforward(closes[:50], vixs[:50])
+        self.assertEqual(wf_tiny["outcome"], "INSUFFICIENT_DATA")
+        self.assertEqual(wf_tiny["n_oos"], 0)
+
+        # Governance scorecard integration: un-crowned -> learning stays OFF
+        sc = ForecastEngine.build_governance_scorecard(dist_backtest=wf_small)
+        self.assertFalse(sc["distribution_forecast"]["learning_enabled"])
+        self.assertFalse(sc["overall_learning_enabled"])
+
+        # Series reader: order + drop honesty on a temp DB
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "e4.db"))
+            pm.backfill_daily_market_snapshots(bars := [
+                {"trading_date": f"2026-01-{d:02d}", "nifty_open": 25000.0 + d,
+                 "nifty_high": 25100.0 + d, "nifty_low": 24900.0 + d,
+                 "nifty_close": 25000.0 + d, "india_vix": 14.0 + d * 0.1,
+                 "source": "BHAVCOPY_MCP"}
+                for d in range(1, 11)
+            ])
+            pm.record_daily_market_snapshot({
+                "trading_date": "2026-01-15", "nifty_close": None,
+                "source": "MISSING_GAP",
+            })
+            cs, vs, dropped = pm.get_daily_close_vix_series()
+            self.assertEqual(len(cs), 10)
+            self.assertEqual(len(vs), 10)
+            self.assertGreaterEqual(dropped, 1)
+            self.assertAlmostEqual(cs[0], 25001.0, places=2)
+            self.assertAlmostEqual(vs[0], 14.1, places=2)
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).

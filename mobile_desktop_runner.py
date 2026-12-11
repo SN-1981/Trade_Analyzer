@@ -3083,7 +3083,27 @@ def _run_phase_render_and_dispatch(
 ) -> None:
     """V-28: Assemble report (with H9 push-size retry), synthesize LLM commentary, write MD/JSON/HTML, and distribute alerts."""
     from forecast_engine import ForecastEngine
-    _gov_sc = ForecastEngine.build_governance_scorecard(horizon_stats=horizon_feedback_stats)
+    # E4 (catalog, 2026-12-11): WP-C real-data distribution walk-forward at the
+    # 20:45 overnight milestone over daily_market_snapshot closes/VIX. Cheap
+    # (~250 rows); feeds the governance scorecard honestly (champion only if
+    # >=250 OOS + CI<0 + coverage 90±3 — learning stays off until earned).
+    _dist_wf = None
+    if "08:45" in str(timestamp_str):
+        try:
+            _closes_wf, _vix_wf, _dropped_wf = portfolio.get_daily_close_vix_series()
+            _dist_wf = ForecastEngine.run_distribution_walkforward(_closes_wf, _vix_wf)
+            log_telemetry(
+                "DIST_WALKFORWARD",
+                f"n_rows={_dist_wf.get('n_rows')} n_oos={_dist_wf.get('n_oos')} "
+                f"outcome={_dist_wf.get('outcome')} champion={_dist_wf.get('champion')} "
+                f"(dropped_invalid={_dropped_wf})",
+            )
+        except Exception as _wf_exc:
+            _logger.debug("WP-C walk-forward skipped: %s", _wf_exc)
+            _dist_wf = None
+    _gov_sc = ForecastEngine.build_governance_scorecard(
+        dist_backtest=_dist_wf, horizon_stats=horizon_feedback_stats
+    )
     _settlement_ctx = None
     try:
         from exchange_specs import is_valid_expiry as _is_exp_sm, normalize_underlying as _norm_und_sm
@@ -3289,6 +3309,7 @@ def _run_phase_render_and_dispatch(
             portfolio.compute_chain_history_context(current_date_str)
             if "16:30" in str(timestamp_str) else {}
         ),
+        "distribution_walkforward": _dist_wf or {},
         "technical_indicators": tech_bundle,
         "options_greeks": portfolio_greeks,
         "derivatives_snapshot": snapshot_dict,
