@@ -61,6 +61,13 @@ def one_minute_primary_enabled() -> bool:
     return _env_flag("ENABLE_ONE_MINUTE_PRIMARY")
 
 
+def one_minute_email_inline_enabled() -> bool:
+    """PRIMARY body email-CSS inlining (Option B, 2026-12-10). Default ON
+    (PRIMARY itself is opt-in); set ENABLE_ONE_MINUTE_EMAIL_INLINE=false to
+    ship the raw one-minute document as the email body instead."""
+    return _env_flag("ENABLE_ONE_MINUTE_EMAIL_INLINE", default=True)
+
+
 def _render_module_path() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(here, "docs", "report-samples", "render_report.py")

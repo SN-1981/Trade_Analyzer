@@ -68,6 +68,7 @@
 | test_108 | Static undefined-name gate (`symtable`) — blocks `9638413`-class regressions |
 | test_109–test_113 | WP-A IV wiring, startup backfill guard (attempt-once), WP-G baseline compare, WP-F weekly digest, evening legacy slots non-runnable |
 | test_114–test_115 | Catalog E1 (snapshot-preferring close readers) & E2 (`volatility_context`/`macro_vix_regime` in `interval_kpis` JSON) |
+| test_116 | Option B email-safe CSS inlining for PRIMARY one-minute body (vars → light palette, class rules → inline `style=`, `<style>`/font stripped, disk untouched, kill-switch) |
 | test_one_minute_report.py | ENH-16 §7.1 one-minute view: flag gating, shadow gen, PRIMARY body replacement + fallback, dashboard route, distribute regression |
 | test_render_report.py | Sample-engine `parse/track/build` + CSP + first-interval `P=None` |
 | test_settlement_safety.py | ENH-17/V-54–V-56 settlement safety, CAS rules-as-data (incl. `SNAPSHOT_CLOSE` from `daily_market_snapshot`) |

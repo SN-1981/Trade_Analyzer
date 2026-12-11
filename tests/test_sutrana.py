@@ -3824,6 +3824,86 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_116_option_b_email_css_inlining(self):
+        """Option B (2026-12-10): PRIMARY email body is an email-safe inlined
+        copy of the one-minute document — CSS vars resolved to the LIGHT
+        palette, class rules expanded to inline style=, <style>/font <link>
+        removed, on-disk file untouched, kill-switch restores raw document.
+        Regression target: mail clients strip <style>, so the raw PRIMARY
+        body rendered un-themed (production renderer survives via inline
+        styles; the sample engine does not)."""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from bs4 import BeautifulSoup
+        import mobile_desktop_runner as mdr
+
+        sample = (
+            '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+            '<meta name="color-scheme" content="light dark">'
+            '<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&display=swap" rel="stylesheet">'
+            "<style>"
+            ":root{--bg:#eceff3;--card:#fff;--ink:#121a24;--gain:#0b7a5c}"
+            '@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--gain:#4cc9a0}}'
+            "body{margin:0;background:var(--bg);color:var(--ink)}"
+            ".card{background:var(--card);border:1px solid #dde2e9}"
+            ".v{background:#dff3ec;color:var(--gain)}"
+            ".v.w{background:#fdf0d6;color:#9a5b00}"
+            ".pg{color:var(--gain)}"
+            ".act p{margin:2px 0 0;color:#5b6776}"
+            ".fl{background:#fdf0d6;border-left:4px solid #9a5b00}"
+            ".fl p:last-child{margin:0}"
+            "</style></head><body><main>"
+            '<section class="card"><span class="v w">2 actions needed</span>'
+            '<h1 class="pg">+1,000</h1>'
+            '<div class="fl" style="background:var(--card);padding:11px"><p>first</p><p>last</p></div>'
+            '<div class="act"><div><b>X</b><p>body text</p></div></div>'
+            "</section></main></body></html>"
+        )
+
+        # 1. Inliner: vars/light palette resolved, style+font gone, cascade ok
+        out = mdr._inline_email_css(sample)
+        self.assertNotIn("var(--", out)
+        self.assertNotIn("<style", out.lower())
+        self.assertNotIn("fonts.g", out)
+        self.assertIn("background: #eceff3", out)          # body var(--bg)
+        self.assertIn("border: 1px solid #dde2e9", out)    # .card rule
+        self.assertIn("#0b7a5c", out)                      # light gain var
+        self.assertNotIn("#4cc9a0", out)                   # dark @media skipped
+        self.assertIn("2 actions needed", out)             # content preserved
+        soup = BeautifulSoup(out, "html.parser")
+        fl = soup.find("div", class_="fl")
+        self.assertIsNotNone(fl)
+        fl_style = fl.get("style") or ""
+        self.assertIn("background: #fff", fl_style)        # inline var() resolved...
+        self.assertIn("padding: 11px", fl_style)           # ...and inline wins over .fl rule
+        self.assertIn("border-left: 4px solid #9a5b00", fl_style)  # non-overridden rule kept
+        badge = soup.find("span", class_="v")
+        self.assertIn("background: #fdf0d6", badge.get("style") or "")  # .v.w beats .v
+        act_p = soup.select_one(".act p")
+        self.assertIn("margin: 2px 0 0", act_p.get("style") or "")      # descendant chain
+        last_p = soup.select_one(".fl p:last-child")
+        self.assertIn("margin: 0", last_p.get("style") or "")           # pseudo-class
+
+        # 2. Resolver seam: body inlined, disk file canonical, kill-switch raw
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            p = Path(td) / "interval_0930_live_one_minute.html"
+            p.write_text(sample, encoding="utf-8")
+            with patch.dict(os.environ, {"ENABLE_ONE_MINUTE_EMAIL_INLINE": "true"}):
+                body, _sz = mdr._resolve_one_minute_body(str(p))
+            self.assertIsNotNone(body)
+            self.assertNotIn("var(--", body)
+            self.assertNotIn("<style", body.lower())
+            self.assertEqual(p.read_text(encoding="utf-8"), sample)  # untouched
+            with patch.dict(os.environ, {"ENABLE_ONE_MINUTE_EMAIL_INLINE": "false"}):
+                raw_body, _sz2 = mdr._resolve_one_minute_body(str(p))
+            self.assertEqual(raw_body, sample)
+
+        # 3. Never raises / never mangles non-engine input
+        self.assertEqual(mdr._inline_email_css("not html at all <<<"), "not html at all <<<")
+        self.assertEqual(mdr._inline_email_css(""), "")
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).

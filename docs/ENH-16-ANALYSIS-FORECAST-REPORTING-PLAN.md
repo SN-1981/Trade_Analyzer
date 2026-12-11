@@ -198,6 +198,7 @@ The current path — `CanonicalReportAssembler.assemble_report()` → `report_ht
 ### Phase 5 — Cutover ✅ DONE (flag-gated; default OFF)
 - `ENABLE_ONE_MINUTE_PRIMARY=true` implies attach; **the one-minute HTML document becomes the email HTML body** (with a compact footer: event alerts + pointers to the attached full report). The production HTML is no longer embedded as the body in this mode — it remains attached (`interval_HHMM.md` + `.html`) and on disk exactly as before (disk/dashboard generation unchanged). The plain-text part always carries the full markdown report. If the one-minute file is missing/unreadable/oversized/not a full document, dispatch falls back to the production body + Phase-5 banner (`ONE_MINUTE_PRIMARY_FALLBACK`) — mail is never lost. Superseded 2026-12-10: the original Phase-5 behaviour (banner only, production body embedded).
 - CSP meta tag added to the sample engine (landed with Phase 1). Font/CDN behaviour in mail clients remains an operator check during the live shadow session.
+- **Option B — email-safe inlining ✅ DONE 2026-12-11 (`test_116`)**: mail clients strip `<style>` blocks/external fonts, so the raw PRIMARY body rendered un-themed in mail (the production renderer survives via inline `style=`; the sample engine relies on a `<style>` block + CSS vars). `_resolve_one_minute_body` now transforms a *copy* of the document via `_inline_email_css` (runner): light `:root` vars resolved to literal values, engine class rules expanded to inline `style=` (specificity → source-order cascade, existing inline styles win, `var(--x)` in pre-existing inlines also resolved), `<style>` + font `<link>` removed. `@media`/dark-scheme rules are skipped — email renders the file's canonical light theme. The on-disk file and the attached copy are untouched (browser rendering stays canonical); any transform failure returns the raw document. Kill-switch `ENABLE_ONE_MINUTE_EMAIL_INLINE=false` (default on; PRIMARY itself remains opt-in).
 - **Rollback at every phase = set the flag(s) off.** The production path was never altered, so rollback is instant and lossless.
 
 ### Flags (`.env`)
@@ -206,6 +207,7 @@ The current path — `CanonicalReportAssembler.assemble_report()` → `report_ht
 | `ENABLE_ONE_MINUTE_VIEW` | off | Shadow generation + sidecar per interval |
 | `ENABLE_ONE_MINUTE_ATTACH` | off | Also attach one-minute HTML to milestone emails (+ body note) |
 | `ENABLE_ONE_MINUTE_PRIMARY` | off | Implies attach; one-minute HTML replaces the email HTML body (production MD/HTML stay attached + on disk; plain text keeps full markdown) |
+| `ENABLE_ONE_MINUTE_EMAIL_INLINE` | **on** (when PRIMARY on) | Option B: PRIMARY body copy is CSS-inlined for mail clients (vars resolved, `<style>`/font link stripped); set `false` for the raw document. Attachment/disk always canonical |
 
 ### Tests & docs ✅ DONE
 - `tests/test_one_minute_report.py`: flag-off no-op, shadow generation (attach stays off), attach gating, first-interval `P=None`, corrupt predecessor tolerated, missing dir never raises, latest-file lookup, email note/attachment present-vs-absent (SMTP captured), dashboard button/route/`?view=` presence.
