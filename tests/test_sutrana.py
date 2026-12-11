@@ -4233,6 +4233,46 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertAlmostEqual(vs[0], 14.1, places=2)
 
 
+    def test_122_e8_second_source_probe_gate(self):
+        """Catalog E8 (2026-12-11): second backfill source is a gated probe,
+        not a fabricated fetcher. Gate off -> disabled detail, no network.
+        Gate on -> mocked urlopen drives reachable/unreachable honesty.
+        Never raises."""
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+
+        # Gate off (default): disabled, zero URLs tried, no network touched
+        with patch.dict(os.environ, {"ENABLE_NSE_ARCHIVE_BACKFILL": ""}, clear=False):
+            os.environ.pop("ENABLE_NSE_ARCHIVE_BACKFILL", None)
+            res = kms.probe_nse_archive_source(timeout=2)
+        self.assertFalse(res["reachable"])
+        self.assertEqual(res["urls_tried"], [])
+        self.assertIn("disabled", res["detail"])
+
+        # Gate on + endpoint answers 200 -> reachable
+        class _Resp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        with patch.dict(os.environ, {"ENABLE_NSE_ARCHIVE_BACKFILL": "true"}), \
+             patch("urllib.request.urlopen", return_value=_Resp()):
+            res2 = kms.probe_nse_archive_source(timeout=2)
+        self.assertTrue(res2["reachable"])
+        self.assertEqual(len(res2["urls_tried"]), 1)
+
+        # Gate on + all endpoints fail -> honest unreachable, all URLs tried
+        import urllib.error
+        with patch.dict(os.environ, {"ENABLE_NSE_ARCHIVE_BACKFILL": "true"}), \
+             patch("urllib.request.urlopen",
+                   side_effect=urllib.error.HTTPError("u", 404, "Not Found", None, None)):
+            res3 = kms.probe_nse_archive_source(timeout=2)
+        self.assertFalse(res3["reachable"])
+        self.assertEqual(len(res3["urls_tried"]), len(kms._NSE_ARCHIVE_PROBE_URLS))
+        self.assertIn("unreachable", res3["detail"])
+
+
     def test_108_no_undefined_names(self):
         """Static gate (2026-12-10 email104): zero undefined-name references across
         top-level modules, checked with stdlib symtable (proper lexical scoping).

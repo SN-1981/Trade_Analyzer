@@ -636,6 +636,60 @@ def fetch_multi_year_market_bars(years: int = 3, timeout: int = 15) -> List[Dict
     return [merged[k] for k in sorted(merged.keys())]
 
 
+# ---------------------------------------------------------------------------
+# E8 (catalog, 2026-12-11): second backfill source for years 2-3.
+# The Bhavcopy MCP caps get_index_history at ~12mo (~246 bars), so the
+# 750-row SLO accumulates via daily capture. Candidate public NSE archive
+# endpoints were probed live on 2026-12-11 (index-history API, archives
+# bhavcopy ZIP, indices/history) — all returned HTTP 404 from this machine,
+# so no second source is reachable today. This hook keeps the seam honest:
+# it probes reachability and reports; it NEVER fabricates bars. If a future
+# endpoint responds, parsing can be added behind the same gate.
+# Gate: ENABLE_NSE_ARCHIVE_BACKFILL=true (default off).
+# ---------------------------------------------------------------------------
+_NSE_ARCHIVE_PROBE_URLS = (
+    "https://www.nseindia.com/api/index_d_test",
+    "https://www.nseindia.com/api/indices/history?indexKey=50",
+)
+
+
+def probe_nse_archive_source(timeout: int = 10) -> Dict[str, Any]:
+    """E8: reachability probe for a second (pre-12mo) backfill source.
+    Returns {reachable, detail, urls_tried}. Never raises, never returns bars."""
+    import urllib.request as _urlreq
+
+    def _enabled() -> bool:
+        return os.getenv("ENABLE_NSE_ARCHIVE_BACKFILL", "").strip().lower() in ("true", "1", "yes")
+
+    if not _enabled():
+        return {
+            "reachable": False,
+            "detail": "disabled (ENABLE_NSE_ARCHIVE_BACKFILL off; second source unreachable, verified 2026-12-11)",
+            "urls_tried": [],
+        }
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/",
+    }
+    tried = []
+    for url in _NSE_ARCHIVE_PROBE_URLS:
+        tried.append(url)
+        try:
+            req = _urlreq.Request(url, headers=hdrs)
+            with _urlreq.urlopen(req, timeout=int(timeout)) as resp:
+                if getattr(resp, "status", 0) == 200:
+                    return {"reachable": True, "detail": f"HTTP 200 from {url}", "urls_tried": tried}
+        except Exception as exc:  # HTTPError/URLError/timeout — try next
+            _logger.debug("E8 archive probe failed %s: %s", url, exc)
+    return {
+        "reachable": False,
+        "detail": "all candidate NSE archive endpoints unreachable (see urls_tried); daily capture remains the growth path",
+        "urls_tried": tried,
+    }
+
+
 def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, float]:
     """
     Queries the official NSE Bhavcopy MCP server (https://mcp.nseindia.in/bhavcopy/cm/mcp)
