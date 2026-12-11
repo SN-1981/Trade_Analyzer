@@ -78,6 +78,9 @@ from trading_automation_engine import (
     CanonicalReportAssembler,
     dispatch_native_alert
 )
+
+# DB path constant (mirrors portfolio_manager.py)
+DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
 from report_html_renderer import convert_report_markdown_to_html, convert_file
 from kite_mcp_server import (
     connector as mcp_connector, 
@@ -1663,6 +1666,42 @@ def start_local_dashboard():
             clean = posixpath.normpath(urllib.parse.unquote(raw_path))
             # Normalise Windows separators and strip leading slash for name check
             clean_name = clean.lstrip("/").replace("\\", "/")
+
+            # Health/Readiness endpoints (P1 observability)
+            if clean_name == "health":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
+                return
+            if clean_name == "ready":
+                # Check critical dependencies
+                try:
+                    # Check DB accessibility
+                    import sqlite3
+                    with sqlite3.connect(DB_PATH, timeout=5) as conn:
+                        conn.execute("SELECT 1")
+                    # Check MCP bridge file
+                    bridge_ok = os.path.exists(MCP_BRIDGE_PATH)
+                    # Check runner lock
+                    lock_ok = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock"))
+                    
+                    if bridge_ok:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"status": "ready"}')
+                    else:
+                        self.send_response(503)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"status": "not_ready", "reason": "mcp_bridge_missing"}')
+                except Exception:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status": "not_ready", "reason": "check_failed"}')
+                return
 
             # ENH-16 §7.1 Phase 4: latest one-minute view shortcut.
             # Resolves to the newest *_one_minute.html under reports/.

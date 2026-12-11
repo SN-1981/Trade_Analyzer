@@ -22,6 +22,7 @@ from typing import Dict, Any, List, Optional, Callable, Tuple
 import urllib.request
 import urllib.error
 import http.cookiejar
+from circuit_breaker import CircuitBreaker, CircuitOpenError, MCP_CIRCUIT, NSE_CIRCUIT, KITE_CIRCUIT, with_circuit_breaker
 
 _logger = logging.getLogger("sutrana.mcp")
 
@@ -401,13 +402,24 @@ def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
     using `cm_get_live_indices` to fetch NIFTY 50, NIFTY BANK, and GIFT NIFTY (if present) quotes + OHLC.
     Returns {} if unreachable or timed out.
     """
-    payload = _call_remote_mcp_tool(
-        "https://mcp.nseindia.in/cmmkt/mcp",
-        "cm_get_live_indices",
-        {"group": "all", "nameFilter": "NIFTY"},
-        client_name="sutrana-nse-cmmkt",
-        timeout=timeout
-    )
+    def _call():
+        return _call_remote_mcp_tool(
+            "https://mcp.nseindia.in/cmmkt/mcp",
+            "cm_get_live_indices",
+            {"group": "all", "nameFilter": "NIFTY"},
+            client_name="sutrana-nse-cmmkt",
+            timeout=timeout
+        )
+    
+    try:
+        payload = NSE_CIRCUIT.call(_call)
+    except CircuitOpenError:
+        _logger.warning("NSE CM MCP circuit open, returning empty")
+        return {}
+    except Exception as e:
+        _logger.warning(f"NSE CM MCP call failed: {e}")
+        return {}
+
     if not isinstance(payload, dict):
         return {}
 
@@ -452,28 +464,41 @@ def query_nse_gift_nifty_mcp(timeout: int = 6) -> Optional[float]:
     ENH-06: Queries NSE Capital Market MCP for GIFT NIFTY quote, falling back to
     mcp_live_feed.json if present. Returns float price or None.
     """
-    try:
-        payload = _call_remote_mcp_tool(
+    def _call():
+        return _call_remote_mcp_tool(
             "https://mcp.nseindia.in/cmmkt/mcp",
             "cm_get_live_indices",
             {"group": "all", "nameFilter": "GIFT"},
             client_name="sutrana-nse-gift",
             timeout=timeout
         )
-        if isinstance(payload, dict):
-            indices_groups = payload.get("indices", {})
-            if isinstance(indices_groups, dict):
-                for items in indices_groups.values():
-                    if not isinstance(items, list):
-                        continue
-                    for item in items:
-                        if isinstance(item, dict) and "GIFT" in str(item.get("indexName", "")).upper():
-                            last = item.get("last")
-                            if last is not None:
-                                return float(last)
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as _e:
-        _logger.debug("quote fallback read skipped: %s", _e)
+    
+    try:
+        payload = NSE_CIRCUIT.call(_call)
+    except CircuitOpenError:
+        _logger.debug("NSE Gift Nifty circuit open, using fallback")
+        return _fallback_gift_nifty()
+    except Exception as e:
+        _logger.debug(f"NSE Gift Nifty call failed, using fallback: {e}")
+        return _fallback_gift_nifty()
 
+    if isinstance(payload, dict):
+        indices_groups = payload.get("indices", {})
+        if isinstance(indices_groups, dict):
+            for items in indices_groups.values():
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and "GIFT" in str(item.get("indexName", "")).upper():
+                        last = item.get("last")
+                        if last is not None:
+                            return float(last)
+    
+    return _fallback_gift_nifty()
+
+
+def _fallback_gift_nifty() -> Optional[float]:
+    """Fallback to bridge data when NSE MCP is unavailable."""
     bridge = read_mcp_bridge_data(max_age_sec=None)
     if isinstance(bridge, dict) and bridge.get("gift_nifty") is not None:
         try:
@@ -491,56 +516,63 @@ def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeo
     using `get_index_history` to fetch daily closing prices (60-120+ bars) for Hurst / Pring / sigma_gap.
     Returns ascending list of daily close floats, or [] gracefully on failure.
     """
-    try:
-        payload = _call_remote_mcp_tool(
+    def _call():
+        return _call_remote_mcp_tool(
             "https://mcp.nseindia.in/bhavcopy/cm/mcp",
             "get_index_history",
             {"indexName": index_name, "months": int(months), "endDate": "today"},
             client_name="sutrana-nse-bhavcopy-hist",
             timeout=timeout
         )
-        if not isinstance(payload, dict):
-            return []
+    
+    try:
+        payload = NSE_CIRCUIT.call(_call)
+    except CircuitOpenError:
+        _logger.debug("NSE Bhavcopy index history circuit open, returning empty")
+        return []
+    except Exception as e:
+        _logger.debug(f"NSE Bhavcopy index history call failed: {e}")
+        return []
 
-        rows = (
-            payload.get("history")
-            or payload.get("data")
-            or payload.get("records")
-            or payload.get("rows")
-            or []
+    if not isinstance(payload, dict):
+        return []
+
+    rows = (
+        payload.get("history")
+        or payload.get("data")
+        or payload.get("records")
+        or payload.get("rows")
+        or []
+    )
+    if not isinstance(rows, list):
+        return []
+
+    dated_closes: List[tuple] = []
+    raw_closes: List[float] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        close_raw = item.get("close") if item.get("close") is not None else (
+            item.get("Close") if item.get("Close") is not None else item.get("closingValue")
         )
-        if not isinstance(rows, list):
-            return []
-
-        dated_closes: List[tuple] = []
-        raw_closes: List[float] = []
-        for item in rows:
-            if not isinstance(item, dict):
-                continue
-            close_raw = item.get("close") if item.get("close") is not None else (
-                item.get("Close") if item.get("Close") is not None else item.get("closingValue")
-            )
-            if close_raw is None:
-                continue
-            try:
-                c_val = float(str(close_raw).replace(",", "").strip())
-            except (TypeError, ValueError):
-                continue
-            if c_val <= 0:
-                continue
-            dt_str = str(item.get("date") or item.get("Date") or item.get("historicalDate") or "").strip()
-            if dt_str:
-                dated_closes.append((dt_str, c_val))
-            else:
-                raw_closes.append(c_val)
+        if close_raw is None:
+            continue
+        try:
+            c_val = float(str(close_raw).replace(",", "").strip())
+        except (TypeError, ValueError):
+            continue
+        if c_val <= 0:
+            continue
+        dt_str = str(item.get("date") or item.get("Date") or item.get("historicalDate") or "").strip()
+        if dt_str:
+            dated_closes.append((dt_str, c_val))
+        else:
+            raw_closes.append(c_val)
 
         if dated_closes:
             dated_closes.sort(key=lambda x: x[0])
             return [c for _, c in dated_closes]
         return raw_closes
-    except (OSError, ValueError, TypeError, KeyError) as _e:
-        _logger.debug("query_nse_index_history failed: %s", _e)
-        return []
 
 
 def query_nse_index_ohlc_bars(index_name: str = "Nifty 50", months: int = 36, timeout: int = 15) -> List[Dict[str, Any]]:
@@ -824,7 +856,18 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     Returns a dict mapping instrument -> last_price (e.g. {'NSE:RELIANCE': 1366.7, ...}).
     Returns {} if connection fails, times out, or authentication is missing.
     """
-    data_obj = _query_kite_remote_mcp_raw("ltp", instruments, timeout=max(timeout, 15))
+    def _call():
+        return _query_kite_remote_mcp_raw("ltp", instruments, timeout=max(timeout, 15))
+    
+    try:
+        data_obj = KITE_CIRCUIT.call(_call)
+    except CircuitOpenError:
+        _logger.warning("Kite MCP circuit open, returning empty")
+        return {}
+    except Exception as e:
+        _logger.warning(f"Kite MCP call failed: {e}")
+        return {}
+    
     out: Dict[str, float] = {}
     for inst, quote in data_obj.items():
         if isinstance(quote, dict) and "last_price" in quote:

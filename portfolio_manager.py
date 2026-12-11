@@ -21,7 +21,8 @@ import sqlite3
 import argparse
 import logging
 from datetime import datetime, date, timezone, timedelta
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Iterator
+from contextlib import contextmanager
 
 _logger = logging.getLogger("sutrana.portfolio")
 
@@ -98,6 +99,27 @@ class PortfolioManager:
         # Wait up to 30s for locks to clear (V-64)
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """
+        Context manager for explicit transactions with automatic rollback on error.
+        Usage:
+            with portfolio.transaction() as conn:
+                conn.execute("INSERT ...")
+                conn.execute("UPDATE ...")
+            # auto-commits on success, rolls back on exception
+        """
+        conn = self._get_connection()
+        try:
+            conn.execute("BEGIN")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _backup_dir(self) -> str:
         """Directory for timestamped DB backups (gitignored backups/)."""
