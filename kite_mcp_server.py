@@ -114,6 +114,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     chain_box = [None]
 
     def _chain_worker():
+        proc = None
         try:
             cmd = ["cmd.exe", "/c", "npx.cmd", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"] if os.name == "nt" else ["npx", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"]
             proc = subprocess.Popen(
@@ -139,18 +140,6 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             proc.stdin.flush()
             line1 = proc.stdout.readline()
             if not line1:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except (OSError, AttributeError) as _e:
-                    _logger.debug("proc.terminate skipped: %s", _e)
-                except subprocess.TimeoutExpired:
-                    _logger.debug("proc.terminate timed out; killing")
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except (OSError, AttributeError) as _e2:
-                        _logger.debug("proc.kill skipped: %s", _e2)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -173,19 +162,6 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             proc.stdin.flush()
 
             line2 = proc.stdout.readline()
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except (OSError, AttributeError) as _e:
-                _logger.debug("proc.terminate skipped: %s", _e)
-            except subprocess.TimeoutExpired:
-                _logger.debug("proc.terminate timed out; killing")
-                try:
-                    proc.kill()
-                    proc.wait(timeout=3)
-                except (OSError, AttributeError) as _e2:
-                    _logger.debug("proc.kill skipped: %s", _e2)
-
             if not line2:
                 return
 
@@ -207,6 +183,25 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             chain_box[0] = res
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as _e:
             _logger.debug("option chain parse skipped: %s", _e)
+        finally:
+            # Guaranteed subprocess cleanup
+            if proc is not None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     import threading
     t = threading.Thread(target=_chain_worker, daemon=True)
@@ -734,6 +729,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
     result_box: Dict[str, Any] = {}
 
     def _worker():
+        proc = None
         try:
             cmd = ["cmd.exe", "/c", "npx.cmd", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"] if os.name == "nt" else ["npx", "-y", "mcp-remote", "https://mcp.kite.trade/mcp"]
             proc = subprocess.Popen(
@@ -760,18 +756,6 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
 
             line1 = proc.stdout.readline()
             if not line1:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except (OSError, AttributeError) as _e:
-                    _logger.debug("proc.terminate skipped: %s", _e)
-                except subprocess.TimeoutExpired:
-                    _logger.debug("proc.terminate timed out; killing")
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except (OSError, AttributeError) as _e2:
-                        _logger.debug("proc.kill skipped: %s", _e2)
                 return
 
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -793,19 +777,6 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
             proc.stdin.flush()
 
             line2 = proc.stdout.readline()
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except (OSError, AttributeError) as _e:
-                _logger.debug("proc.terminate skipped: %s", _e)
-            except subprocess.TimeoutExpired:
-                _logger.debug("proc.terminate timed out; killing")
-                try:
-                    proc.kill()
-                    proc.wait(timeout=3)
-                except (OSError, AttributeError) as _e2:
-                    _logger.debug("proc.kill skipped: %s", _e2)
-
             if not line2:
                 return
 
@@ -820,6 +791,24 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
                 result_box.update(data_obj)
         except (ValueError, TypeError, KeyError) as _e:
             _logger.debug("kite quote dict update skipped: %s", _e)
+        finally:
+            if proc is not None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     import threading
     t = threading.Thread(target=_worker, daemon=True)
