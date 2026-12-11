@@ -213,12 +213,21 @@ class InterIntervalFeedbackLoop:
                 decay_sum += ((prev_p - curr_p) / prev_p) * 100.0
                 active_legs += 1
         avg_decay = round(decay_sum / active_legs, 2) if active_legs > 0 else 0.0
+        if active_legs == 0:
+            # No measurable leg (no prev_prem) is MISSING evidence, not adverse
+            # evidence (2026-12-11 decay split, ENH-16 §7.4): previously this
+            # fell through to PREMIUM_EXPANSION and fed the width streak.
+            return avg_decay, "NO_DECAY_DATA", "No leg with measurable prev->curr premium this slice; decay unmeasured."
         if avg_decay >= 5.0:
             return avg_decay, "ACCELERATED_DECAY", f"Premium melting rapidly ({avg_decay:+.2f}% vs [4.0%-5.0%] target band). Gamma risk contained."
         if avg_decay >= 4.0:
             return avg_decay, "TARGET_VELOCITY_MET", f"Premium decay exactly on institutional schedule ({avg_decay:+.2f}% per slice)."
         if avg_decay > 0.0:
             return avg_decay, "SLOWER_DECAY", f"Sub-target theta velocity ({avg_decay:+.2f}%). Volatility absorption underway."
+        if avg_decay == 0.0:
+            # Measured flat (premiums unchanged this slice) is its own verdict:
+            # it must reset the expansion streak, not increment it (2026-12-11).
+            return avg_decay, "FLAT_NO_PREMIUM_CHANGE", "Premiums unchanged this slice (+0.00%); measured flat, no expansion evidence."
         return avg_decay, "PREMIUM_EXPANSION", f"Premiums expanding ({avg_decay:+.2f}%). Gamma pressure or directional drift observed."
 
     @staticmethod
@@ -684,9 +693,18 @@ class InterIntervalFeedbackLoop:
 
         curr_verdict = str(feedback.get("decay_verdict", ""))
         prev_verdict = str(prior_fb.get("decay_verdict", ""))
+        # Decay split (2026-12-11, ENH-16 §7.4): only GENUINE negative decay
+        # (PREMIUM_EXPANSION) increments the streak. Measured-flat resets it
+        # (strict-consecutive semantics: expand->flat->expand restarts at 1).
+        # NO_DECAY_DATA (unmeasured slice) HOLDS the previous streak — missing
+        # evidence must neither fabricate nor erase genuine prior evidence.
+        # Other verdicts (positive decay) reset. Realized-loss widening below
+        # is unaffected.
         if curr_verdict == "PREMIUM_EXPANSION":
             prev_streak = int(prev_sh.get("premium_expansion_streak", 1 if prev_verdict == "PREMIUM_EXPANSION" else 0) or 0)
             streak = prev_streak + 1
+        elif curr_verdict == "NO_DECAY_DATA":
+            streak = int(prev_sh.get("premium_expansion_streak", 1 if prev_verdict == "PREMIUM_EXPANSION" else 0) or 0)
         else:
             streak = 0
 
