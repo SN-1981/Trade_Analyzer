@@ -284,15 +284,15 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an isolated, deterministic unit test suite (**188/188 tests passing** across `tests/test_sutrana.py`, `tests/test_one_minute_report.py`, `tests/test_render_report.py`, `tests/test_settlement_safety.py`, and `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
+SuTrAna includes an isolated, deterministic unit test suite (**189/189 tests passing** across `tests/test_sutrana.py`, `tests/test_one_minute_report.py`, `tests/test_render_report.py`, `tests/test_settlement_safety.py`, and `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
 
 ```powershell
 python -m pytest tests/ -q
 ```
 
-**Test Coverage (`test_01`–`test_126` + one-minute/render/settlement suites):**
+**Test Coverage (`test_01`–`test_127` + one-minute/render/settlement suites):**
 * `test_75`–`test_101`: run-interval smoke (`test_75`), live VIX ingestion (`test_76`), VIX-enhanced bands/width (`test_77`), Kite OHLC (`test_78`), ENH-14/15/16 WP-A..WP-H (`test_79`–`test_101`).
-* `test_102`–`test_126`: scheduler symbols, stale-feed withholding, CAS labels/mechanics, runner lock, `atomic_write_json`, undefined-name gate (`test_108`), WP-A IV/backfill wiring, WP-G/WP-F wiring, evening-slot gate, catalog E1/E2 (`test_114`–`test_115`), Option B email CSS inlining (`test_116`), scheduler resume guard (`test_117`), catalog E3/E5/E7 (`test_118`–`test_119`), E6 chain history (`test_120`), E4 WP-C walk-forward (`test_121`), E8 second-source probe (`test_122`), protocol cluster 2026-12-11 (live-session guard, subject headline, banner/feed honesty, single-line logging + sparse heartbeat: `test_123`–`test_126`).
+* `test_102`–`test_127`: scheduler symbols, stale-feed withholding, CAS labels/mechanics, runner lock, `atomic_write_json`, undefined-name gate (`test_108`), WP-A IV/backfill wiring, WP-G/WP-F wiring, evening-slot gate, catalog E1/E2 (`test_114`–`test_115`), Option B email CSS inlining (`test_116`), scheduler resume guard (`test_117`), catalog E3/E5/E7 (`test_118`–`test_119`), E6 chain history (`test_120`), E4 WP-C walk-forward (`test_121`), E8 second-source probe (`test_122`), protocol cluster 2026-12-11 (live-session guard, subject headline, banner/feed honesty, single-line logging + sparse heartbeat: `test_123`–`test_126`), decay-verdict split (`test_127`).
 * `test_01`–`test_04`: Holiday calendar integrity (`holidays_2026.json`), IST trading days counter, 2026 NSE lot sizes (`Nifty=65`, `Bank Nifty=30`), and `<200B` push alert ceiling.
 * `test_05`–`test_20`: Portfolio baskets, first-class options schema, multi-MCP failover, top-10 tables, LLM telemetry, inter-interval feedback, startup seeding, email triggers, technicals, Greeks, derivatives surface, Fibonacci adaptive thresholds, forecast learning, and WAL SQLite migration.
 * `test_21`–`test_38`: `09:10 AM` equilibrium convergence, triangulated confluence, dynamic proximity, proactive roll & realized ledger, orderbook depth/VIX/breadth, forecast ledger pollution guard, Gann breakout override, OLS activation, live Kite Option Chain OI, expiry auto-settlement, forward strike forecast + containment loop, `STOCK_FNO` derivatives, and Swing `NEW_ENTRY` / Stage-2 exit.

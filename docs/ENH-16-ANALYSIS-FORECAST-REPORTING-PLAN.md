@@ -241,4 +241,36 @@ Full map of the four WP-A tables × analyses × cadence × surfaces, plus ranked
 
 ---
 
+## 7.4 Protocol Hardening & Decay-Verdict Split (2026-12-11)
+
+Triggered by the 2026-12-11 OS-suspend incident (laptop suspended ~4.5h; on resume the scheduler burst through every stale slice, including live book mutations under stale labels). Log review of 10-11 Dec exposed a **protocol cluster** — each item violated a stated desk protocol while unit tests stayed green (the §7.2 lesson again: seam tests or it didn't happen):
+
+| Violation | Evidence | Fix |
+|---|---|---|
+| Stale slices mutated the book (put roll + harvest under "09:02" at 15:15) | Defense phase keyed off `is_trading_day` only, never wall clock | `_is_live_session_window()` (09:15–15:45 IST) gates all three defense mutation paths (`test_123`) |
+| Email subject `NO ACTION` while push said `ACTION: EXIT …` | `action_headline` existed in `build_email_subject` but distribute never passed it | Headline derived from `push_alert`, threaded through (`test_124`, distribute-seam) |
+| Silent >120 s scheduler waits (indistinguishable from hang) | Deliberate no-heartbeat branch | Sparse ~15-min `HEARTBEAT` in that branch (`test_126`) |
+| Banner 🟢 OPEN at 07:15 pre-open; "Live Streamed Feed" on 629 m-old tape; banner clock captured before the ~89 s bridge refresh | `is_trading_day`-only badge; feed-age-blind label; `main()` ordering | PRE-OPEN/POST-CLOSE badges; session+age-aware label; clock re-read after refresh (`test_125`) |
+| Duplicate bare `[LLM_GEMINI_FAIL]` log lines | `LLMMarketAnalyst._log` printed *and* called the injected logger | Emit only through the injected logger (`test_126`) |
+| Suspend resume bursts through stale slices | `now >= trigger` latch fired every elapsed slice | `RESUME_SKIP` guard (>10 min stale non-critical skipped; critical tags still run) — `test_117` |
+
+### Decay-verdict split (`interval_feedback_loop.py`, `test_127`)
+
+`_compute_decay_velocity` previously classified **everything not positively decaying** as `PREMIUM_EXPANSION` — including measured-flat slices (`avg_decay == 0.0`, e.g. frozen quotes during the suspend burst) and slices with no measurable leg (`active_legs == 0` → default 0.0). `evaluate_self_healing_feedback` incremented `premium_expansion_streak` on that verdict, so ≥2 flat/no-data slices phantom-widened `width_scale` 1.15→1.30 (live evidence: `streak=9` on `+0.00%` slices in `current_interval.json`, 2026-12-11).
+
+**Semantics now (operator-approved split):**
+
+| Verdict | Condition | Streak | Width effect |
+|---|---|---|---|
+| `PREMIUM_EXPANSION` | measured `avg_decay < 0` (premiums rose) | **increments** | widens at ≥2 (unchanged) |
+| `FLAT_NO_PREMIUM_CHANGE` | measured `avg_decay == 0.0` | **resets to 0** (strict-consecutive) | none from streak |
+| `NO_DECAY_DATA` | no leg with usable `prev_prem` | **holds previous streak** | unchanged (held streak may keep prior widening) |
+| `SLOWER_DECAY` / `TARGET_VELOCITY_MET` / `ACCELERATED_DECAY` | positive decay | resets | none from streak |
+
+Realized-loss widening (`realized_fno_net < 0 → 1.30`) is untouched, as are leg-level directives (none read the verdict).
+
+**Rationale / risks accepted:** measured-flat is neutral evidence and must not fabricate adverse evidence; missing evidence must neither fabricate nor erase genuine prior evidence (hence hold, not reset — the masked-expansion risk during frozen quotes is covered by the held streak + realized-loss path + feed-outage alerts). Classification uses the 2dp-rounded `avg_decay` (boundary error <0.005%/slice, negligible). Per-leg offsetting decays can still average to flat (pre-existing; per-leg streaks would be a larger change — deferred). Flat frozen quotes remain a feed-staleness problem addressed by `data_outage`/`VIX_STALE` alerts, not by this verdict.
+
+---
+
 ## 8. Guardrails
