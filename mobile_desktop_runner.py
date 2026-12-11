@@ -97,11 +97,13 @@ try:
         generate_for_interval as _one_minute_generate,
         one_minute_attach_enabled as _one_minute_attach_enabled,
         one_minute_primary_enabled as _one_minute_primary_enabled,
+        one_minute_email_inline_enabled as _one_minute_email_inline_enabled,
     )
 except Exception:  # pragma: no cover - defensive
     _one_minute_generate = None
     _one_minute_attach_enabled = None
     _one_minute_primary_enabled = None
+    _one_minute_email_inline_enabled = None
 
 PORT = 8080
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
@@ -1143,6 +1145,202 @@ def _send_mime_with_retries(
         raise last_exc
 
 
+# ---------------------------------------------------------------------------
+# Option B (2026-12-10): email-safe inlining of the one-minute PRIMARY body.
+# Mail clients strip <style> blocks and external fonts, so the raw document
+# rendered un-themed in mail even though the attached file (opened in a
+# browser) looked perfect. This transforms a COPY of the document for the
+# HTML body part only — the on-disk file and the attachment stay canonical.
+# Light palette only: the file's :root light vars are resolved to hex values;
+# @media / dark-scheme rules are skipped (email renders the light theme).
+# Supported selectors cover the sample engine's full vocabulary (probed on
+# real output): *, tag, .cls, .a.b, tag.cls, one-level descendant chains,
+# :first-of-type / :last-child / :first-child. Cascade: specificity, then
+# source order; pre-existing inline style= always wins. Any failure returns
+# the original text so the previous behaviour is never made worse.
+# ---------------------------------------------------------------------------
+_EMAIL_INLINE_SKIP_PROPS = {"box-sizing", "scroll-padding-top"}
+
+
+def _parse_css_declarations(block: str) -> dict:
+    decls = {}
+    for part in str(block or "").split(";"):
+        if ":" not in part:
+            continue
+        prop, _, val = part.partition(":")
+        prop, val = prop.strip().lower(), val.strip()
+        if prop and val:
+            decls[prop] = val
+    return decls
+
+
+def _resolve_css_vars(value: str, palette: dict) -> str:
+    def _sub(m):
+        inner = m.group(1)
+        name, _, fallback = inner.partition(",")
+        name = name.strip()
+        if name in palette:
+            return palette[name]
+        return fallback.strip() if fallback.strip() else m.group(0)
+    return re.sub(r"var\(\s*([^()]*)\)", _sub, str(value))
+
+
+def _css_simple_selector(el, token: str) -> bool:
+    """Match one compound token (tag/.cls/pseudo mix) against an element."""
+    tag = None
+    classes = []
+    pseudos = []
+    pos = 0
+    m = re.match(r"^(\*|[a-zA-Z][\w-]*)", token)
+    if m:
+        if m.group(1) != "*":
+            tag = m.group(1).lower()
+        pos = m.end()
+    for mm in re.finditer(r"([.:])([\w-]+)", token[pos:]):
+        if mm.group(1) == ".":
+            classes.append(mm.group(2))
+        else:
+            pseudos.append(mm.group(2))
+    if tag is not None and el.name != tag:
+        return False
+    el_classes = el.get("class") or []
+    if any(c not in el_classes for c in classes):
+        return False
+    for pseudo in pseudos:
+        sibs = [s for s in el.parent.children if getattr(s, "name", None)] if el.parent else []
+        if pseudo == "first-child":
+            if not sibs or sibs[0] is not el:
+                return False
+        elif pseudo == "last-child":
+            if not sibs or sibs[-1] is not el:
+                return False
+        elif pseudo == "first-of-type":
+            same = [s for s in sibs if s.name == el.name]
+            if not same or same[0] is not el:
+                return False
+        elif pseudo == "last-of-type":
+            same = [s for s in sibs if s.name == el.name]
+            if not same or same[-1] is not el:
+                return False
+        else:
+            return False  # unsupported pseudo: rule never matches
+    return True
+
+
+def _css_selector_matches(el, selector: str) -> bool:
+    tokens = selector.split()
+    if not tokens or not _css_simple_selector(el, tokens[-1]):
+        return False
+    # Descendant chain (the engine uses single-level ".x tag" / ".x .y");
+    # walking up for each token in order handles those.
+    ancestor = el.parent
+    for token in reversed(tokens[:-1]):
+        found = None
+        while ancestor is not None and getattr(ancestor, "name", None):
+            if _css_simple_selector(ancestor, token):
+                found = ancestor
+                break
+            ancestor = ancestor.parent
+        if found is None:
+            return False
+        ancestor = found.parent
+    return True
+
+
+def _css_specificity(selector: str) -> tuple:
+    ids = selector.count("#")
+    classes = selector.count(".") + selector.count(":")
+    tags = sum(1 for t in selector.split() if re.match(r"^(\*|[a-zA-Z])", t) and not t.startswith(("*", ".")))
+    return (ids, classes, tags)
+
+
+def _inline_email_css(html_text: str) -> str:
+    """Transform one-minute HTML into an email-safe variant (see banner above).
+    Never raises; returns the input unchanged on any problem."""
+    try:
+        from bs4 import BeautifulSoup
+    except Exception:  # pragma: no cover - bs4 ships with the engine
+        return html_text
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+        style_tags = soup.find_all("style")
+        if not style_tags and "var(--" not in html_text:
+            return html_text
+        css = "\n".join(str(s.get_text()) for s in style_tags)
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+
+        # Tokenise into flat rules, skipping @-blocks (@media etc.).
+        flat_rules = []  # (selector_text, declarations_text)
+        i, n = 0, len(css)
+        while i < n:
+            j = css.find("{", i)
+            if j < 0:
+                break
+            prelude = css[i:j].strip()
+            depth, k = 1, j + 1
+            while k < n and depth:
+                if css[k] == "{":
+                    depth += 1
+                elif css[k] == "}":
+                    depth -= 1
+                k += 1
+            body_css = css[j + 1:k - 1]
+            if prelude.startswith("@"):
+                pass  # @media/@supports etc.: email gets the light base theme
+            elif prelude:
+                flat_rules.append((prelude, body_css))
+            i = k
+
+        # Light palette from plain :root rules only (dark overrides live in
+        # @media blocks or [data-theme] selectors — both excluded here).
+        palette = {}
+        for sel_text, body_css in flat_rules:
+            for one in sel_text.split(","):
+                if one.strip() == ":root":
+                    for prop, val in _parse_css_declarations(body_css).items():
+                        if prop.startswith("--"):
+                            palette[prop] = val
+
+        rules = []  # (specificity, source_index, selector, decls)
+        for idx, (sel_text, body_css) in enumerate(flat_rules):
+            decls = {p: v for p, v in _parse_css_declarations(body_css).items()
+                     if not p.startswith("--") and p not in _EMAIL_INLINE_SKIP_PROPS}
+            if not decls:
+                continue
+            for one in sel_text.split(","):
+                one = one.strip()
+                if not one or one == ":root" or one.startswith(":root["):
+                    continue
+                rules.append((_css_specificity(one), idx, one, decls))
+
+        for el in soup.find_all(True):
+            if el.name in ("style", "script", "meta", "link", "title"):
+                continue
+            merged = {}
+            for _spec, _idx, sel, decls in sorted(rules, key=lambda r: (r[0], r[1])):
+                if _css_selector_matches(el, sel):
+                    merged.update(decls)
+            existing = _parse_css_declarations(el.get("style") or "")
+            merged.update(existing)  # inline style= always wins
+            if merged:
+                el["style"] = "; ".join(
+                    f"{p}: {_resolve_css_vars(v, palette)}" for p, v in merged.items()
+                )
+
+        for s in style_tags:
+            s.decompose()
+        for lnk in soup.find_all("link"):
+            href = str(lnk.get("href") or "")
+            if "fonts.g" in href or "stylesheet" in str(lnk.get("rel") or []):
+                lnk.decompose()
+        out = str(soup)
+        if "var(--" in out or "<style" in out.lower():
+            return html_text  # incomplete transform: keep original behaviour
+        return out
+    except Exception:
+        return html_text
+
+
 def _resolve_one_minute_body(one_minute_attachment):
     """Read the one-minute HTML for PRIMARY body use. Returns (html_str, size) or (None, reason).
 
@@ -1164,6 +1362,14 @@ def _resolve_one_minute_body(one_minute_attachment):
         return None, f"decode failed: {_e}"
     if "<html" not in text.lower() or "<body" not in text.lower():
         return None, "not a full HTML document (missing <html>/<body>)"
+    # Option B (2026-12-10): PRIMARY body is an email-safe inlined copy.
+    # The attachment is re-read from disk separately and stays canonical.
+    if _one_minute_email_inline_enabled is not None:
+        try:
+            if _one_minute_email_inline_enabled():
+                text = _inline_email_css(text)
+        except Exception as _inline_exc:  # inlining must never break dispatch
+            _logger.debug("email CSS inlining skipped: %s", _inline_exc)
     return text, len(raw)
 
 
@@ -1279,10 +1485,13 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
     if _om_primary_html is not None:
         # --- Replacement mode: one-minute document is the HTML body. ---
         _foot_parts = []
+        # Explicit colour/size: with Option-B inlining the .sub class rule no
+        # longer exists in the body, so the footer must style itself.
+        _foot_style = ' style="margin-top:8px;color:#5b6776;font-size:13px"'
         if _alert_text:
-            _foot_parts.append(f'<p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>')
+            _foot_parts.append(f'<p{_foot_style}><b>Event Alerts:</b> {_alert_text}</p>')
         _foot_parts.append(
-            '<p class="sub" style="margin-top:8px"><b>One-Minute View (primary):</b> '
+            f'<p{_foot_style}><b>One-Minute View (primary):</b> '
             f'this body is the attached {_om_name}; the full production report is attached as '
             f'{", ".join(_attach_names_hint) or "the .md/.html attachments"}.</p>'
         )
