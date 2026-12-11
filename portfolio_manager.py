@@ -3263,6 +3263,29 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
+    def get_iv_snapshot_history(
+        self, underlying: str = "NIFTY", horizon_tag: str = "W0", limit: int = 252,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> List[float]:
+        """E7 (catalog, 2026-12-11): chronological ATM-IV history for one
+        underlying/horizon — feeds the true IV percentile (vs VIX percentile).
+        Ascending order; only positive atm_iv values."""
+        und = normalize_underlying(underlying)
+        htag = str(horizon_tag or "W0").upper()
+
+        def _run(c: sqlite3.Connection) -> List[float]:
+            rows = c.execute(
+                "SELECT atm_iv FROM iv_snapshot WHERE underlying = ? AND horizon_tag = ? "
+                "AND atm_iv IS NOT NULL AND atm_iv > 0 ORDER BY trading_date ASC, timestamp ASC LIMIT ?",
+                (und, htag, int(limit)),
+            ).fetchall()
+            return [float(r[0]) for r in rows]
+
+        if conn is not None:
+            return _run(conn)
+        with self._get_connection() as c:
+            return _run(c)
+
     def record_chain_summary(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
         """Persists per-expiry option chain summary (PCR, max pain, walls, net GEX)."""
         now_ist = datetime.now(IST_OFFSET)

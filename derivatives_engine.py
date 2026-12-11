@@ -336,8 +336,12 @@ class DerivativesEngine:
         realized_vol_row: Optional[Dict[str, Any]] = None,
         spot_price: Optional[float] = None,
         dte_days: float = 7.0,
+        atm_iv_history: Optional[List[float]] = None,
     ) -> Dict[str, Any]:
-        """ENH-16 WP-B: Synthesizes VIX rank/percentile, VRP (IV - RV), term-structure slope, skew, and expected move."""
+        """ENH-16 WP-B: Synthesizes VIX rank/percentile, VRP (IV - RV), term-structure slope, skew, and expected move.
+
+        E7 (catalog, 2026-12-11): when ``atm_iv_history`` (>=20 points) is
+        supplied, also returns the true ATM-IV percentile/basis vs VIX."""
         vix_stats = cls.compute_iv_rank_and_percentile(india_vix, vix_history or [])
         rv_row = realized_vol_row or {}
         rv_10 = rv_row.get("rv_10d")
@@ -382,6 +386,17 @@ class DerivativesEngine:
         if spot_price and float(spot_price) > 0 and ref_iv is not None:
             expected_move_pts = round(float(spot_price) * (ref_iv / 100.0) * math.sqrt(max(0.5, dte_days) / 365.0), 2)
 
+        # E7 (catalog, 2026-12-11): ATM-IV percentile from iv_snapshot history
+        # (WP-B's original wording). Descriptive only — requires >=20 points,
+        # never fabricated; feeds the A2 block + interval_kpis JSON.
+        _atm_hist = [float(v) for v in (atm_iv_history or []) if v is not None and float(v) > 0]
+        atm_iv_percentile = None
+        atm_iv_basis_pts = None
+        if len(_atm_hist) >= 20 and w0_iv is not None and float(w0_iv) > 0:
+            atm_iv_percentile = cls.compute_iv_rank_and_percentile(float(w0_iv), _atm_hist)["iv_percentile"]
+            if india_vix is not None and float(india_vix) > 0:
+                atm_iv_basis_pts = round(float(w0_iv) - float(india_vix), 2)
+
         return {
             "india_vix": round(float(india_vix), 2) if india_vix is not None else None,
             "vix_iv_rank": vix_stats["iv_rank"],
@@ -398,6 +413,9 @@ class DerivativesEngine:
             "skew_25d_pts": skew_25d,
             "expected_move_pts": expected_move_pts,
             "horizon_atm_iv": {k: v.get("atm_iv") for k, v in by_horizon.items()},
+            "atm_iv_percentile": atm_iv_percentile,
+            "atm_iv_history_n": len(_atm_hist),
+            "iv_vix_basis_pts": atm_iv_basis_pts,
         }
 
     @classmethod

@@ -995,10 +995,16 @@ def evaluate_event_alerts(
     today_iso: Optional[str] = None,
     run_error: Optional[str] = None,
     state_path: Optional[str] = None,
+    volatility_context: Optional[Dict[str, Any]] = None,
+    macro_vix_regime: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     V-40: Evaluates immediate event alerts (strike proximity, delta breach, expiry day, stop hit,
     data outage, failed run) and deduplicates unchanged states via a gitignored state file.
+
+    E5 (catalog, 2026-12-11): WP-B regime rules on the structured E2 fields —
+    negative VRP20, backwardated term slope, extreme VIX percentile (>=90/<=10).
+    Fingerprints bucket the condition so dedup does not flap on small moves.
     """
     today_s = today_iso or get_ist_now().strftime("%Y-%m-%d")
     candidates: List[Dict[str, Any]] = []
@@ -1061,6 +1067,66 @@ def evaluate_event_alerts(
                 "title": f"Expiry Day Contract: {l_name} ({exp})",
                 "detail": f"Contract {l_name} expires today ({exp}).",
                 "fingerprint": exp,
+            })
+
+    # E5 (catalog, 2026-12-11): WP-B regime alerts — previously report text only,
+    # now structured alerts via the E2 interval_kpis fields.
+    _vc = volatility_context or {}
+    _vrp20 = _vc.get("vrp_20d")
+    if _vrp20 is not None:
+        try:
+            _vrp20f = float(_vrp20)
+        except (TypeError, ValueError):
+            _vrp20f = None
+        if _vrp20f is not None and _vrp20f < 0.0:
+            candidates.append({
+                "key": "negative_vrp:wpb",
+                "severity": "WARN",
+                "type": "negative_vrp",
+                "title": "Negative VRP20 (implied < realized)",
+                "detail": f"VRP20={_vrp20f:+.2f} pts (ref IV {_vc.get('ref_iv_pct')}% vs RV20 {_vc.get('rv_20d_pct')}%)",
+                "fingerprint": "vrp20<0",
+            })
+    _slope = _vc.get("term_slope_pts")
+    if _slope is not None:
+        try:
+            _slopef = float(_slope)
+        except (TypeError, ValueError):
+            _slopef = None
+        if _slopef is not None and _slopef < -0.5:
+            candidates.append({
+                "key": "backwardation:wpb",
+                "severity": "WARN",
+                "type": "backwardation",
+                "title": "IV Term Backwardation (W0 > far)",
+                "detail": f"Term slope {_slopef:+.2f} pts — near-term fear premium over far horizons",
+                "fingerprint": "slope<-0.5",
+            })
+    _vpct = _vc.get("vix_iv_percentile")
+    if _vpct is None and macro_vix_regime:
+        _vpct = macro_vix_regime.get("vix_percentile")
+    if _vpct is not None:
+        try:
+            _vpctf = float(_vpct)
+        except (TypeError, ValueError):
+            _vpctf = None
+        if _vpctf is not None and _vpctf >= 90.0:
+            candidates.append({
+                "key": "vix_extreme_high:wpb",
+                "severity": "WARN",
+                "type": "vix_extreme_high",
+                "title": "VIX Percentile Extreme High (>=90)",
+                "detail": f"VIX percentile {_vpctf:.0f} — option premium rich vs 252d history",
+                "fingerprint": "vpct>=90",
+            })
+        elif _vpctf is not None and _vpctf <= 10.0:
+            candidates.append({
+                "key": "vix_extreme_low:wpb",
+                "severity": "WARN",
+                "type": "vix_extreme_low",
+                "title": "VIX Percentile Extreme Low (<=10)",
+                "detail": f"VIX percentile {_vpctf:.0f} — vol unusually cheap vs 252d history",
+                "fingerprint": "vpct<=10",
             })
 
     for eq in list(swing_assets or []) + list(heavyweights or []):
@@ -1756,6 +1822,8 @@ def _run_phase_distribute(
     stock_decisions: Optional[List[Dict[str, Any]]],
     one_minute: Optional[Dict[str, Any]] = None,
     interval_kpis: Optional[Dict[str, Any]] = None,
+    volatility_context: Optional[Dict[str, Any]] = None,
+    macro_vix_regime: Optional[Dict[str, Any]] = None,
 ):
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
     dispatch_native_alert(push_alert)
@@ -1769,6 +1837,10 @@ def _run_phase_distribute(
             heavyweights=heavyweights,
             data_source_label=data_source_label,
             today_iso=current_date_str,
+            volatility_context=volatility_context
+            or (interval_kpis or {}).get("volatility_context"),
+            macro_vix_regime=macro_vix_regime
+            or (interval_kpis or {}).get("macro_vix_regime"),
         )
         for _ev in _ev_alerts:
             log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
@@ -2253,6 +2325,24 @@ def _run_phase_options_defense_and_rolls(
     return options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit
 
 
+def _rv_store_due(timestamp_str) -> bool:
+    """E3 (catalog, 2026-12-11): realized-vol store is due only post-close.
+
+    RV is computed from closed daily bars in ``daily_market_snapshot``, so
+    intraday stores are pure churn (the row only changes after 15:30). Due
+    at the 15:30 / 16:30 milestones and the 20:45 overnight run (today's
+    final close is already recorded by then). Fail-soft: unparseable
+    timestamp -> not due (next post-close slice stores)."""
+    hm = _normalize_hhmm(str(timestamp_str or ""))
+    if hm is None:
+        return False
+    try:
+        hh = int(hm.split(":")[0]) * 60 + int(hm.split(":")[1])
+    except (ValueError, IndexError):
+        return False
+    return hh >= 15 * 60 + 30
+
+
 def _run_phase_oi_and_snapshot(
     chain_data: List[Dict[str, Any]],
     strike_oi_analysis: Dict[str, Any],
@@ -2442,8 +2532,15 @@ def _run_phase_oi_and_snapshot(
                 "net_gex_cr": bn_net_gex_cr,
                 "source": "LIVE_MCP",
             })
-        portfolio.compute_and_store_realized_vol_daily("NIFTY", current_date_str)
-        portfolio.compute_and_store_realized_vol_daily("BANKNIFTY", current_date_str)
+        # E3 (catalog, 2026-12-11): RV is a daily statistic computed from
+        # closed daily bars — storing every interval rewrote the same row
+        # ~30x/day with churned updated_at. Store once post-close (the
+        # 15:30/16:30 milestones have today's final close; 20:45 re-stores
+        # idempotently). Intraday A2 keeps reading the latest stored row
+        # (<=1 trading day stale, accepted by the catalog risk note).
+        if _rv_store_due(timestamp_str):
+            portfolio.compute_and_store_realized_vol_daily("NIFTY", current_date_str)
+            portfolio.compute_and_store_realized_vol_daily("BANKNIFTY", current_date_str)
 
         # ENH-16 WP-A (B1 wiring, 2026-12-10): persist IV term/skew snapshots from
         # live book Greeks so WP-B volatility context has a real data source.
@@ -3460,6 +3557,7 @@ def _run_phase_derivatives_and_feedback(
             iv_snapshots=_iv_snaps,
             realized_vol_row=dict(_rv_rows) if _rv_rows else None,
             spot_price=nifty_spot,
+            atm_iv_history=portfolio.get_iv_snapshot_history("NIFTY", "W0", limit=252),
         )
     except (ValueError, TypeError, KeyError, OSError) as _vce:
         _vix_hist = []
