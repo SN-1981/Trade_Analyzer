@@ -53,32 +53,25 @@ A2 output never enters `interval_kpis` (verified absent from the dict at runner:
 - **Change:** add `"volatility_context": volatility_context` (+ `macro_vix_regime`) to `interval_kpis`; surface in one-minute hero/context grid and dashboard.
 - **Win:** PRIMARY emails and dashboard show the WP-B story without HTML scraping; enables E5 alerting on structured fields.
 
-### E3 — RV cadence: compute once post-close (S)
-A1 fires every interval but the row only changes after 15:30. Move the *store* to the 15:30/16:30 milestones (keep in-memory compute if a consumer needs intraday RV — today only A2 consumes it, at interval cadence, using the latest stored row).
-- **Win:** removes ~30 identical upserts/day; `realized_vol_daily` history becomes one clean row/day with no intraday churn in `updated_at`.
-- **Risk:** A2's intraday RV goes stale by ≤1 day — acceptable (RV is a daily statistic); note in §2 if changed.
+### E3 — RV cadence: compute once post-close (S) ✅ DONE 2026-12-11 (`82b2f17`, `test_118`)
+`_rv_store_due()` gates `compute_and_store_realized_vol_daily` in `_run_phase_oi_and_snapshot`: stores only at ≥15:30 slices (15:30/15:45/16:00/16:30/20:45). Intraday A2 keeps reading the latest stored row (≤1 trading day stale — accepted risk, §2 A1 cadence note now "post-close store; intraday reads latest row").
+- **Win:** ~30 identical upserts/day removed; one clean row/day, no `updated_at` churn.
 
-### E4 — WP-C distribution forecast on real bars (M, gate ≈254 rows)
-`forecast_move_quantiles()` exists (`forecast_engine.py`) with **zero runner call sites**; the walk-forward harness was removed in Group-A, and `docs/backtests/nifty_distribution_walkforward.md` still says "SYNTHETIC SMOKE TEST until ≥250 real rows". At 246 rows + ~4 trading days we cross that gate.
-- **Change:** restore a *minimal* real-data walk-forward (or nightly job) over `daily_market_snapshot`: VIX-implied baseline vs EWMA/HAR-RV/GARCH/blend; pinball loss + coverage per model; champion only per WP-C rule (≥250 OOS days, CI excludes zero, coverage ±3pts).
-- **Surfaces:** 08:45 PM forecast appendix (quantile band beside the point forecast), governance scorecard `learning_enabled`.
-- **Honest expectation:** likely outcome is "no model beats baseline" — that is a *result*, and WP-H already encodes it.
+### E4 — WP-C distribution forecast on real bars (M, gate ≈254 rows) ✅ DONE (harness) 2026-12-11 (`7dc478c`, `test_121`)
+`ForecastEngine.run_distribution_walkforward()` (expanding window from 90d train; pinball over q05–q95 + 90% coverage; DM-lite CI on loss differential vs VIX-implied baseline) wired at the 20:45 milestone over `get_daily_close_vix_series()` (247 rows on 2026-12-11 → ~157 OOS; champion needs ≥250 OOS + CI<0 + coverage 90±3, so `learning_enabled` correctly stays OFF). Result feeds `build_governance_scorecard(dist_backtest=…)` + `interval_kpis["distribution_walkforward"]`; telemetry `DIST_WALKFORWARD`.
+- **Honest expectation confirmed by construction:** champion, if ever, needs ~340 total rows (~mid-2027 at daily capture) unless E8 lands.
 
-### E5 — Event alerts from WP-B regimes (S, unblocked by E2 ✅)
-New `evaluate_event_alerts` rules on structured fields: VRP20 crosses below 0 (`NEGATIVE_VRP_CAUTION`), term slope < −0.5 (`BACKWARDATION_INVERSION`), VIX percentile ≥ 90 or ≤ 10. Today these exist only as report text.
-- **Cadence:** every interval evaluation (already the alert cadence); surfaces: push + email `[WARN]` fold-in (now actually delivered post-`01cfdb2`).
+### E5 — Event alerts from WP-B regimes (S, unblocked by E2 ✅) ✅ DONE 2026-12-11 (`82b2f17`, `test_118`)
+`evaluate_event_alerts(..., volatility_context=, macro_vix_regime=)` adds three WARN rules on structured fields: `vrp_20d < 0` (`negative_vrp`), `term_slope_pts < −0.5` (`backwardation`), VIX percentile ≥90 (`vix_extreme_high`) / ≤10 (`vix_extreme_low`, macro-regime fallback). Bucketed fingerprints dedupe. `_run_phase_distribute` passes E2 fields (explicit kwargs or `interval_kpis`); surfaces: native push + email `[WARN]` fold-in.
 
-### E6 — `chain_summary` history analysis (M)
-Written every interval, read by **nothing** live (`get_chain_summaries` was deleted as dead in Group-A/B2 — the writer remains). The table is accumulating a per-interval PCR/max-pain/wall/GEX time-series nobody queries.
-- **Options:** (a) intraday regime features — PCR percentile vs its own history, max-pain migration, call-wall distance in σ; (b) EOD summary row in the 16:30 report; (c) decide to stop writing if unused after E6 review.
-- **First step:** restore a read helper + percentile computation in `compute_volatility_context`-style block; surface at 16:30 milestone only (avoid interval noise).
+### E6 — `chain_summary` history analysis (M) ✅ DONE (first step) 2026-12-11 (`1d98bed`, `test_120`)
+`compute_chain_history_context()` (`portfolio_manager.py`): latest PCR/max-pain/walls/GEX per underlying, PCR percentile vs its own history (≥20 gate), max-pain migration vs first row today; honest `NO_DATA` when empty. Surfaced into `interval_kpis["chain_history_context"]` at the **16:30 milestone only** (no interval noise). Writer unchanged.
 
-### E7 — IV percentile from `iv_snapshot` history (S/M)
-A2 uses VIX-history percentile; the `iv_snapshot` table now accumulates per-interval ATM IV from 10-Dec onward, enabling a true **ATM-IV percentile per horizon** (WP-B's original wording) once ~60 intervals exist (~3 trading days), and IV-vs-VIX basis tracking.
-- **Surfaces:** volatility-context block (`IV Pct (W0)` beside `VIX Pct`), width multiplier could key off IV percentile instead of VIX percentile.
+### E7 — IV percentile from `iv_snapshot` history (S/M) ✅ DONE 2026-12-11 (`82b2f17`, `test_119`)
+`get_iv_snapshot_history()` + `compute_volatility_context(atm_iv_history=…)` → `atm_iv_percentile` / `atm_iv_history_n` / `iv_vix_basis_pts` (≥20-point gate; descriptive only — width multiplier still keys off VIX percentile per §5). Lands in the A2 block + `interval_kpis` via E2. History accumulates (~25 intervals/day since 2026-12-10) so the gate opens after ~1 trading day.
 
-### E8 — Backfill ceiling: second source for years 2–3 (M, optional)
-NSE bhavcopy daily files (CM equity-derivatives archives) via direct HTTPS would lift the 12-month cap toward the original 3-year/750-row SLO. Only worth it if E4 needs >250 OOS days sooner than daily capture allows (~2 years). Defer unless E4 justifies it.
+### E8 — Backfill ceiling: second source for years 2–3 (M, optional) ✅ DONE (gated probe) 2026-12-11 (`938b140`, `test_122`)
+Candidate public NSE archive endpoints probed live from this machine on 2026-12-11 — all HTTP 404 (index-history API, archives bhavcopy ZIP, indices/history), so **no second source is reachable today**. `probe_nse_archive_source()` (`kite_mcp_server.py`, gate `ENABLE_NSE_ARCHIVE_BACKFILL`, default off) keeps the seam honest: reports reachability, never fabricates bars. Revisit if NSE exposes a reachable archive or E4's timeline demands it; daily capture (+1/day) remains the growth path to 750.
 
 ## 5. Non-goals / honesty rules (unchanged)
 
