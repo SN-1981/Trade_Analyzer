@@ -69,6 +69,12 @@
 | test_109–test_113 | WP-A IV wiring, startup backfill guard (attempt-once), WP-G baseline compare, WP-F weekly digest, evening legacy slots non-runnable |
 | test_114–test_115 | Catalog E1 (snapshot-preferring close readers) & E2 (`volatility_context`/`macro_vix_regime` in `interval_kpis` JSON) |
 | test_116 | Option B email-safe CSS inlining for PRIMARY one-minute body (vars → light palette, class rules → inline `style=`, `<style>`/font stripped, disk untouched, kill-switch) |
+| test_117 | Scheduler resume guard: stale non-critical slices (>10m) skipped after OS suspend; critical tags never skipped |
+| test_118 | Catalog E3 (RV post-close store gate) + E5 (WP-B regime event alerts: negative VRP/backwardation/extreme VIX pct, dedup) |
+| test_119 | Catalog E7: ATM-IV percentile from `iv_snapshot` history (≥20 gate) + history reader |
+| test_120 | Catalog E6: `chain_summary` history context (PCR percentile, max-pain migration, NO_DATA honesty) |
+| test_121 | Catalog E4: WP-C distribution walk-forward (pinball/coverage/CI; champion gates; scorecard integration) |
+| test_122 | Catalog E8: gated second-source backfill probe (disabled-by-default honesty, mocked reachability) |
 | test_one_minute_report.py | ENH-16 §7.1 one-minute view: flag gating, shadow gen, PRIMARY body replacement + fallback, dashboard route, distribute regression |
 | test_render_report.py | Sample-engine `parse/track/build` + CSP + first-interval `P=None` |
 | test_settlement_safety.py | ENH-17/V-54–V-56 settlement safety, CAS rules-as-data (incl. `SNAPSHOT_CLOSE` from `daily_market_snapshot`) |
