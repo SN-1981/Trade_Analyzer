@@ -873,3 +873,12 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 - TODO-P2 (persist Bhavcopy closes), TODO-P3 (email <102 KB), TODO-P4/P5, ADR-002 modularization (TODO-P6), Kite v3 endpoints (TODO-P20–P23).
 - Function-complexity refactor (see 11.1) — incremental only.
 
+
+### 11.4 Monday-readiness hardening (12-Dec-2026, follow-up)
+
+Verified by simulation (no live interval executed on the Saturday holiday): Mon 14-Dec is a regular session (`holidays_2026.json` has only 25-Dec in Dec); `get_next_scheduled_event()` rolls Sat→Mon 09:02 correctly; an 08:50 launch seeds zero milestones (09:02 fires normally); 17:00 correctly gates to the 20:45 overnight run; PID/lock clean after graceful shutdown.
+
+Risk found & fixed — bridge-refresh latency on the milestone path (observed 81.053s on Sat 12-Dec vs 8-min early-milestone gaps):
+1. **JIT freshness skip** (`_run_phase_ingest`): if `section_timestamps["indices"]` is <120s old (scheduler T-120s/T-60s pre-fetch), the in-interval `refresh_mcp_bridge()` is skipped; stale bridges still JIT-refresh as before. Verified with mocked fresh/stale bridges.
+2. **Soft deadline** (`refresh_mcp_bridge`): if core sections exceed 45s, the derivatives sweep is skipped and same-day cached sections are reused instead of blocking the milestone. (An except-block variant was drafted and deliberately reverted — it referenced locals that may not exist on early failure; ingest already falls back to the pre-fetched bridge.)
+
