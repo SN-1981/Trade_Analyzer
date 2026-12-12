@@ -1715,6 +1715,23 @@ def start_local_dashboard():
                     self.end_headers()
                     self.wfile.write(b'{"status": "not_ready", "reason": "check_failed"}')
                 return
+            if clean_name == "metrics":
+                # P3: Prometheus exposition (loopback-only dashboard server).
+                try:
+                    from prometheus_metrics import PROMETHEUS_METRICS
+                    body = PROMETHEUS_METRICS.generate_metrics_text().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status": "metrics_unavailable"}')
+                return
+
 
             # ENH-16 §7.1 Phase 4: latest one-minute view shortcut.
             # Resolves to the newest *_one_minute.html under reports/.
@@ -4564,8 +4581,14 @@ def main():
         # Stop resource monitor on shutdown
         try:
             stop_resource_monitoring()
-        except Exception:
-            _logger.debug("exception suppressed")
+        except Exception as _rm_e:
+            _logger.debug("resource monitor stop skipped: %s", _rm_e)
+        # Stop P3 metrics collector on shutdown
+        try:
+            from prometheus_metrics import PROMETHEUS_METRICS
+            PROMETHEUS_METRICS.stop()
+        except Exception as _p3_stop_e:
+            _logger.debug("P3 metrics stop skipped: %s", _p3_stop_e)
         log_telemetry("SHUTDOWN_COMPLETE", "Graceful shutdown complete", level="INFO")
         sys.exit(0)
 
@@ -4600,6 +4623,24 @@ def main():
         log_telemetry("RESOURCE_MONITOR", f"Started (memory_limit={thresholds.memory_mb}MB, cpu_limit={thresholds.cpu_percent}%)", level="INFO")
     except Exception as e:
         log_telemetry("RESOURCE_MONITOR", f"Failed to start: {e}", level="WARN")
+
+    # P3: Prometheus metrics + config-drift watchdog + health watchdog.
+    # Each is fail-soft: a broken P3 module must never block startup.
+    try:
+        from prometheus_metrics import init_prometheus_metrics
+        init_prometheus_metrics(update_interval=30)
+    except Exception as _p3e:
+        log_telemetry("P3_METRICS_WARN", f"Prometheus metrics unavailable: {_p3e}", level="WARN")
+    try:
+        from config_drift import start_drift_watchdog
+        start_drift_watchdog(validated_config, interval_seconds=900)
+    except Exception as _p3e:
+        log_telemetry("P3_DRIFT_WARN", f"Config drift watchdog unavailable: {_p3e}", level="WARN")
+    try:
+        from health_watchdog import start_health_watchdog
+        start_health_watchdog(interval_seconds=300, fail_threshold=3)
+    except Exception as _p3e:
+        log_telemetry("P3_HEALTH_WARN", f"Health watchdog unavailable: {_p3e}", level="WARN")
 
     # Check for Log Pruning Request
     if clean_logs_requested:

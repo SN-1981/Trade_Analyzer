@@ -72,6 +72,7 @@ class ConfigValidator:
         "ENABLE_PAPER_HORIZON_TRACKING": {"type": "bool", "required": False, "default": True},
         "ENABLE_CALENDAR_ROLL_W0_TO_W1": {"type": "bool", "required": False, "default": False},
         "ENABLE_AUTO_PROMOTION": {"type": "bool", "required": False, "default": False},
+        "ENABLE_AUTO_RESTART": {"type": "bool", "required": False, "default": False},
         
         "TOTAL_FNO_CAPITAL_CAP": {"type": "float", "required": False, "default": 0, "min": 0},
         "MAX_RISK_BUDGET_PCT": {"type": "float", "required": False, "default": 2.0, "min": 0.1, "max": 10.0},
