@@ -197,6 +197,20 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 
 ---
 
+### P³. Operational Excellence Layer (P1–P3)
+* **Structured Logging + Correlation IDs** (`structured_logging.py`): JSON logs with a fresh correlation context per interval (`INTERVAL_START` → `INTERVAL_COMPLETE`); lazy file-handler init so importing the runner creates zero files.
+* **Fail-Fast Config Validation** (`config_validator.py`): typed env parsing with range + cross-dependency checks at startup (`ConfigValidationError` → exit 1), including `MAX_MEMORY_MB`, `MAX_CPU_PERCENT`, `MCP_RATE_LIMIT_PER_MINUTE`, `NSE_RATE_LIMIT_PER_MINUTE`, `MCP_CIRCUIT_*`, and `ENABLE_AUTO_RESTART` (default `false`).
+* **Rate Limiting + Circuit Breakers** (`rate_limiter.py`, `circuit_breaker.py`): token-bucket limiting (MCP `30/min`, NSE `20/min`) inside circuit breakers on all 11 MCP call sites — slow/dead providers fail fast instead of cascading.
+* **Resource Monitoring** (`resource_monitor.py`): 60s daemon snapshots (memory/CPU/disk/threads/files) with deduped CRITICAL/WARNING alerts.
+* **Observability Endpoints** (loopback dashboard `:8080`): `GET /health`, `GET /ready` (DB + bridge), `GET /metrics` (Prometheus text: resources, circuit states/failures, process — `prometheus_metrics.py`).
+* **Config-Drift Watchdog** (`config_drift.py`): fingerprints the validated config at startup and re-checks every 900s; drift is WARN-only (restart to apply).
+* **Health Watchdog** (`health_watchdog.py`): probes DB/bridge/circuits every 300s; sustained un-readiness alerts, and restarts via `os.execv` (1800s cooldown) **only** when `ENABLE_AUTO_RESTART=true`.
+* **Graceful Shutdown**: `SIGTERM`/`SIGINT`/`SIGBREAK` handlers release the runner lock and stop the resource monitor + metrics collector.
+
+**Desktop launch (working directory unchanged):** double-click `Start-SuTrAna.cmd` on the Desktop, or run `.\Start-SuTrAna.ps1 [-Mode run|test|clean] [-Days 7]` from the repo root — it `cd`s to this workspace, ensures `psutil` is installed, and delegates to `mobile_desktop_runner.py`. Dashboard: `http://127.0.0.1:8080/webapp_dashboard.html` · Metrics: `http://127.0.0.1:8080/metrics`.
+
+---
+
 ## 3. Operational Master Timetable (25 Daily Intervals)
 
 | # | Trigger (IST) | Operational Milestone Description | Email Trigger |

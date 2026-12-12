@@ -1,5 +1,5 @@
 # SuTrAna — Fix Status & Architecture Roadmap
-**Updated:** 04-Dec-2026, independently re-verified at commit `b82c76b` (see **Sections 10.13–10.15** at the end: verified status at `b82c76b`, new findings V-47..V-53 from the multi-horizon book (ENH-14), and the revised work order; the enhancement plan is `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`; earlier sections are history)  
+**Updated:** 12-Dec-2026 — P1/P2 operational-excellence layer + P3 (Prometheus `/metrics`, config-drift, health watchdog, Desktop launcher) complete; **132/132 tests pass** (see **Section 11** at the end). Earlier verified at `b82c76b` (Sections 10.13–10.15); enhancement plan is `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`.  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
 **Target Recipient:** Configured via `TARGET_EMAIL` in `.env`
@@ -835,3 +835,41 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 - **Fri 4 Dec 20:45 and later runs:** safe against stale-data booking; check the log for `EXPIRY_SETTLEMENT_PENDING`.
 - **Mon 7 Dec:** first day of the new hours. Nothing should book settlement. The 03:30 PM figure is not the official close.
 - **Tue 8 Dec:** first expiry under VWAP settlement. After the close, find the published final settlement price, put it in `settlement_prices.json`, and let the next run book the legs. Check P&L only after that.
+
+---
+
+## 11. Operational Excellence — P1/P2/P3 (added 12-Dec-2026, commits `eb01649`..`717b6b2` + P3)
+
+| Priority | Item | Delivered | Status |
+|---|---|---|---|
+| P1 | SQLite `transaction()` context manager; `DB_PATH` from `PORTFOLIO_DB_PATH`; circuit breakers on MCP/NSE calls; `/health` + `/ready`; subprocess cleanup `try/finally` | `portfolio_manager.py`, `circuit_breaker.py`, `mobile_desktop_runner.py`, `kite_mcp_server.py` | ✅ COMPLETE (`eb01649`) |
+| P2 | Structured logging + correlation IDs; startup `validate_config()` fail-fast; token-bucket rate limiting on all 11 MCP call sites; background resource monitor; signal handlers | `structured_logging.py`, `config_validator.py`, `rate_limiter.py`, `resource_monitor.py` + wiring in runner/MCP server | ✅ COMPLETE (`c6cab2e`, `8f71bce`) |
+| P2 | Fix pre-existing failures: `query_nse_index_history()` indentation bug (return inside loop → 1/65 bars); `test_125` mock repair | `kite_mcp_server.py`, `tests/test_sutrana.py` | ✅ COMPLETE (`717b6b2`) — **132/132 tests pass** |
+| P3 | Prometheus `/metrics` (loopback dashboard, no extra dependency) | `prometheus_metrics.py` + `GET /metrics` in `SafeDashboardHandler` | ✅ COMPLETE |
+| P3 | Config-drift detection (startup fingerprint, periodic re-validation, WARN-only) | `config_drift.py` | ✅ COMPLETE |
+| P3 | Health watchdog (alert-first; `os.execv` restart only when `ENABLE_AUTO_RESTART=true`, with cooldown) | `health_watchdog.py` | ✅ COMPLETE |
+| P3 | Desktop launcher from this working directory (layout unchanged) | `Start-SuTrAna.ps1` / `.cmd` (repo copy + Desktop copy) | ✅ COMPLETE |
+
+### 11.1 Bug-audit findings (12-Dec-2026, by criticality)
+
+| Criticality | Finding | Status |
+|---|---|---|
+| 🔴 Critical | None open. 2 pre-existing test failures (above) fixed. | ✅ Closed |
+| 🟠 High | 147 function-complexity hits (`>7` args / `>20` locals; worst: `assemble_report` 30 args, `build_options_matrix_table` 137 locals) | 📋 Technical-debt backlog — refactor opportunistically, do not mass-rewrite |
+| 🟡 Medium | Threading patterns reviewed (subprocess cleanup, module singletons, sleep-in-backoff) | ✅ Reviewed — intentional, no leaks found |
+| 🟢 Low | Latent bug found & fixed during P3: `resource_monitor.py` used 1-arg `logger.info(msg)` against the 2-arg `StructuredLogger` API (would have raised on first alert); normalized to `logger.info("RESOURCE_MONITOR", msg)` in `prometheus_metrics.py`, `config_drift.py`, `health_watchdog.py`, `resource_monitor.py` | ✅ COMPLETE |
+
+### 11.2 Env vars added by the ops layer
+
+| Var | Default | Purpose |
+|---|---|---|
+| `MAX_MEMORY_MB` / `MAX_CPU_PERCENT` | `512` / `80` | Resource-monitor thresholds |
+| `MCP_RATE_LIMIT_PER_MINUTE` / `NSE_RATE_LIMIT_PER_MINUTE` | `30` / `20` | MCP/NSE token-bucket limits |
+| `MCP_CIRCUIT_FAILURE_THRESHOLD` / `MCP_CIRCUIT_TIMEOUT_SECONDS` | `3` / `30` | Circuit-breaker tuning (note: global breakers currently use threshold `3/5`, timeout `60s` in `circuit_breaker.py`) |
+| `ENABLE_AUTO_RESTART` | `false` | Health-watchdog `os.execv` restart gate (alert-only by default) |
+
+### 11.3 Remaining backlog (unchanged)
+
+- TODO-P2 (persist Bhavcopy closes), TODO-P3 (email <102 KB), TODO-P4/P5, ADR-002 modularization (TODO-P6), Kite v3 endpoints (TODO-P20–P23).
+- Function-complexity refactor (see 11.1) — incremental only.
+
