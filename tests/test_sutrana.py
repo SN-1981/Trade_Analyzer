@@ -4303,19 +4303,46 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                                      midday, "11:15 AM", timedelta(minutes=15))
         self.assertIn("OPEN —", buf2.getvalue())
 
-        # Fresh bridge file (mtime far future -> age<=300 path) -> label must
-        # still be honest about session: whenever this test runs outside
-        # 09:15-15:45 the Live label must not appear; inside, it may.
-        fresh = {"source": "NSE_MCP_SERVER_1", "nifty_50": 25000.0, "bank_nifty": 63000.0}
-        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh), \
-             patch("os.path.getmtime", return_value=9999999999.0):
-            summary = kms.connector.get_status_summary()
+        # Test feed status honesty: "Live Streamed Feed" only appears when
+        # bridge source is KITE_REMOTE_MCP, file is fresh (<=300s), during live hours,
+        # and it's a trading day.
+        # Case 1: Outside live hours -> should NOT have "Live Streamed Feed"
+        fresh_bridge = {"source": "KITE_REMOTE_MCP", "nifty_50": 25000.0, "bank_nifty": 63000.0}
         now_ist = datetime.now(ist)
         in_live = (9 * 60 + 15) <= (now_ist.hour * 60 + now_ist.minute) < (15 * 60 + 45)
+        
+        import time
+        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
+             patch("os.path.getmtime", return_value=time.time()), \
+             patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")):
+            summary = kms.connector.get_status_summary()
+        
         if in_live:
+            # During live hours with fresh KITE_REMOTE_MCP bridge -> should have Live Streamed Feed
             self.assertIn("Live Streamed Feed", summary)
         else:
+            # Outside live hours -> should NOT have Live Streamed Feed
             self.assertNotIn("Live Streamed Feed", summary)
+        
+        # Case 2: Explicitly test outside live hours (pre-open)
+        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
+             patch("os.path.getmtime", return_value=time.time()), \
+             patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")), \
+             patch("kite_mcp_server.datetime") as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 12, 11, 7, 15, tzinfo=ist)
+            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+            summary = kms.connector.get_status_summary()
+            self.assertNotIn("Live Streamed Feed", summary)
+        
+        # Case 3: During live hours (midday) -> should have Live Streamed Feed
+        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
+             patch("os.path.getmtime", return_value=time.time()), \
+             patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")), \
+             patch("kite_mcp_server.datetime") as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 12, 11, 11, 0, tzinfo=ist)
+            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+            summary = kms.connector.get_status_summary()
+            self.assertIn("Live Streamed Feed", summary)
 
     def test_126_llm_single_log_line_and_sparse_heartbeat(self):
         """Protocol (2026-12-11): (a) LLM _log with an injected logger emits

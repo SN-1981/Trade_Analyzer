@@ -595,10 +595,10 @@ def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeo
         else:
             raw_closes.append(c_val)
 
-        if dated_closes:
-            dated_closes.sort(key=lambda x: x[0])
-            return [c for _, c in dated_closes]
-        return raw_closes
+    if dated_closes:
+        dated_closes.sort(key=lambda x: x[0])
+        return [c for _, c in dated_closes]
+    return raw_closes
 
 
 def query_nse_index_ohlc_bars(index_name: str = "Nifty 50", months: int = 36, timeout: int = 15) -> List[Dict[str, Any]]:
