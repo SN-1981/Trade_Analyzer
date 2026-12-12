@@ -562,10 +562,26 @@ def refresh_mcp_bridge() -> bool:
         if nifty is None or bnifty is None:
             raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
 
-        # 5-5B. Option chain & stock derivatives
-        _deriv_res = _bridge_fetch_derivatives_and_chain(
-            nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty,
-        )
+        # 5-5B. Option chain & stock derivatives.
+        # Monday-readiness: soft deadline — if the core sections already
+        # consumed >45s (slow MCP morning), skip the long-tail derivatives
+        # sweep and keep same-day cached sections instead of blocking the
+        # milestone (observed 81s end-to-end on Sat 12-Dec).
+        if time.time() - t0 > 45:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Soft deadline exceeded ({round(time.time() - t0, 1)}s); skipping derivatives sweep, keeping same-day cached sections.", level="WARN")
+            _deriv_res = (
+                existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else [],
+                False,
+                existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {},
+                False,
+                existing_data.get("banknifty_option_chain", []) if _section_is_same_day("banknifty_option_chain") else [],
+                False,
+                {k: existing_data[k] for k in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi") if _section_is_same_day("indices") and k in existing_data},
+            )
+        else:
+            _deriv_res = _bridge_fetch_derivatives_and_chain(
+                nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty,
+            )
         option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _deriv_res[:4]
         bn_chain_rows = _deriv_res[4] if len(_deriv_res) > 4 else []
         fresh_bn_chain = _deriv_res[5] if len(_deriv_res) > 5 else []
@@ -1783,11 +1799,34 @@ def _run_phase_ingest(
 ) -> Dict[str, Any]:
     """V-28 (Phase 1: Ingest): JIT MCP refresh, spot resolution, staleness label, and 09:20/ITM repair."""
     if nifty_spot is None or banknifty_spot is None:
-        log_telemetry("MCP_JIT", f"Triggering Just-in-Time (JIT) live tick ingest at interval execution time {timestamp_str}...")
+        # Monday-readiness (P3 follow-up): skip the JIT refresh when the
+        # scheduler pre-fetch (T-120s/T-60s) already refreshed the indices
+        # section moments ago. refresh_mcp_bridge() has no internal deadline
+        # (worst case ~85s of sequential sub-fetches), so an unconditional
+        # in-interval call delays the milestone itself (observed 81s on
+        # Sat 12-Dec). Freshness = bridge section_timestamps["indices"]
+        # within 120s today; anything else still refreshes as before.
+        _bridge_fresh = False
         try:
-            refresh_mcp_bridge()
-        except (OSError, ValueError, RuntimeError) as e:
-            log_telemetry("MCP_JIT", f"JIT refresh non-blocking warning: {e}", level="WARN")
+            _snap = read_mcp_bridge_data(max_age_sec=None) or {}
+            _sec_ts = (_snap.get("section_timestamps") or {}).get("indices") \
+                or _snap.get("timestamp", "")
+            _sec_dt = datetime.fromisoformat(str(_sec_ts))
+            if _sec_dt.tzinfo is None:
+                _sec_dt = _sec_dt.replace(tzinfo=IST_OFFSET)
+            _bridge_fresh = (
+                _sec_dt.date() == get_ist_now().date()
+                and 0 <= (get_ist_now() - _sec_dt).total_seconds() < 120)
+        except (ValueError, TypeError, AttributeError) as _fresh_e:
+            _logger.debug("JIT bridge freshness probe skipped: %s", _fresh_e)
+        if _bridge_fresh:
+            log_telemetry("MCP_JIT", "Bridge indices fresh (<120s from pre-fetch); skipping JIT refresh to protect milestone timing.")
+        else:
+            log_telemetry("MCP_JIT", f"Triggering Just-in-Time (JIT) live tick ingest at interval execution time {timestamp_str}...")
+            try:
+                refresh_mcp_bridge()
+            except (OSError, ValueError, RuntimeError) as e:
+                log_telemetry("MCP_JIT", f"JIT refresh non-blocking warning: {e}", level="WARN")
 
     mcp_data = get_spot_indices_impl(logger=log_telemetry)
     if nifty_spot is None:
