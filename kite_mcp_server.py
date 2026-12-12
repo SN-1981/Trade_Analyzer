@@ -24,7 +24,16 @@ import urllib.error
 import http.cookiejar
 from circuit_breaker import CircuitBreaker, CircuitOpenError, MCP_CIRCUIT, NSE_CIRCUIT, KITE_CIRCUIT, with_circuit_breaker
 
+# P2/P3: Rate limiting for MCP calls
+from rate_limiter import MCPRateLimiter, DEFAULT_MCP_LIMITER
+
 _logger = logging.getLogger("sutrana.mcp")
+
+# Rate limiter instances for different MCP services
+# Kite MCP (primary) - uses MCP_RATE_LIMIT_PER_MINUTE (default 30/min)
+_kite_rate_limiter = MCPRateLimiter(calls_per_minute=int(os.getenv("MCP_RATE_LIMIT_PER_MINUTE", "30")))
+# NSE MCP (secondary) - uses NSE_RATE_LIMIT_PER_MINUTE (default 20/min)
+_nse_rate_limiter = MCPRateLimiter(calls_per_minute=int(os.getenv("NSE_RATE_LIMIT_PER_MINUTE", "20")))
 
 try:
     from kiteconnect import KiteConnect
@@ -114,6 +123,8 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
 
     chain_box = [None]
 
+    _kite_rate_limiter.acquire("kite_option_chain", timeout=5.0)
+
     def _chain_worker():
         proc = None
         try:
@@ -191,7 +202,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                     if proc.stdin:
                         proc.stdin.close()
                 except Exception:
-                    pass
+                    _logger.debug("exception suppressed")
                 try:
                     proc.terminate()
                     proc.wait(timeout=3)
@@ -200,9 +211,9 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                         proc.kill()
                         proc.wait(timeout=3)
                     except Exception:
-                        pass
+                        _logger.debug("exception suppressed")
                 except Exception:
-                    pass
+                    _logger.debug("exception suppressed")
 
     import threading
     t = threading.Thread(target=_chain_worker, daemon=True)
@@ -411,8 +422,13 @@ def query_nse_cmmkt_mcp(timeout: int = 8) -> Dict[str, Any]:
             timeout=timeout
         )
     
+
+    def _rate_limited_call():
+        _nse_rate_limiter.acquire("nse_cmmkt", timeout=5.0)
+        return _call()
+
     try:
-        payload = NSE_CIRCUIT.call(_call)
+        payload = NSE_CIRCUIT.call(_rate_limited_call)
     except CircuitOpenError:
         _logger.warning("NSE CM MCP circuit open, returning empty")
         return {}
@@ -473,8 +489,13 @@ def query_nse_gift_nifty_mcp(timeout: int = 6) -> Optional[float]:
             timeout=timeout
         )
     
+
+    def _rate_limited_call():
+        _nse_rate_limiter.acquire("nse_gift_nifty", timeout=5.0)
+        return _call()
+
     try:
-        payload = NSE_CIRCUIT.call(_call)
+        payload = NSE_CIRCUIT.call(_rate_limited_call)
     except CircuitOpenError:
         _logger.debug("NSE Gift Nifty circuit open, using fallback")
         return _fallback_gift_nifty()
@@ -525,8 +546,13 @@ def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeo
             timeout=timeout
         )
     
+
+    def _rate_limited_call():
+        _nse_rate_limiter.acquire("nse_bhavcopy_hist", timeout=5.0)
+        return _call()
+
     try:
-        payload = NSE_CIRCUIT.call(_call)
+        payload = NSE_CIRCUIT.call(_rate_limited_call)
     except CircuitOpenError:
         _logger.debug("NSE Bhavcopy index history circuit open, returning empty")
         return []
@@ -580,6 +606,9 @@ def query_nse_index_ohlc_bars(index_name: str = "Nifty 50", months: int = 36, ti
     ENH-16 WP-A: Queries NSE Bhavcopy MCP `get_index_history` for structured OHLC bars.
     Returns ascending list of dicts {trading_date, open, high, low, close, source}, or [] on feed failure (never fabricates).
     """
+
+    _nse_rate_limiter.acquire("nse_bhavcopy_ohlc", timeout=5.0)
+
     try:
         payload = _call_remote_mcp_tool(
             "https://mcp.nseindia.in/bhavcopy/cm/mcp",
@@ -725,6 +754,9 @@ def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, fl
     """
     if not symbols:
         return {}
+    
+    _nse_rate_limiter.acquire("nse_bhavcopy_bulk", timeout=5.0)
+    
     payload = _call_remote_mcp_tool(
         "https://mcp.nseindia.in/bhavcopy/cm/mcp",
         "get_bulk_quote",
@@ -829,7 +861,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
                     if proc.stdin:
                         proc.stdin.close()
                 except Exception:
-                    pass
+                    _logger.debug("exception suppressed")
                 try:
                     proc.terminate()
                     proc.wait(timeout=3)
@@ -838,9 +870,9 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
                         proc.kill()
                         proc.wait(timeout=3)
                     except Exception:
-                        pass
+                        _logger.debug("exception suppressed")
                 except Exception:
-                    pass
+                    _logger.debug("exception suppressed")
 
     import threading
     t = threading.Thread(target=_worker, daemon=True)
@@ -859,8 +891,13 @@ def query_kite_remote_mcp(instruments: List[str], timeout: int = 10) -> Dict[str
     def _call():
         return _query_kite_remote_mcp_raw("ltp", instruments, timeout=max(timeout, 15))
     
+
+    def _rate_limited_call():
+        _kite_rate_limiter.acquire("kite_remote_mcp", timeout=5.0)
+        return _call()
+
     try:
-        data_obj = KITE_CIRCUIT.call(_call)
+        data_obj = KITE_CIRCUIT.call(_rate_limited_call)
     except CircuitOpenError:
         _logger.warning("Kite MCP circuit open, returning empty")
         return {}
@@ -884,6 +921,9 @@ def query_kite_index_ohlc_mcp(instruments: Optional[List[str]] = None, timeout: 
     populate reliably even when NSE CM-Market / allIndices HTTP is unreachable.
     """
     targets = instruments or ["NSE:NIFTY 50", "NSE:NIFTY BANK"]
+
+    _kite_rate_limiter.acquire("kite_index_ohlc", timeout=5.0)
+
     data_obj = _query_kite_remote_mcp_raw("quote", targets, timeout=max(timeout, 12))
     out: Dict[str, Any] = {}
     for inst, quote in (data_obj or {}).items():
@@ -893,6 +933,7 @@ def query_kite_index_ohlc_mcp(instruments: Optional[List[str]] = None, timeout: 
         ohlc_raw = quote.get("ohlc") if isinstance(quote.get("ohlc"), dict) else {}
         if lp is None and not ohlc_raw:
             continue
+
         try:
             f_lp = float(lp) if lp is not None else float(ohlc_raw.get("close") or 0.0)
         except (TypeError, ValueError):
@@ -999,6 +1040,9 @@ def fetch_index_futures_quotes(timeout: int = 8) -> Dict[str, Any]:
     via Kite Remote MCP `mode='quote'`, avoiding +35 / +110 hardcoded fallbacks.
     """
     today_d = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+    _kite_rate_limiter.acquire("kite_index_futures", timeout=5.0)
+
     try:
         from portfolio_manager import get_dynamic_expiry_date
         exp_str = get_dynamic_expiry_date(underlying="BANKNIFTY")
