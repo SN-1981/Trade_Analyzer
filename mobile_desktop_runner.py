@@ -79,6 +79,19 @@ from trading_automation_engine import (
     dispatch_native_alert
 )
 
+# P2/P3: Structured logging, config validation, rate limiting
+from structured_logging import (
+    _logger as structured_logger,
+    log_telemetry as structured_log_telemetry,
+    set_correlation_id,
+    get_correlation_id,
+    new_correlation_context,
+    correlation_id_var,
+)
+from config_validator import validate_config, ConfigValidationError
+from rate_limiter import RateLimiter, MCPRateLimiter
+from resource_monitor import ResourceMonitor, stop_resource_monitoring
+
 # DB path constant (mirrors portfolio_manager.py)
 DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
 from report_html_renderer import convert_report_markdown_to_html, convert_file
@@ -654,7 +667,7 @@ def get_or_create_daily_log_file(base_dir: str = LOGS_BASE_DIR, target_dt: datet
     os.makedirs(target_dir, exist_ok=True)
     return os.path.join(target_dir, f"telemetry_{date_str}.log")
 
-def log_telemetry(category: str, message: str, level: str = "INFO"):
+def log_telemetry(category: str, message: str, level: str = "INFO", **kwargs):
     """
     1. Prints clean color-coded status to console.
     2. Appends to dated daily file: logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log.
@@ -3900,6 +3913,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
     writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
     """
+    # P2/P3: Create new correlation context for this interval
+    corr_id = new_correlation_context()
+    log_telemetry("INTERVAL_START", f"Interval #{interval_num} ({timestamp_str}) started", level="INFO", interval=interval_num, timestamp=timestamp_str)
     try:
         # 0-1. Ingest phase
         _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
@@ -3927,8 +3943,9 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
         # 3-6. Options defense, OI snapshot, stock matrix, forecasts, render & dispatch
         _run_phase_execute_and_render(interval_num, timestamp_str, _ing, _df)
+        log_telemetry("INTERVAL_COMPLETE", f"Interval #{interval_num} ({timestamp_str}) completed successfully", level="SUCCESS", interval=interval_num, timestamp=timestamp_str)
     except Exception as exc:
-        log_telemetry("RUN_INTERVAL_FAILED", f"Interval {interval_num} ({timestamp_str}) failed: {exc}", level="ERROR")
+        log_telemetry("RUN_INTERVAL_FAILED", f"Interval {interval_num} ({timestamp_str}) failed: {exc}", level="ERROR", interval=interval_num, timestamp=timestamp_str)
         dispatch_native_alert(
             f"RUN FAILED: Interval {interval_num} ({timestamp_str}) — {exc}",
             title="SuTrAna Interval Failure",
@@ -4544,6 +4561,11 @@ def main():
             _release_runner_lock(lock_path)
         except Exception as e:
             log_telemetry("SHUTDOWN_WARN", f"Lock release failed: {e}", level="WARN")
+        # Stop resource monitor on shutdown
+        try:
+            stop_resource_monitoring()
+        except Exception:
+            _logger.debug("exception suppressed")
         log_telemetry("SHUTDOWN_COMPLETE", "Graceful shutdown complete", level="INFO")
         sys.exit(0)
 
@@ -4555,6 +4577,29 @@ def main():
             signal.signal(signal.SIGBREAK, _graceful_shutdown)
     except Exception as e:
         log_telemetry("SIGNAL_SETUP_WARN", f"Signal handler setup failed: {e}", level="WARN")
+
+    # P2: Startup configuration validation (fail-fast)
+    try:
+        validated_config = validate_config()
+        log_telemetry("CONFIG_VALIDATION", "Configuration validation passed", level="SUCCESS")
+    except ConfigValidationError as e:
+        log_telemetry("CONFIG_VALIDATION", f"FAILED: {e}", level="ERROR")
+        sys.exit(1)
+    except Exception as e:
+        log_telemetry("CONFIG_VALIDATION", f"Unexpected validation error: {e}", level="ERROR")
+        sys.exit(1)
+
+    # P2: Start resource monitoring with validated thresholds
+    try:
+        from resource_monitor import ResourceMonitor, ResourceThresholds, start_resource_monitoring
+        thresholds = ResourceThresholds(
+            memory_mb=int(validated_config.get("MAX_MEMORY_MB", 512)),
+            cpu_percent=float(validated_config.get("MAX_CPU_PERCENT", 80)),
+        )
+        start_resource_monitoring(interval_seconds=60, thresholds=thresholds)
+        log_telemetry("RESOURCE_MONITOR", f"Started (memory_limit={thresholds.memory_mb}MB, cpu_limit={thresholds.cpu_percent}%)", level="INFO")
+    except Exception as e:
+        log_telemetry("RESOURCE_MONITOR", f"Failed to start: {e}", level="WARN")
 
     # Check for Log Pruning Request
     if clean_logs_requested:
