@@ -74,11 +74,19 @@ class HealthWatchdog:
             if self._failures:
                 logger.info("HEALTH_WATCHDOG", "HEALTH_WATCHDOG recovered to ready")
             self._failures = 0
+            self._alerted_episode = False
             return health
         self._failures += 1
         logger.warning("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG not ready " f"({self._failures}/{self.fail_threshold}) " f"checks={health['checks']} circuits={health['circuits']}")
         if self._failures >= self.fail_threshold:
-            self._act(health)
+            # SA-19: alert ONCE per sustained episode. With auto-restart off the
+            # old code re-logged ERROR every tick forever (log spam + ambiguous
+            # silence); subsequent ticks stay at the WARN above.
+            if getattr(self, "_alerted_episode", False) and not _env_true("ENABLE_AUTO_RESTART"):
+                logger.info("HEALTH_WATCHDOG", "HEALTH_WATCHDOG still unready; episode already alerted (suppressed)")
+            else:
+                self._act(health)
+                self._alerted_episode = True
         return health
     def _act(self, health: Dict):
         if not _env_true("ENABLE_AUTO_RESTART"):

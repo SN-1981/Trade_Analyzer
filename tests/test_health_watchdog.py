@@ -1,0 +1,89 @@
+"""SA-19: hermetic tests for health_watchdog (evaluate_health / tick semantics).
+No network, no real DB: temp paths + monkeypatched evaluate_health."""
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import health_watchdog as hw  # noqa: E402
+
+
+def _ready():
+    return {"ready": True, "checks": {"db": True, "bridge": True}, "circuits": {}}
+
+
+def _unready():
+    return {"ready": False, "checks": {"db": False, "bridge": False}, "circuits": {"kite": "open"}}
+
+
+def test_evaluate_health_ready_with_real_tmp(tmp_path):
+    db = tmp_path / "t.db"
+    db.write_bytes(b"")  # sqlite can open an empty file lazily; SELECT 1 works
+    bridge = tmp_path / "mcp_live_feed.json"
+    bridge.write_text("{}", encoding="utf-8")
+    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge))
+    assert h["ready"] is True and h["checks"]["db"] is True and h["checks"]["bridge"] is True
+
+
+def test_evaluate_health_unready_missing_bridge(tmp_path):
+    h = hw.evaluate_health(db_path=str(tmp_path / "nope.db"), bridge_path=str(tmp_path / "nope.json"))
+    assert h["ready"] is False
+
+
+def test_tick_recovers_and_resets(tmp_path):
+    wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=3)
+    with patch.object(hw, "evaluate_health", side_effect=[_unready(), _unready(), _ready()]):
+        wd.tick(); wd.tick()
+        assert wd._failures == 2
+        wd.tick()
+        assert wd._failures == 0
+
+
+def test_tick_alerts_once_per_episode_when_restart_disabled(monkeypatch):
+    monkeypatch.delenv("ENABLE_AUTO_RESTART", raising=False)
+    wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=2)
+    with patch.object(hw, "evaluate_health", return_value=_unready()), \
+         patch.object(wd, "_act") as act:
+        for _ in range(5):
+            wd.tick()
+        assert act.call_count == 1  # SA-19: one ERROR alert per sustained episode
+
+
+def test_tick_realerts_after_recovery(monkeypatch):
+    monkeypatch.delenv("ENABLE_AUTO_RESTART", raising=False)
+    wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=2)
+    seq = [_unready(), _unready(), _ready(), _unready(), _unready()]
+    with patch.object(hw, "evaluate_health", side_effect=seq), \
+         patch.object(wd, "_act") as act:
+        for _ in range(5):
+            wd.tick()
+        assert act.call_count == 2
+
+
+def test_act_never_execv_when_disabled(monkeypatch):
+    monkeypatch.delenv("ENABLE_AUTO_RESTART", raising=False)
+    wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=1)
+    with patch.object(hw.os, "execv") as ex:
+        wd._act(_unready())
+        ex.assert_not_called()
+
+
+def test_act_execv_once_then_cooldown_when_enabled(monkeypatch):
+    monkeypatch.setenv("ENABLE_AUTO_RESTART", "true")
+    wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=1, restart_cooldown_seconds=1800)
+    with patch.object(hw.os, "execv") as ex:
+        wd._act(_unready())
+        assert ex.call_count == 1
+        wd._act(_unready())  # inside cooldown: suppressed
+        assert ex.call_count == 1
+
+
+def test_env_true_variants():
+    assert hw._env_true("PATH") is False  # unset-ish name, present but not truthy value
+    os.environ["HW_TEST_FLAG"] = "true"
+    try:
+        assert hw._env_true("HW_TEST_FLAG") is True
+    finally:
+        del os.environ["HW_TEST_FLAG"]

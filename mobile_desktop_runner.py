@@ -1740,6 +1740,14 @@ def start_local_dashboard():
         )
 
         def do_GET(self):
+            # SA-14: Host-header validation (DNS-rebinding defence). The server
+            # binds 127.0.0.1, but a browser on another origin could otherwise
+            # resolve a hostile name to loopback and read reports/health.
+            _host = str(self.headers.get("Host") or "").strip().lower()
+            _host_only = _host.rsplit(":", 1)[0] if ":" in _host else _host
+            if _host_only not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+                self.send_error(403, "Forbidden (Host)")
+                return
             # Normalise path: strip query string and decode percent-encoding
             raw_path = self.path.split("?", 1)[0]
             clean = posixpath.normpath(urllib.parse.unquote(raw_path))
@@ -1821,8 +1829,10 @@ def start_local_dashboard():
             # Check exact filenames
             if clean_name in self._ALLOWED_FILES:
                 allowed = True
-            # Check allowed directory prefixes
-            elif any(self.path.startswith(pfx) for pfx in self._ALLOWED_PREFIXES):
+            # Check allowed directory prefixes on the NORMALISED path (SA-14:
+            # raw self.path allowed "/reports/../.env"-style escapes past the
+            # prefix test before normpath could collapse them).
+            elif any(("/" + clean_name).startswith(pfx) for pfx in self._ALLOWED_PREFIXES):
                 allowed = True
 
             if not allowed:
@@ -1835,7 +1845,9 @@ def start_local_dashboard():
             pass
 
     try:
-        with socketserver.TCPServer(("127.0.0.1", PORT), SafeDashboardHandler) as httpd:
+        # SA-14: threaded server — one slow report download must not block
+        # /health or /metrics probes (was single-threaded TCPServer).
+        with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), SafeDashboardHandler) as httpd:
             log_telemetry("DASHBOARD", f"Active at http://localhost:{PORT}/webapp_dashboard.html")
             httpd.serve_forever()
     except Exception as e:
@@ -1908,7 +1920,7 @@ def _run_phase_ingest(
     else:
         data_source_label = mcp_source_label
 
-    log_telemetry("EXECUTION_START", f"Interval #{interval_num}/25 ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
+    log_telemetry("EXECUTION_START", f"Interval #{interval_num}/{DAY_INTERVAL_TOTAL} ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
     is_trading_day, session_desc = evaluate_market_calendar(get_ist_now())
 
     options_legs = portfolio.get_options_legs()
@@ -4151,34 +4163,40 @@ def is_runnable_milestone(tag: str) -> bool:
     return str(tag) not in NON_RUNNABLE_TAGS
 
 
+# SA-11: single source for the "/NN" interval denominator in reports/logs.
+# Derived from the timetable (max runnable index = 40, the 20:45 overnight run);
+# replaces the hard-coded "/25" that matched neither idx semantics nor the day.
+DAY_INTERVAL_TOTAL = max(idx for _hm, idx, _tag in MASTER_TIMETABLE if is_runnable_milestone(_tag))
+
+
 SCHEDULE_DESCRIPTIONS = {
     "09:02": "09:02 AM Pre-Open Gap & Equilibrium",
     "09:10": "09:10 AM Locked Pre-Open Equilibrium & Pre-Bell Directives",
     "09:20": "09:20 AM Post-Open Tick & Strangle Calibration",
-    "09:30": "09:30 AM Intraday Slice #2",
-    "09:45": "09:45 AM Intraday Slice #3",
-    "10:00": "10:00 AM Hourly Audit #4 (Decay Velocity)",
-    "10:15": "10:15 AM Intraday Slice #5",
-    "10:30": "10:30 AM Intraday Slice #6",
-    "10:45": "10:45 AM Intraday Slice #7",
-    "11:00": "11:00 AM Hourly Audit #8 (Mid-Morning Cushion)",
-    "11:15": "11:15 AM Intraday Slice #9",
-    "11:30": "11:30 AM Intraday Slice #10",
-    "11:45": "11:45 AM Intraday Slice #11",
-    "12:00": "12:00 PM Midday Checkpoint #12 (European Open)",
-    "12:15": "12:15 PM Intraday Slice #13",
-    "12:30": "12:30 PM Intraday Slice #14",
-    "12:45": "12:45 PM Intraday Slice #15",
-    "13:00": "01:00 PM Hourly Audit #16",
-    "13:15": "01:15 PM Active Matrix #17",
-    "13:30": "01:30 PM Intraday Slice #18",
-    "13:45": "01:45 PM Intraday Slice #19",
-    "14:00": "02:00 PM Hourly Audit #20",
-    "14:15": "02:15 PM Tactical Surveillance #21",
-    "14:30": "02:30 PM Intraday Slice #22",
-    "14:45": "02:45 PM Intraday Slice #23",
-    "15:00": "03:00 PM Pre-Close Auction #24",
-    "15:15": "03:15 PM Intraday Slice #25 (Pre-Close)",
+    "09:30": "09:30 AM Intraday Slice #3",
+    "09:45": "09:45 AM Intraday Slice #4",
+    "10:00": "10:00 AM Hourly Audit #5 (Decay Velocity)",
+    "10:15": "10:15 AM Intraday Slice #6",
+    "10:30": "10:30 AM Intraday Slice #7",
+    "10:45": "10:45 AM Intraday Slice #8",
+    "11:00": "11:00 AM Hourly Audit #9 (Mid-Morning Cushion)",
+    "11:15": "11:15 AM Intraday Slice #10",
+    "11:30": "11:30 AM Intraday Slice #11",
+    "11:45": "11:45 AM Intraday Slice #12",
+    "12:00": "12:00 PM Midday Checkpoint #13 (European Open)",
+    "12:15": "12:15 PM Intraday Slice #14",
+    "12:30": "12:30 PM Intraday Slice #15",
+    "12:45": "12:45 PM Intraday Slice #16",
+    "13:00": "01:00 PM Hourly Audit #17",
+    "13:15": "01:15 PM Active Matrix #18",
+    "13:30": "01:30 PM Intraday Slice #19",
+    "13:45": "01:45 PM Intraday Slice #20",
+    "14:00": "02:00 PM Hourly Audit #21",
+    "14:15": "02:15 PM Tactical Surveillance #22",
+    "14:30": "02:30 PM Intraday Slice #23",
+    "14:45": "02:45 PM Intraday Slice #24",
+    "15:00": "03:00 PM Pre-Close Auction #25",
+    "15:15": "03:15 PM Intraday Slice #26 (Pre-Close)",
     "15:30": "03:30 PM Cash Close [PROVISIONAL] & CAS Start",
     "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
     "16:00": "04:00 PM Post-Close Review",
@@ -4195,7 +4213,7 @@ def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
         specs = session_times(d)
         if not is_cas_regime(d):
             legacy = {
-                "15:15": "03:15 PM Terminal Square-Off #25",
+                "15:15": "03:15 PM Terminal Square-Off #26",
                 "15:30": "03:30 PM Cash Market Close",
                 "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
                 "16:00": "04:00 PM Post-Close Review",
@@ -4208,7 +4226,7 @@ def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
             cas_w = f"{specs.get('cas_start', '15:30')}–{specs.get('cas_end', '15:40')}"
             fno_end = specs.get("fno_close", "15:45")
             cas_labels = {
-                "15:15": "03:15 PM Intraday Slice #25 (Pre-Close / VWAP Window)",
+                "15:15": "03:15 PM Intraday Slice #26 (Pre-Close / VWAP Window)",
                 "15:30": f"03:30 PM Cash Close [PROVISIONAL] & CAS {cas_w} (Expiring F&O Close)",
                 "15:45": f"{fno_end} F&O Session Close (Non-Expiring)",
                 "16:00": "04:00 PM Post-Close Review",

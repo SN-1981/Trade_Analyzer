@@ -224,13 +224,54 @@ class LLMMarketAnalyst:
             return None
         return cleaned
 
+    # SA-06 (15-Dec-2026): payload minimisation — the full ~35KB report (every
+    # holding row, full ledger) was sent to third-party LLMs each interval.
+    # Keep only what commentary needs: headline, flash alert, market radar,
+    # combined totals, action tiers, Greeks/vol lines. Per-row tables dropped.
+    _LLM_KEEP_PREFIXES = (
+        "# ", "```", "**Trading Session", "### FLASH", "ACTION:", "NO ACTION",
+        "### MARKET RADAR", "* **Nifty", "* **Bank", "* **Defensive",
+        "**Total Portfolio", "**Aggregate", "Combined Index", "Combined Equity",
+        "Session F&O", "* **Combined Options Book:**", "### ACTION SUMMARY",
+        "| **", "Net Δ:", "#### 1. QUANTITATIVE OPTION GREEKS",
+        "#### 2. QUANTITATIVE TECHNICAL", "#### 4. REAL-TIME MACRO",
+        "India VIX", "Theta", "Gamma", "PCR", "Max Pain", "Put Wall", "Call Wall",
+    )
+
+    def _minimize_llm_payload(self, report_md: str) -> str:
+        """SA-06: extract commentary-relevant lines, cap at SUTRANA_LLM_PAYLOAD_MAX_CHARS
+        (default 6000; 0 = legacy full report). Never raises."""
+        md = str(report_md or "")
+        try:
+            cap = int(os.getenv("SUTRANA_LLM_PAYLOAD_MAX_CHARS", "6000"))
+        except (TypeError, ValueError):
+            cap = 6000
+        if cap <= 0 or len(md) <= cap:
+            return md
+        kept = []
+        for line in md.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith(self._LLM_KEEP_PREFIXES) or s.startswith("| **TOTAL") or s.startswith("| **SESSION"):
+                kept.append(line)
+            if sum(len(x) + 1 for x in kept) > cap:
+                break
+        out = "\n".join(kept)
+        if len(out) > cap:
+            out = out[:cap]
+        return out + "\n[...SA-06 payload minimised: per-row tables omitted...]"
+
     def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None):
         start_time = time.time()
         if not self.enabled:
             self._log("LLM_STATUS", "ENABLE_LLM_COMMENTARY=false. Deterministic rule commentary active (0 tokens consumed).", level="INFO")
             return self._pure_python_fallback(timestamp_str)
 
-        prompt = "Review this verified " + timestamp_str + " market audit report:\n\n" + report_md + "\n\n"
+        _payload = self._minimize_llm_payload(report_md)
+        if len(_payload) < len(str(report_md or "")):
+            self._log("LLM_PAYLOAD_MINIMISED", f"SA-06: LLM payload {len(str(report_md or ''))} -> {len(_payload)} chars (per-row tables omitted).", level="INFO")
+        prompt = "Review this verified " + timestamp_str + " market audit report:\n\n" + _payload + "\n\n"
         if feedback_summary:
             prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{feedback_summary}\n\n"
         prompt += "Provide 4 structured bullets: 1) Technical Directional Consensus (analyzing RSI, Bollinger Bands, Heikin-Ashi, and VWAP spread), 2) Options Greeks & Risk Stance (Delta neutrality, Theta decay rate in ₹/day, and Gamma acceleration risk), 3) Heavyweight Cushion, and 4) Capital & Tax Allocation. Under 180 words."

@@ -1265,30 +1265,39 @@ def fetch_stock_futures_derivatives(
 
 class ReadOnlyKiteConnectProxy:
     """
-    Strict safety proxy wrapping KiteConnect.
-    Permits only non-mutating, read-only market data and query methods.
-    Hard-blocks all order placement, modification, cancellation, and transaction endpoints.
+    Strict safety proxy wrapping KiteConnect (SA-08: allowlist, was denylist).
+
+    Only explicitly listed read-only market-data/query methods pass through;
+    EVERYTHING else — including future KiteConnect methods we have not vetted —
+    is blocked. Denylists fail open when a vendor adds a mutation method we
+    did not pre-block; the allowlist fails closed by construction.
     """
+    ALLOWED_READONLY = frozenset({
+        # market data (ltp/quote are the only methods SuTrAna calls today)
+        "ltp", "quote", "ohlc", "historical", "option_chain",
+        # account/portfolio reads (no mutation)
+        "margins", "positions", "holdings", "orders", "trades",
+        "profile", "instruments", "mf_orders", "mf_holdings",
+        "kyc", "order_history", "trade_history",
+        # session helpers (no capital movement)
+        "set_access_token", "renew_access_token", "invalidate_access_token",
+    })
+    # Defence-in-depth + clearer errors; never consulted to *permit* access.
     FORBIDDEN_MUTATIONS = {
         "place_order", "modify_order", "cancel_order", "exit_order",
         "place_gtt", "modify_gtt", "delete_gtt",
-        "place_mf_order", "cancel_mf_order"
+        "place_mf_order", "cancel_mf_order",
+        "convert_position", "place_basket_orders", "delete_basket_orders",
     }
 
     def __init__(self, kite_instance):
         self._kite = kite_instance
 
     def __getattr__(self, name: str):
-        if (
-            name in self.FORBIDDEN_MUTATIONS
-            or name.startswith("place_")
-            or name.startswith("modify_")
-            or name.startswith("cancel_")
-            or name.startswith("delete_")
-        ):
+        if name in self.FORBIDDEN_MUTATIONS or name not in self.ALLOWED_READONLY:
             raise PermissionError(
                 f"[SAFETY VIOLATION] Execution of '{name}' is strictly BLOCKED. "
-                f"Kite Connect is locked in STRICT READ-ONLY MODE. No capital orders or mutations permitted."
+                f"Kite Connect is locked in STRICT READ-ONLY MODE (allowlist). No capital orders or mutations permitted."
             )
         return getattr(self._kite, name)
 

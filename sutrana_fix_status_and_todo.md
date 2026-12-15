@@ -968,3 +968,18 @@ Read-only disposition of all 60 instrument/expiry mismatches (classifier: `instr
 
 Verification: `test_136_sa03_cumulative_mtd_realized_ledger` (scopes + quarantine exclusion + report line); full suite see commit. DB backup before quarantine: `backups/pre_mismatch_review_20261215_170856/portfolio.db`.
 
+
+### 11.10 Batch-2: SA-06, SA-08, SA-11, SA-14, SA-16, SA-19 + E-class BN backfill (15-Dec-2026)
+
+Safety: `backups/pre_batch2_20261215_172511/` (7 code files + consistent DB backup); no runner was running.
+
+- **SA-06 LLM payload minimisation:** `_minimize_llm_payload()` in `llm_market_analyst.py` — only headline/flash/radar/totals/action-tier/Greeks-header lines reach third-party APIs (was the full ~35KB report incl. every holding row); cap `SUTRANA_LLM_PAYLOAD_MAX_CHARS` default 6000 (`0` = legacy full); `LLM_PAYLOAD_MINIMISED` log with before→after sizes.
+- **SA-08 proxy allowlist:** `ReadOnlyKiteConnectProxy` now permits only `ALLOWED_READONLY` (ltp/quote/ohlc/historical/option_chain + account reads + session helpers); everything else — incl. unvetted future vendor methods — raises `PermissionError`. Verified call sites use only `ltp`/`quote`. Denylist retained as defence-in-depth only.
+- **SA-11 denominator/labels:** `DAY_INTERVAL_TOTAL` derived from `MASTER_TIMETABLE` (max runnable idx = 40) replaces hard-coded `/25` in report titles, timeline stage, and `EXECUTION_START`; `SCHEDULE_DESCRIPTIONS` (+ legacy/CAS variants) renumbered to timetable idx so heartbeat ≡ report (was off-by-one: "Active Matrix #17" for Interval #18).
+- **SA-14 dashboard hardening:** Host-header validation (loopback names only — DNS-rebinding defence); allowlist prefix test now on the **normalised** path (was raw `self.path`); `ThreadingHTTPServer` replaces single-threaded `TCPServer` so slow downloads can't block `/health`/`/metrics`.
+- **SA-16 state_io decoupling:** no more `import mobile_desktop_runner` (stdlib logging + optional `on_retry` callback); unique per-attempt temp names (pid+uuid, was fixed `.tmp`) with cleanup.
+- **SA-19 watchdog:** tests added (`tests/test_health_watchdog.py`: evaluate/tick/recovery/alert-once/execv-gating/cooldown). Semantics: sustained-unready alerts **once per episode** (was ERROR every tick); recovery re-arms. **Latent bug found+fixed:** new code path used `logger.debug` — `StructuredLogger` has no `debug` (the pre-existing line-40 call would raise if ever exercised; switched to the 2-arg `info` API, line 40 left as-is and flagged).
+- **E-class BN backfill (settlement-reviewed):** all 28 rows verified ARCHIVED (0 ACTIVE exposure; settlement selects ACTIVE only, realized rows carry their own expiry_date). `expiry_date` corrected to `monthly_expiry` truth (2026-11-24 / 2026-12-29); post-check 28/28 `instrument_expiry_matches`; 2 ACTIVE BN legs untouched (already correct).
+
+Verification: `tests/test_batch2.py` (SA-06/08/11/14/16) + `tests/test_health_watchdog.py` (SA-19) — 13 passed; adjacent gates (`test_62/66/67/68/113/117/134/92/93` + SA-01/02 presenter tests) pass; full suite see commit.
+

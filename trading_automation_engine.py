@@ -1823,12 +1823,18 @@ class CanonicalReportAssembler:
         )
 
         # Assemble full report
-        report = f"""# {timestamp_str}: Interval #{interval_num} / 25 Operational Audit & Telemetry
+        # SA-11: denominator derived from the runner timetable (single source);
+        # lazy import avoids a cycle (runner imports this engine at load time).
+        try:
+            from mobile_desktop_runner import DAY_INTERVAL_TOTAL as _day_total
+        except Exception:
+            _day_total = 40
+        report = f"""# {timestamp_str}: Interval #{interval_num} / {_day_total} Operational Audit & Telemetry
 **Trading Session Date:** {datetime.now().strftime('%A, %d-%B-%Y')}  
 
 ```
 ========================================================================================
-TIMELINE STAGE: {timestamp_str} OPERATIONAL TELEMETRY | INTERVAL #{interval_num} / 25
+TIMELINE STAGE: {timestamp_str} OPERATIONAL TELEMETRY | INTERVAL #{interval_num} / {_day_total}
 DATA SOURCE: {data_source_label}
 TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 ========================================================================================
