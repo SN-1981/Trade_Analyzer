@@ -952,3 +952,19 @@ Source: externally supplied `action-items/` (12-Dec review, SA-01…SA-25 + `REV
 
 Verification: `test_sa01_sa02.py` **21 passed**; `test_135` (SA-25 + quarantine exclusion) pass; adjacent `test_61/63/68/69/74/75/88/92/93/133` pass; render/one-minute suites **20 passed** with repo-relative paths; full suite see commit.
 
+
+### 11.9 Mismatch disposition census + B-quarantine + SA-03 cumulative ledger (15-Dec-2026)
+
+Read-only disposition of all 60 instrument/expiry mismatches (classifier: `instrument_expiry_matches` + premium-scale evidence; CSVs in `backups/pre_mismatch_review_20261215_170856/`):
+- **A = 1** verified phantom (25,700 PE, id=118) — already quarantined (§11.8).
+- **B = 6** genuine NIFTY monthly-scale mispricing on weekly expiries (rowids 108/122/123/126/128/136). Realized ids **99/100/101** (net **+₹13,050.16** phantom profit) retagged `QUARANTINED_V67_PHANTOM` this pass (reversible, same mechanism); all 6 leg names suffixed. 09-Dec booked trades now 2 legit of 5.
+- **C = 21** symbol-only (premiums weekly-plausible; realized joins confirm) — retained, documented.
+- **D = 4** insufficient evidence (no realized join; weekly-plausible scale) — retained.
+- **E = 28** BANKNIFTY expiry-date metadata only: monthly symbols are *correct* (BN is monthly-only); stored `expiry_date` holds entry-week dates (23/26-Nov, 03/08-Dec vs true monthly 24-Nov/29-Dec). Economics retained; metadata fix (backfill `expiry_date` from symbol token) is a separate, settlement-sensitive change — **not** done here.
+
+⚠️ Correction to the §11.8 framing: not all 60 are weekly-as-monthly substitutions — 28 are BN date-metadata errors with correct contracts. Quarantine was applied only where pricing evidence (monthly-scale premium) proves wrong-contract booking.
+
+**SA-03 (High) — cumulative realized ledger:** `get_realized_options_summary` now returns session keys (unchanged) **plus** `mtd_*` (target month) and `cumulative_*` (all booked history), all excluding `QUARANTINED_V67_PHANTOM`. Report renders a "Realized Ledger (SA-03)" line (Session | MTD | Cumulative) under Table 2.2 — fail-soft. Runner KPIs gain `realized_session_net` / `realized_mtd_net` / `realized_cumulative_net` / `realized_cumulative_trades`; `options_detail` appends MTD/Cum. Tax set-off remains session-scoped by design (it is the booking mechanism, not the headline).
+
+Verification: `test_136_sa03_cumulative_mtd_realized_ledger` (scopes + quarantine exclusion + report line); full suite see commit. DB backup before quarantine: `backups/pre_mismatch_review_20261215_170856/portfolio.db`.
+

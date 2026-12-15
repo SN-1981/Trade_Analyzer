@@ -3424,7 +3424,12 @@ def _run_phase_render_and_dispatch(
     opt_net_delta = portfolio_greeks.get("net_delta", 0.0) if portfolio_greeks else 0.0
     opt_daily_theta = portfolio_greeks.get("total_daily_theta", 0.0) if portfolio_greeks else 0.0
     tot_realized_net = opt_sum.get("total_realized_net", 0.0)
-    options_detail_str = f"Net Δ: {opt_net_delta:+.1f} shs | Θ: +₹{opt_daily_theta:,.0f}/day | Realized: ₹{tot_realized_net:,.0f}"
+    # SA-03: cumulative/MTD realized ledger alongside the session figure.
+    try:
+        _real_summary = portfolio.get_realized_options_summary(session_date=current_date_str)
+    except Exception:
+        _real_summary = {}
+    options_detail_str = f"Net Δ: {opt_net_delta:+.1f} shs | Θ: +₹{opt_daily_theta:,.0f}/day | Realized: ₹{tot_realized_net:,.0f} | MTD: ₹{_real_summary.get('mtd_realized_net', 0.0):,.0f} | Cum: ₹{_real_summary.get('cumulative_realized_net', 0.0):,.0f}"
 
     sw_adv = sum(1 for s in swing_assets if float(s.get("current_spot", 0)) >= float(s.get("callout_price", s.get("entry_price", 0))))
     sw_dec = len(swing_assets) - sw_adv
@@ -3461,6 +3466,11 @@ def _run_phase_render_and_dispatch(
         "push_alert": push_alert,
         "options_net": opt_sum.get("total_net", 0.0),
         "options_gross": opt_sum.get("total_gross", 0.0),
+        # SA-03: session-scoped keys unchanged; cumulative/MTD are additive.
+        "realized_session_net": _real_summary.get("total_realized_net", 0.0),
+        "realized_mtd_net": _real_summary.get("mtd_realized_net", 0.0),
+        "realized_cumulative_net": _real_summary.get("cumulative_realized_net", 0.0),
+        "realized_cumulative_trades": _real_summary.get("cumulative_trade_count", 0),
         "realized_swings": portfolio.get_realized_swing_trades(current_date_str),
         "options_tax": opt_sum.get("total_tax", 0.0),
         "options_roi": f"{opt_sum.get('net_roi_pct', 0.0):+.2f}%",

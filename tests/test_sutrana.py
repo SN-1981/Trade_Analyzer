@@ -4096,6 +4096,44 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(summ["trade_count"], 1)
             self.assertGreater(summ["total_realized_net"], 0.0)
 
+    def test_136_sa03_cumulative_mtd_realized_ledger(self):
+        """SA-03: realized summary carries session + MTD + cumulative scopes;
+        quarantined rows excluded from all; report renders the ledger line."""
+        import tempfile
+        from unittest.mock import patch
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler as CRA
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "sa03.db"))
+            # Nov trade (prior month), Dec session trade, Dec phantom (quarantined)
+            pm.record_realized_option_trade("Nifty 25,500 CE", "NIFTY", "CE", 25500.0, 65, 110.0, 100.0,
+                                            close_reason="ROLLED_CLOSED", closed_at="2026-11-20 10:00:00")
+            pm.record_realized_option_trade("Nifty 25,600 PE", "NIFTY", "PE", 25600.0, 65, 6.4, 1.10,
+                                            close_reason="HARVEST_PROFIT_ROLL_UP", closed_at="2026-12-15 12:15:23")
+            pm.record_realized_option_trade("Nifty 25,700 PE", "NIFTY", "PE", 25700.0, 65, 151.2, 207.35,
+                                            close_reason="QUARANTINED_V67_PHANTOM", closed_at="2026-12-15 10:00:12")
+
+            s = pm.get_realized_options_summary(session_date="2026-12-15")
+            self.assertEqual(s["trade_count"], 1)                      # session: only legit Dec-15
+            self.assertGreater(s["total_realized_net"], 0.0)
+            self.assertEqual(s["mtd_trade_count"], 1)                  # MTD (Dec): phantom excluded
+            self.assertEqual(s["mtd_realized_net"], s["total_realized_net"])
+            self.assertEqual(s["cumulative_trade_count"], 2)           # Nov + Dec legit
+            self.assertGreater(s["cumulative_realized_net"], s["mtd_realized_net"])
+
+            nov = pm.get_realized_options_summary(session_date="2026-11-20")
+            self.assertEqual(nov["trade_count"], 1)
+            self.assertEqual(nov["mtd_trade_count"], 1)
+            self.assertEqual(nov["cumulative_trade_count"], 2)         # cumulative is scope-independent
+
+            # Report line renders via the singleton path (patched to this temp PM)
+            import portfolio_manager as _pmmod
+            with patch.object(_pmmod, "portfolio", pm):
+                md, _ = CRA.build_options_matrix_table([], realized_trades=[])
+            self.assertIn("Realized Ledger (SA-03)", md)
+            self.assertIn("Cumulative Net", md)
+
     def test_119_e7_atm_iv_percentile_from_history(self):
         """Catalog E7 (2026-12-11): true ATM-IV percentile from iv_snapshot
         history (WP-B's original wording) — >=20 points gate, descriptive

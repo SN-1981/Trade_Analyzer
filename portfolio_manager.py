@@ -1826,16 +1826,49 @@ class PortfolioManager:
             return _run(c)
 
     def get_realized_options_summary(self, session_date: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Dict[str, float]:
-        """Returns aggregated realized gross, F&O tax, and net P&L for closed options in the session."""
-        trades = self.get_realized_options_trades(session_date=session_date, conn=conn)
-        total_gross = round(sum(t.get("gross_pnl", 0.0) for t in trades), 2)
-        total_tax = round(sum(t.get("fno_tax", 0.0) for t in trades), 2)
-        total_net = round(sum(t.get("net_pnl", 0.0) for t in trades), 2)
+        """Aggregated realized F&O for the session, plus cumulative and MTD ledgers (SA-03).
+
+        Session keys keep their original meaning (backwards compatible). Cumulative
+        covers all booked history; MTD covers the target month. V-67 quarantined
+        rows are excluded from every scope.
+        """
+        def _agg(rows):
+            return (round(sum(float(t.get("gross_pnl", 0.0) or 0.0) for t in rows), 2),
+                    round(sum(float(t.get("fno_tax", 0.0) or 0.0) for t in rows), 2),
+                    round(sum(float(t.get("net_pnl", 0.0) or 0.0) for t in rows), 2),
+                    len(rows))
+
+        own_conn = conn is None
+        c = conn or self._get_connection()
+        try:
+            c.row_factory = sqlite3.Row
+            all_rows = [dict(r) for r in c.execute(
+                "SELECT session_date, gross_pnl, fno_tax, net_pnl FROM options_realized_trades "
+                "WHERE close_reason != 'QUARANTINED_V67_PHANTOM'").fetchall()]
+        finally:
+            if own_conn:
+                c.close()
+
+        target_date = (session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))[:10]
+        month_prefix = target_date[:7]
+        session_rows = [t for t in all_rows if str(t.get("session_date") or "")[:10] == target_date]
+        mtd_rows = [t for t in all_rows if str(t.get("session_date") or "")[:7] == month_prefix]
+        s_gross, s_tax, s_net, s_n = _agg(session_rows)
+        m_gross, m_tax, m_net, m_n = _agg(mtd_rows)
+        c_gross, c_tax, c_net, c_n = _agg(all_rows)
         return {
-            "total_realized_gross": total_gross,
-            "total_realized_tax": total_tax,
-            "total_realized_net": total_net,
-            "trade_count": len(trades)
+            "total_realized_gross": s_gross,
+            "total_realized_tax": s_tax,
+            "total_realized_net": s_net,
+            "trade_count": s_n,
+            "mtd_realized_gross": m_gross,
+            "mtd_realized_tax": m_tax,
+            "mtd_realized_net": m_net,
+            "mtd_trade_count": m_n,
+            "cumulative_realized_gross": c_gross,
+            "cumulative_realized_tax": c_tax,
+            "cumulative_realized_net": c_net,
+            "cumulative_trade_count": c_n,
         }
 
     def roll_profitable_put_wing(

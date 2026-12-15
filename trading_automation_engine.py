@@ -662,6 +662,21 @@ class CanonicalReportAssembler:
 
         table_md += realized_section_md
 
+        # SA-03: cumulative + MTD realized ledger beside the session-scoped headline
+        # (which resets daily). Fail-soft: report must never die over bookkeeping.
+        try:
+            from portfolio_manager import portfolio as _pm_cum
+            _cum = _pm_cum.get_realized_options_summary(session_date=now_dt.strftime("%Y-%m-%d"))
+            _fmt = lambda v: f"+₹{v:,.2f}" if v >= 0 else f"-₹{abs(v):,.2f}"
+            table_md += (
+                f"* **Realized Ledger (SA-03):** Session Net **{_fmt(_cum['total_realized_net'])}** "
+                f"({ _cum['trade_count']} trades) | MTD Net **{_fmt(_cum['mtd_realized_net'])}** "
+                f"({_cum['mtd_trade_count']} trades) | Cumulative Net **{_fmt(_cum['cumulative_realized_net'])}** "
+                f"({_cum['cumulative_trade_count']} trades, excl. quarantined)**\n"
+            )
+        except Exception as _cum_e:
+            _logger.debug("SA-03 cumulative ledger render skipped: %s", _cum_e)
+
         combined_gross = round(total_gross + tot_realized_gross, 2)
         combined_tax = round(total_tax + tot_realized_tax, 2)
         combined_net = round(total_net + tot_realized_net, 2)
