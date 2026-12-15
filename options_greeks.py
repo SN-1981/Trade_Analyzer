@@ -34,6 +34,21 @@ DEFAULT_RISK_FREE_RATE = float(os.getenv("SUTRANA_RISK_FREE_RATE", "0.065"))
 DEFAULT_DIVIDEND_YIELD = float(os.getenv("SUTRANA_DIVIDEND_YIELD", "0.012"))
 
 
+def find_leg_greeks(greek_legs: List[Dict[str, Any]], leg: Dict[str, Any]) -> Dict[str, Any]:
+    """Greeks for exactly one contract (SA-01).
+
+    A display name such as "Nifty 26,500 CE" can exist for two expiries at once. Match on name AND expiry; fall back to
+    name only when it is unambiguous; return {} (no Greeks, hence no trigger) rather than another contract's numbers.
+    """
+    name = str(leg.get("name", ""))
+    expiry = str(leg.get("expiry_date") or "")[:10]
+    same_name = [g for g in greek_legs if str(g.get("name", "")) == name]
+    exact = [g for g in same_name if expiry and str(g.get("expiry_date") or "")[:10] == expiry]
+    if exact:
+        return exact[0]
+    return same_name[0] if len(same_name) == 1 else {}
+
+
 class OptionGreeksEngine:
     """
     Computes Black-Scholes Greeks, Implied Volatility, and Portfolio Sensitivity Aggregations
@@ -422,6 +437,8 @@ class OptionGreeksEngine:
                 forward_price=(banknifty_fut if is_bn else nifty_fut),
             )
             leg_greeks["name"] = name
+            leg_greeks["expiry_date"] = str(leg.get("expiry_date") or "")[:10]  # SA-01: contract identity
+            leg_greeks["entered_at"] = str(leg.get("entered_at") or "")
             leg_greeks["underlying"] = underlying
             leg_greeks["lot_qty"] = lot_qty
             _ent_p = float(leg.get("entry_prem") or curr_p or 0.0)

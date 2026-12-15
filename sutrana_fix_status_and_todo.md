@@ -933,3 +933,22 @@ Fix (this commit):
 - Honest limit: this does not make data "at T=0" — analysis still uses the pre-warmed snapshot (by design, §11.4 JIT-skip protects milestone timing vs the ~90s refresh). Exact-start ≠ exact-data.
 - Tests: `test_134_v68_scheduler_sleep_never_crosses_trigger` (helper semantics incl. the 2.0s case, source asserts: 3 capped sleeps + post-prewarm countdown).
 
+
+### 11.8 SA register import + SA-01/SA-02 port, SA-04 remainder, SA-25, V-67 quarantine (15-Dec-2026)
+
+Source: externally supplied `action-items/` (12-Dec review, SA-01…SA-25 + `REVIEW_ACTION_ITEMS.md`). The supplied patch is a superset re-issue of ENH-19 (already committed `29472dc`) — its ENH-19/SA-24 hunks were **not** re-applied; only SA-01/SA-02/SA-04 code was **ported** onto current `main`. Safety copies: `backups/pre_sa01_20261215_163847/` (incl. consistent `portfolio.db` backup); `action-items/` archived to `backups/sa_source_20261215/` after landing (never committed).
+
+**V-67 live-DB quarantine (done first, no runner running):** read-only scan found **60/147 legs** with instrument/expiry-token mismatch — a Nov–Dec population mixing symbol-format noise (weekly-plausible premiums) with genuinely mispriced monthly-premium legs (e.g. #119/#122/#123/#126/#128/#136/#143). Only the *verified* phantom was quarantined now: realized row **id=118** (25,700 PE, 151.20→207.35, net −₹3,722) retagged `close_reason='QUARANTINED_V67_PHANTOM'` (row preserved; leg #143 name suffixed `[QUARANTINED V-67]`). `get_realized_options_trades` and the set-off SUM in `_insert_realized_option_row` now exclude that reason. Today (15-Dec) realized net excluding phantom: **−₹6,683.04** (11 trades) vs −₹10,405.04 (12) before. The other 59 mismatches are **flagged, not rewritten** — per-leg evidence review (weekly-plausible vs monthly-scale premium) is a separate follow-up; do not bulk-edit history.
+
+**SA-01 (Critical) — contract identity, ported:** bridge keys via `_option_quote_keys` (plain name when unique, `name (expiry)` on collision) at both fill sites; `_select_option_quote` (instrument-id authoritative; ambiguous/wrong-instrument name quotes rejected → direct Kite → flagged BSM); `_OPTION_QUOTE_UPDATE_SQL` PK-scoped `(name, entered_at)` updates at all 3 MTM sites; `find_leg_greeks` + `expiry_date`/`entered_at` identity fields in `options_greeks.py`; trading engine `pg_by_name` → `find_leg_greeks`. **SA-09 (part):** BSM MTM writes remain (bridge tags `BLACK_SCHOLES_THEORETICAL`; WARN log provenance kept per leg) — full per-leg `source` column persistence stays open.
+
+**SA-02 (High) — one directive presenter, ported:** new `directive_presenter.py` (`present_stock_directive`, `HARVEST_TARGET_PROGRESS_PCT=70.0`); `_build_action_first_tiers` push + action table now go through the presenter (severity-ordered; stake = actual fraction; unknown capital `—`); `stock_action_engine` shares the constant. Behaviour change (per register): push can now start `ACTION: HARVEST 50% …` / `ACTION: TRIM …`; persistent near-floor names may repeat TRIM each interval until a dedupe rule lands (pair with SA-19).
+
+**SA-04 (Partly→mostly):** `psutil>=5.9` added to `requirements.txt`; new `requirements-dev.txt` (pytest, pytest-cov, beautifulsoup4, ruff) and CI installs it; hard-coded `c:/Users/...` paths removed from `tests/test_render_report.py` + `tests/test_one_minute_report.py` (repo-relative via `__file__`, skip-if-fixture-absent). Still open: lock file / fail-on-skip, pinning policy.
+
+**SA-25 (Medium):** swing/pillar tables show `n/a` for missing `callout_date`/`days_active` (was invented `2026-11-04` / 8 / 7); numeric guard on the horizon-review branch; present values unchanged.
+
+**SA↔V crosswalk (single source of truth going forward):** SA-01→§11.6+this; SA-02→§11.5 open item; SA-03→new (cumulative ledger); SA-04→§10.13 reopen; SA-05→V-01/V-31 Phase 1 (yours); SA-06→new privacy item; SA-07→V-17/V-21 adjacent; SA-08→§10.13 downgrade to ⚠️; SA-09→§11.6 item 4 (partly); SA-10→Phase 8; SA-11→new (+ §11.7 label drift); SA-12→Partly (option-side 50%-vs-88% still open); SA-13→Reclassified/rename; SA-14→new hardening; SA-15→ENH-16 §7.1 (Partly); SA-16→Phase 8; SA-17→V-05 (CA validation remains); SA-18→new metric; SA-19→new (watchdog tests); SA-20–23→Phase 8; SA-24→✅ `29472dc`; SA-25→this.
+
+Verification: `test_sa01_sa02.py` **21 passed**; `test_135` (SA-25 + quarantine exclusion) pass; adjacent `test_61/63/68/69/74/75/88/92/93/133` pass; render/one-minute suites **20 passed** with repo-relative paths; full suite see commit.
+

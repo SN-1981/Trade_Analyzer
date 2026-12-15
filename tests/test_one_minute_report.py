@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-BASE = Path("c:/Users/sunil/OneDrive/trade-analysis/latest")
+# SA-04: repo-relative (was a hard-coded c:/Users/... absolute path)
+BASE = Path(__file__).resolve().parent.parent
 SRC_DIR = BASE / "reports" / "2026" / "12" / "09122026"
 SRC_FILES = ["interval_0920.html", "interval_0930.html"]
 

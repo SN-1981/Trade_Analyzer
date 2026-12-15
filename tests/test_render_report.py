@@ -20,10 +20,19 @@ def _load_render_module():
     return mod
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent  # SA-04: was hard-coded c:/Users/...
+
+
 def _inputs(day: str):
-    base = Path("c:/Users/sunil/OneDrive/trade-analysis/latest")
-    d = base / "reports" / "2026" / "12" / day
+    d = REPO_ROOT / "reports" / "2026" / "12" / day
     return sorted(d.glob("interval_*.html"))
+
+
+def _interval(day: str, name: str) -> str:
+    p = REPO_ROOT / "reports" / "2026" / "12" / day / name
+    if not p.exists():
+        pytest.skip(f"interval input not present: {p}")
+    return str(p)
 
 
 def test_render_module_loads():
@@ -36,7 +45,7 @@ def test_render_module_loads():
 
 def test_parse_keys_and_values():
     mod = _load_render_module()
-    D = mod.parse("c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html")
+    D = mod.parse(_interval("09122026", "interval_0920.html"))
     assert D["time"] == "09:20 AM"
     assert D["n"] == 2
     assert D["of"] == 25
@@ -49,10 +58,7 @@ def test_parse_keys_and_values():
 
 def test_track_and_build():
     mod = _load_render_module()
-    files = [
-        "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html",
-        "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0930.html",
-    ]
+    files = [_interval("09122026", "interval_0920.html"), _interval("09122026", "interval_0930.html")]
     Ds = [mod.parse(f) for f in files]
     for D in Ds:
         mod.track(D)
@@ -66,10 +72,7 @@ def test_track_and_build():
 
 def test_render_generates_html_for_opening_live_close():
     mod = _load_render_module()
-    files = [
-        "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html",
-        "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0930.html",
-    ]
+    files = [_interval("09122026", "interval_0920.html"), _interval("09122026", "interval_0930.html")]
     missing = [f for f in files if not os.path.exists(f)]
     if missing:
         pytest.skip(f"interval inputs not present: {missing}")
@@ -101,7 +104,7 @@ def test_render_generates_html_for_opening_live_close():
 def test_render_first_interval_with_no_prev():
     """render(D, None, out) must not raise (first interval of the day)."""
     mod = _load_render_module()
-    src = "c:/Users/sunil/OneDrive/trade-analysis/latest/reports/2026/12/09122026/interval_0920.html"
+    src = _interval("09122026", "interval_0920.html")
     if not os.path.exists(src):
         pytest.skip("Dec 9 interval input not present")
     mod.LEG.clear()
@@ -114,7 +117,7 @@ def test_render_first_interval_with_no_prev():
 
 
 def test_sample_files_exist_with_expected_sizes():
-    base = Path("c:/Users/sunil/OneDrive/trade-analysis/latest/docs/report-samples")
+    base = REPO_ROOT / "docs" / "report-samples"
     expected = {
         "report_0920_opening.html": 82737,
         "report_0930_live.html": 80276,

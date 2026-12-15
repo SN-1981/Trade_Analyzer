@@ -1499,7 +1499,9 @@ class PortfolioManager:
         net_pretax = round(gross_pnl - chg, 2)
         prior_net_pretax = float(
             cur.execute(
-                "SELECT COALESCE(SUM(gross_pnl - COALESCE(charges, 0.0)), 0.0) FROM options_realized_trades WHERE session_date = ?",
+                # V-67 quarantine: phantom rows (monthly-priced weekly leg, 15-Dec-2026)
+                # are excluded from set-off so they cannot distort later tax.
+                "SELECT COALESCE(SUM(gross_pnl - COALESCE(charges, 0.0)), 0.0) FROM options_realized_trades WHERE session_date = ? AND close_reason != 'QUARANTINED_V67_PHANTOM'",
                 (session_date,),
             ).fetchone()[0] or 0.0
         )
@@ -1803,14 +1805,19 @@ class PortfolioManager:
         since_timestamp: Optional[str] = None,
         conn: Optional[sqlite3.Connection] = None
     ) -> List[Dict[str, Any]]:
-        """Queries realized options trades for a session date. If since_timestamp is provided, filters for trades closed after that timestamp."""
+        """Queries realized options trades for a session date. If since_timestamp is provided, filters for trades closed after that timestamp.
+
+        V-67: rows quarantined as QUARANTINED_V67_PHANTOM (wrong-contract pricing,
+        15-Dec-2026) are excluded from every aggregate by default; the row itself
+        stays in the table for audit.
+        """
         target_date = session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
             if since_timestamp:
-                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? AND closed_at > ? ORDER BY id ASC", (target_date, since_timestamp))
+                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? AND closed_at > ? AND close_reason != 'QUARANTINED_V67_PHANTOM' ORDER BY id ASC", (target_date, since_timestamp))
             else:
-                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? ORDER BY id ASC", (target_date,))
+                cur.execute("SELECT * FROM options_realized_trades WHERE session_date = ? AND close_reason != 'QUARANTINED_V67_PHANTOM' ORDER BY id ASC", (target_date,))
             return [dict(r) for r in cur.fetchall()]
 
         if conn is not None:

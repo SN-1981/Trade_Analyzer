@@ -326,8 +326,9 @@ def _bridge_fetch_secondary_indices_and_stocks(
     if nifty is not None and bnifty is not None:
         try:
             from options_greeks import OptionGreeksEngine
+            _qkeys = _option_quote_keys(opt_sym_map)
             for sym, leg in opt_sym_map.items():
-                leg_name = leg.get("name")
+                leg_name = _qkeys[sym]
                 if leg_name not in options_data:
                     u_spot = bnifty if "BANK" in str(leg.get("underlying", "")).upper() else nifty
                     strike = float(leg.get("strike_price", 0.0))
@@ -350,6 +351,54 @@ def _bridge_fetch_secondary_indices_and_stocks(
             log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
 
     return nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix
+
+def _option_quote_keys(opt_sym_map: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+    """Bridge key per tracked option contract (SA-01).
+
+    The bridge stores option quotes in a dict keyed by display name. Two contracts can share a name (weekly and monthly at the
+    same strike); keying by name alone made the later one overwrite the earlier one. The key stays the plain name when it is
+    unique (backward compatible) and becomes "name (expiry)" only when it would collide.
+    """
+    counts: Dict[str, int] = {}
+    for leg in opt_sym_map.values():
+        counts[str(leg.get("name"))] = counts.get(str(leg.get("name")), 0) + 1
+    keys: Dict[str, str] = {}
+    for sym, leg in opt_sym_map.items():
+        nm = str(leg.get("name"))
+        keys[sym] = nm if counts[nm] <= 1 else f"{nm} ({str(leg.get('expiry_date') or '')[:10]})"
+    return keys
+
+
+def _select_option_quote(mcp_options: Dict[str, Any], leg: Dict[str, Any], name_counts: Dict[str, int]) -> Optional[Any]:
+    """The quote for exactly this contract, or None (SA-01).
+
+    Instrument id is authoritative. A name-keyed quote is used only when the name is unambiguous among active legs AND the
+    quote does not name a different instrument. A wrong price is worse than a missing one: None sends the leg to the direct
+    Kite quote and then to the (flagged) theoretical fallback.
+    """
+    name = str(leg.get("name", ""))
+    inst = str(leg.get("instrument_id") or "")
+    exp = str(leg.get("expiry_date") or "")[:10]
+    if inst:
+        for v in mcp_options.values():
+            if isinstance(v, dict) and v.get("instrument") == inst:
+                return v
+    for k in (f"{name} ({exp})", f"{name}|{exp}"):
+        if k in mcp_options:
+            return mcp_options[k]
+    if name_counts.get(name, 0) <= 1 and name in mcp_options:
+        v = mcp_options[name]
+        if isinstance(v, dict) and inst and v.get("instrument") and v.get("instrument") != inst:
+            return None
+        return v
+    return None
+
+
+_OPTION_QUOTE_UPDATE_SQL = (
+    "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? "
+    "WHERE name = ? AND entered_at = ? AND status = 'ACTIVE'"
+)  # (name, entered_at) is the table's primary key: one row, never every active row that shares a name
+
 
 
 def _bridge_fetch_derivatives_and_chain(
@@ -532,8 +581,9 @@ def refresh_mcp_bridge() -> bool:
                 stocks_ltp[t] = float(existing_data["stocks_ltp"][t])
 
         options_data = {}
+        _qkeys = _option_quote_keys(opt_sym_map)
         for sym, leg in opt_sym_map.items():
-            leg_name = leg.get("name")
+            leg_name = _qkeys[sym]
             curr_p = remote_quotes.get(sym)
             if curr_p is not None:
                 options_data[leg_name] = {
@@ -2192,17 +2242,17 @@ def _run_phase_mark_options(
                 _now_str = _ist_now.strftime("%Y-%m-%d %H:%M:%S")
                 active_rows = [dict(r) for r in _conn.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'").fetchall()]
                 missing_legs, updated_count = [], 0
+                _name_counts: Dict[str, int] = {}
+                for _r in active_rows:
+                    _name_counts[_r.get("name", "")] = _name_counts.get(_r.get("name", ""), 0) + 1
                 for leg in active_rows:
                     l_name, l_inst = leg.get("name", ""), leg.get("instrument_id", "")
-                    found_quote = next(
-                        (m_v for m_k, m_v in mcp_options.items() if m_k == l_name or (isinstance(m_v, dict) and m_v.get("instrument") == l_inst)),
-                        None,
-                    )
+                    found_quote = _select_option_quote(mcp_options, leg, _name_counts)
                     if found_quote is not None:
                         c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
                         p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
                         if c_prem is not None:
-                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (float(p_prem), float(c_prem), _now_str, l_name))
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                     else:
                         missing_legs.append(leg)
@@ -2221,7 +2271,7 @@ def _run_phase_mark_options(
                         c_prem = direct_quotes.get(l_inst) if l_inst else None
                         if c_prem is not None:
                             p_prem = float(leg.get("curr_prem") or c_prem)
-                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (p_prem, float(c_prem), _now_str, l_name))
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                         elif OptionGreeksEngine is not None:
                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
@@ -2233,7 +2283,9 @@ def _run_phase_mark_options(
                                 days = 5.0
                             bs_prem = round(OptionGreeksEngine.black_scholes_price(u_spot, stk, days / 365.0, 0.07, 0.14, opt_t), 2)
                             p_prem = float(leg.get("curr_prem") or bs_prem)
-                            _conn.execute("UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? WHERE name = ? AND status = 'ACTIVE'", (p_prem, float(bs_prem), _now_str, l_name))
+                            # SA-09: theoretical premium — provenance stays in the WARN log
+                            # below (bridge source tag BLACK_SCHOLES_THEORETICAL); never silent.
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                             bsm_fallback_legs.append(l_name)
                 _conn.commit()

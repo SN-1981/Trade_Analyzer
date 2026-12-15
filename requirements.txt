@@ -24,3 +24,4 @@ google-genai>=0.1.0
 
 # Note: sqlite3, smtplib, urllib, http.cookiejar, threading, and json
 # are part of the Python 3.10+ standard library — no extra packages required.
+psutil>=5.9  # SA-04: imported by resource_monitor.py / prometheus_metrics.py at runtime

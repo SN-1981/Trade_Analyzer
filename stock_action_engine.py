@@ -24,6 +24,8 @@ from typing import Dict, Any, List, Optional, Tuple
 from adaptive_thresholds_engine import adaptive_threshold_engine, AdaptiveThresholdEngine
 from trade_classifier import classify_risk
 
+from directive_presenter import HARVEST_TARGET_PROGRESS_PCT
+
 
 class StockActionEngine:
     """
@@ -304,7 +306,7 @@ class StockActionEngine:
             action_str = f"`{action}`"
             if action == "HOLD" and 0.0 < cushion <= 5.0:
                 action_str = f"`HOLD ⚠️ (WATCHLIST)`"
-            elif action == "PARTIALLY_EXIT" and prog >= 70.0:
+            elif action == "PARTIALLY_EXIT" and prog >= HARVEST_TARGET_PROGRESS_PCT:
                 action_str = f"`🎯 HARVEST_50%`"
             elif action == "DEFENSIVE_TRIM":
                 action_str = f"`⚠️ DEFENSIVE_TRIM`"

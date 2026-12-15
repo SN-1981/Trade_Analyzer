@@ -4053,6 +4053,49 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertIn("_remaining_after", src)
         self.assertIn("format_timedelta(_remaining_after)", src)
 
+    def test_135_sa25_honest_na_and_v67_quarantine_exclusion(self):
+        """SA-25: missing callout_date/days_active render n/a (never invented
+        2026-11-04 / 7 / 8). V-67: QUARANTINED_V67_PHANTOM realized rows are
+        excluded from get_realized_options_trades/summary and set-off."""
+        import tempfile
+        from portfolio_manager import PortfolioManager
+        from trading_automation_engine import CanonicalReportAssembler as CRA
+
+        swing = [{"ticker": "TESTSWG", "entry_price": 1000.0, "current_spot": 1050.0,
+                  "capital_inr": 100000.0, "safe_floor": 950.0, "target_price": 1180.0}]
+        md, _ = CRA.build_swing_stcg_table(swing)
+        swg_row = next(l for l in md.splitlines() if "TESTSWG" in l)
+        self.assertIn("| n/a | n/a |", swg_row, swg_row)
+        self.assertNotIn("2026-11-04", md)
+
+        heavy = [{"ticker": "TESTHW", "weight_pct": 10.0, "callout_price": 100.0,
+                  "entry_price": 100.0, "current_spot": 110.0, "capital_inr": 100000.0,
+                  "safe_floor": 90.0}]
+        md2, _ = CRA.build_heavyweights_table(heavy)
+        hw_row = next(l for l in md2.splitlines() if "TESTHW" in l)
+        self.assertIn("| n/a | n/a |", hw_row, hw_row)
+        self.assertNotIn("2026-11-04", md2)
+
+        # Present values still render (no behaviour change when data exists)
+        swing2 = [dict(swing[0], callout_date="2026-11-20", days_active=15)]
+        md3, _ = CRA.build_swing_stcg_table(swing2)
+        row3 = next(l for l in md3.splitlines() if "TESTSWG" in l)
+        self.assertIn("2026-11-20", row3)
+        self.assertIn("| 15 |", row3)
+
+        # V-67 quarantine: phantom excluded everywhere; legit rows untouched
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v67q.db"))
+            pm.record_realized_option_trade("Nifty 25,700 PE", "NIFTY", "PE", 25700.0, 65, 151.2, 207.35,
+                                            close_reason="QUARANTINED_V67_PHANTOM", closed_at="2026-12-15 10:00:12")
+            pm.record_realized_option_trade("Nifty 25,600 PE", "NIFTY", "PE", 25600.0, 65, 6.4, 1.10,
+                                            close_reason="HARVEST_PROFIT_ROLL_UP", closed_at="2026-12-15 12:15:23")
+            trades = pm.get_realized_options_trades(session_date="2026-12-15")
+            self.assertEqual([t["leg_name"] for t in trades], ["Nifty 25,600 PE"])
+            summ = pm.get_realized_options_summary(session_date="2026-12-15")
+            self.assertEqual(summ["trade_count"], 1)
+            self.assertGreater(summ["total_realized_net"], 0.0)
+
     def test_119_e7_atm_iv_percentile_from_history(self):
         """Catalog E7 (2026-12-11): true ATM-IV percentile from iv_snapshot
         history (WP-B's original wording) — >=20 points gate, descriptive

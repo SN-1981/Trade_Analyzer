@@ -27,6 +27,8 @@ from enum import Enum
 from typing import Dict, List, Optional, Any, Tuple
 import numpy as np
 from exchange_specs import current_lot_size
+from directive_presenter import present_stock_directive
+from options_greeks import find_leg_greeks
 import pandas as pd
 
 # =========================================================================
@@ -722,8 +724,9 @@ class CanonicalReportAssembler:
             total_tax += res["stcg_tax_inr"]
             total_net += res["net_profit_inr"]
 
-            callout = asset.get("callout_date", "2026-11-04")
-            days_active = asset.get("days_active", 8)
+            # SA-25: missing callout metadata shows n/a, never an invented date/days count.
+            callout = asset.get("callout_date") or "n/a"
+            days_active = asset.get("days_active") if asset.get("days_active") is not None else "n/a"
 
             # Fix sign prefix: a loss should show -₹X, not +₹-X
             gross_pnl = res["gross_pnl_inr"]
@@ -773,7 +776,7 @@ class CanonicalReportAssembler:
                 lifecycle_str = f"`⚠️ STOP_WATCH (+{cushion_pct:.1f}% to Floor)`"
             elif cushion_pct <= 5.0 and dec and "Watchlist" in str(dec.get("rationale", "")):
                 lifecycle_str = f"`HOLD ⚠️ (WATCHLIST +{cushion_pct:.1f}%)`"
-            elif days_active >= 30 and gross_pnl <= 0:
+            elif isinstance(days_active, (int, float)) and days_active >= 30 and gross_pnl <= 0:
                 lifecycle_str = f"`⏳ HORIZON_REVIEW ({days_active}d Active)`"
             elif dec and dec.get("action_directive") == "PARTIALLY_ACCUMULATE":
                 lifecycle_str = f"`🟢 ACCUMULATE ({tpct:.1f}% Met)`"
@@ -935,8 +938,9 @@ class CanonicalReportAssembler:
             spot_p = float(h.get("current_spot", callout_p))
             capital = float(h.get("capital_inr", 100000.0))
             weight = float(h.get("weight_pct", 0.0))
-            days_active = h.get("days_active", 7)
-            callout_d = h.get("callout_date", "2026-11-04")
+            # SA-25: missing callout metadata shows n/a, never an invented date/days count.
+            days_active = h.get("days_active") if h.get("days_active") is not None else "n/a"
+            callout_d = h.get("callout_date") or "n/a"
             safe_floor = float(h.get("safe_floor", 0.0))
 
             ret = round(((spot_p - callout_p) / callout_p) * 100.0, 2) if callout_p > 0 else 0.0
@@ -1382,7 +1386,6 @@ class CanonicalReportAssembler:
     ) -> Tuple[str, str]:
         """ENH-16 WP-E: Builds Tier 1 (<=200B action-first push) and Tier 2 (one-screen action-first summary)."""
         pg_legs = (portfolio_greeks or {}).get("legs", []) if isinstance(portfolio_greeks, dict) else []
-        pg_by_name = {str(g.get("name", "")): g for g in pg_legs}
         active_legs = [l for l in (options_legs or []) if str(l.get("status", "ACTIVE")).upper() != "ARCHIVED"]
 
         action_rows = []
@@ -1395,7 +1398,7 @@ class CanonicalReportAssembler:
                 ent_p = float(leg.get("entry_prem") or 0.0)
                 cur_p = float(leg.get("curr_prem") or ent_p or 0.0)
                 lot_qty = int(leg.get("lot_qty") or leg.get("lot_size") or 65)
-                lg = pg_by_name.get(lname, {})
+                lg = find_leg_greeks(pg_legs, leg)  # SA-01: contract identity, never name alone
                 abs_d = abs(float(lg.get("contract_delta") or 0.0))
                 sig_d = lg.get("sigma_distance")
                 sig_s = f"{sig_d:.1f}σ" if sig_d is not None else "n/a"
@@ -1411,14 +1414,16 @@ class CanonicalReportAssembler:
                 trig = f"Spot/Δ>=0.35 ({sig_s} away)"
                 action_rows.append(f"| **{lname}** | `{act}` | {rule} | {trig} | ₹{at_stake:,.0f} |")
 
-            for sd in (effective_stock_decisions or []):
-                act_d = str(sd.get("action_directive") or sd.get("action") or "HOLD").upper()
-                if act_d in ("ENTRY", "EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"):
-                    tkr = str(sd.get("ticker", ""))
-                    act_lbl = "ENTER" if act_d == "ENTRY" else "EXIT"
-                    cap_stk = float(sd.get("capital_inr") or 100000.0)
-                    urgent_actions.append(f"{act_lbl} {tkr}")
-                    action_rows.append(f"| **{tkr}** | `{act_lbl}` | {sd.get('reason', 'Signal')} | Floor/Target | ₹{cap_stk:,.0f} |")
+            # SA-02: one presenter for every layer (matrix, action table, push). No re-derived verbs, no invented stake.
+            for sd in sorted((effective_stock_decisions or []), key=lambda d: (present_stock_directive(d) or {}).get("severity", 9)):
+                pres = present_stock_directive(sd)
+                if pres is None:
+                    continue
+                tkr = str(sd.get("ticker", ""))
+                cap_stk = sd.get("capital_inr")
+                stake = f"₹{float(cap_stk) * pres['stake_fraction']:,.0f}" if cap_stk else "—"
+                urgent_actions.append(f"{pres['label']} {tkr}")
+                action_rows.append(f"| **{tkr}** | `{pres['label']}` | {sd.get('reason') or sd.get('rationale') or 'Signal'} | {pres['trigger']} | {stake} |")
 
             if not action_rows:
                 action_rows.append("| **PORTFOLIO** | `NO ACTION` | No active triggers breached | — | ₹0 |")
