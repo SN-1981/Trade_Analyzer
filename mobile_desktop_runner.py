@@ -396,9 +396,13 @@ def _select_option_quote(mcp_options: Dict[str, Any], leg: Dict[str, Any], name_
 
 
 _OPTION_QUOTE_UPDATE_SQL = (
-    "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ? "
+    "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ?, curr_prem_source = ? "
     "WHERE name = ? AND entered_at = ? AND status = 'ACTIVE'"
 )  # (name, entered_at) is the table's primary key: one row, never every active row that shares a name
+# SA-09 write-path provenance tags (persisted to options_legs.curr_prem_source):
+QUOTE_SOURCE_BRIDGE = "KITE_REMOTE_MCP"            # bridge quote (may itself be BSM-tagged -- see below)
+QUOTE_SOURCE_DIRECT = "KITE_REMOTE_MCP_DIRECT"    # direct instrument quote for a missing leg
+QUOTE_SOURCE_THEORETICAL = "BLACK_SCHOLES_THEORETICAL"  # modelled premium, never a live quote
 
 
 
@@ -2265,7 +2269,11 @@ def _run_phase_mark_options(
                         c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
                         p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
                         if c_prem is not None:
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, l_name, leg.get("entered_at", "")))
+                            # SA-09: a bridge quote tagged BLACK_SCHOLES_THEORETICAL is a
+                            # modelled premium (secondary-index fallback) -- persist THAT
+                            # tag, never dress it up as a live Kite quote.
+                            _qsrc = str(found_quote.get("source") or QUOTE_SOURCE_BRIDGE) if isinstance(found_quote, dict) else QUOTE_SOURCE_BRIDGE
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, _qsrc, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                     else:
                         missing_legs.append(leg)
@@ -2284,7 +2292,7 @@ def _run_phase_mark_options(
                         c_prem = direct_quotes.get(l_inst) if l_inst else None
                         if c_prem is not None:
                             p_prem = float(leg.get("curr_prem") or c_prem)
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, l_name, leg.get("entered_at", "")))
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, QUOTE_SOURCE_DIRECT, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                         elif OptionGreeksEngine is not None:
                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
@@ -2296,9 +2304,9 @@ def _run_phase_mark_options(
                                 days = 5.0
                             bs_prem = round(OptionGreeksEngine.black_scholes_price(u_spot, stk, days / 365.0, 0.07, 0.14, opt_t), 2)
                             p_prem = float(leg.get("curr_prem") or bs_prem)
-                            # SA-09: theoretical premium — provenance stays in the WARN log
-                            # below (bridge source tag BLACK_SCHOLES_THEORETICAL); never silent.
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, l_name, leg.get("entered_at", "")))
+                            # SA-09: theoretical premium — persist the provenance tag on
+                            # the leg row itself (in addition to the WARN log below).
+                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, QUOTE_SOURCE_THEORETICAL, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                             bsm_fallback_legs.append(l_name)
                 _conn.commit()

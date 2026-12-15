@@ -48,11 +48,11 @@ def test_ambiguous_name_never_borrows_another_contracts_price():
 
 def test_quote_update_touches_exactly_one_row():
     con = sqlite3.connect(":memory:")
-    con.execute("CREATE TABLE options_legs (name TEXT, entered_at TEXT, status TEXT, prev_prem REAL, curr_prem REAL, updated_at TEXT, PRIMARY KEY (name, entered_at))")
-    con.executemany("INSERT INTO options_legs VALUES (?,?,?,?,?,?)", [
+    con.execute("CREATE TABLE options_legs (name TEXT, entered_at TEXT, status TEXT, prev_prem REAL, curr_prem REAL, updated_at TEXT, curr_prem_source TEXT DEFAULT '', PRIMARY KEY (name, entered_at))")
+    con.executemany("INSERT INTO options_legs (name, entered_at, status, prev_prem, curr_prem, updated_at) VALUES (?,?,?,?,?,?)", [
         (WEEKLY["name"], WEEKLY["entered_at"], "ACTIVE", 50.0, 50.0, "t0"),
         (MONTHLY["name"], MONTHLY["entered_at"], "ACTIVE", 150.0, 150.0, "t0")])
-    con.execute(mdr._OPTION_QUOTE_UPDATE_SQL, (50.0, 36.0, "t1", WEEKLY["name"], WEEKLY["entered_at"]))
+    con.execute(mdr._OPTION_QUOTE_UPDATE_SQL, (50.0, 36.0, "t1", "KITE_REMOTE_MCP", WEEKLY["name"], WEEKLY["entered_at"]))
     rows = {r[0]: r[1] for r in con.execute("SELECT entered_at, curr_prem FROM options_legs")}
     assert rows[WEEKLY["entered_at"]] == 36.0
     assert rows[MONTHLY["entered_at"]] == 150.0  # the old "WHERE name = ?" overwrote this row too

@@ -221,6 +221,7 @@ class PortfolioManager:
                 instrument_id TEXT DEFAULT '',
                 horizon_tag TEXT DEFAULT 'W0',
                 execution_mode TEXT DEFAULT 'ACTIVE',
+                curr_prem_source TEXT DEFAULT '',
                 PRIMARY KEY (name, entered_at)
             )
             """)
@@ -232,6 +233,11 @@ class PortfolioManager:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN horizon_tag TEXT DEFAULT 'W0'")
             if "execution_mode" not in _ol_cols:
                 cursor.execute("ALTER TABLE options_legs ADD COLUMN execution_mode TEXT DEFAULT 'ACTIVE'")
+            # SA-09: provenance of the last curr_prem write (KITE_REMOTE_MCP /
+            # KITE_REMOTE_MCP_DIRECT / BLACK_SCHOLES_THEORETICAL / '' = unknown,
+            # pre-SA-09 rows). Modelled premiums must never look like live quotes.
+            if "curr_prem_source" not in _ol_cols:
+                cursor.execute("ALTER TABLE options_legs ADD COLUMN curr_prem_source TEXT DEFAULT ''")
             # V-52: Migrate legacy single-column PK (name) -> composite PK (name, entered_at)
             _ol_pk_cols = [r[1] for r in sorted(_ol_info, key=lambda x: x[5]) if r[5] > 0]
             if _ol_pk_cols == ["name"]:
@@ -256,6 +262,7 @@ class PortfolioManager:
                     instrument_id TEXT DEFAULT '',
                     horizon_tag TEXT DEFAULT 'W0',
                     execution_mode TEXT DEFAULT 'ACTIVE',
+                    curr_prem_source TEXT DEFAULT '',
                     PRIMARY KEY (name, entered_at)
                 )
                 """)

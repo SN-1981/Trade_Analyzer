@@ -1007,3 +1007,15 @@ Safety: `backups/pre_sa10_20261215_192309/` (8 target files + `forecast_engine.p
 
 Verification: `tests/test_sa10.py` **8 passed**; legacy gates `test_51/61/94/104/105/125` pass; full suite **262 passed** (254 baseline + 8). Takes effect on next launch.
 
+
+### 11.13 SA-09 per-leg curr_prem provenance (15-Dec-2026)
+
+Safety: `backups/pre_sa09_20261215_201506/` (2 code files + full `portfolio.db` copy); no runner lock; live DB not written by this batch (schema migrates on next PM init).
+
+- **New column `options_legs.curr_prem_source TEXT DEFAULT ''`** — added to the fresh-create DDL, the V-52 rebuild DDL, and as an idempotent `ALTER … ADD COLUMN` in the existing-columns migration block (same pattern as `entered_at`/`horizon_tag`), so existing DBs gain it on next `PortfolioManager` init; `''` = unknown (pre-SA-09 rows / entry-time writes). Value vocabulary is the bridge's own `source` taxonomy.
+- **`_OPTION_QUOTE_UPDATE_SQL` now also writes the tag** (6th parameter; SA-01 PK-scoping `(name, entered_at)` unchanged). All three write paths tag it: bridge quote → the quote's own `source` (so a bridge entry tagged `BLACK_SCHOLES_THEORETICAL` from the secondary-index fallback persists as theoretical, never dressed up as live); direct Kite quote → `KITE_REMOTE_MCP_DIRECT`; BSM fallback → `BLACK_SCHOLES_THEORETICAL`. Constants `QUOTE_SOURCE_BRIDGE/DIRECT/THEORETICAL` added next to the SQL. `get_options_legs()` is `SELECT *`, so the tag flows to reports/KPIs automatically (no renderer change this slice).
+- Fixes the SA-09 complaint precisely: modelled premiums were written to `curr_prem` with provenance only in a transient WARN log / bridge JSON; now the leg row itself carries it, queryable/auditable after the fact. **Not** changed (by design, noted for SA-12/follow-up): the BSM fallback still *writes* a modelled premium when no live/direct quote exists — SA-09 asked for provenance, not a booking-policy change; whether theoretical marks may drive harvest/roll decisions is the SA-12 question.
+- Test fix: `test_sa01_sa02.test_quote_update_touches_exactly_one_row` DDL/params updated for the new column (positional INSERT made column-explicit).
+
+Verification: `tests/test_sa09.py` **4 passed** (schema/default, per-path writes, bridge-tag preservation, legacy-DB migration); SA-01 gate + `test_51/88/133` pass; full suite **266 passed** (262 baseline + 4). Takes effect on next launch (DB migrates then).
+
