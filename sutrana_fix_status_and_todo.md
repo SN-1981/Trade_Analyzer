@@ -903,3 +903,21 @@ Verification evidence:
 
 Open follow-ups: (1) enable decision after first live report; (2) ENH-16 one-minute PRIMARY overlap — do not enable both bodies for the same email without a conscious choice; (3) contract-level leg identity (explainer HTML open item) — priority layer keys history by `name|expiry`, same-name different-expiry collisions remain possible.
 
+
+### 11.6 V-67 contract-identity fix — weekly leg priced off monthly premiums (15-Dec-2026)
+
+Found live on Mon 15-Dec via NSE website cross-check: held leg `Nifty 25,700 PE` (expiry 2026-12-15) was entered at ₹151.20 and marked ₹207.35, while the real weekly (`NFO:NIFTY26D1525700PE`) traded ₹28.45 prev close → ~₹10.55. DB: `instrument_id=NFO:NIFTY26DEC25700PE` (29-Dec monthly) with `expiry_date=2026-12-15`. Phantom realized loss booked at roll-out: −₹3,649.75 gross / −₹3,722 net. Chain feed itself was correct (LTP 10.55 @10:28); the corruption was entry-path only.
+
+Root causes (all required):
+1. `roll_profitable_put_wing` (`portfolio_manager.py:1903`) resolved the new contract with **no expiry** → broker default (monthly chain) or monthly calendar token.
+2. Resolver calendar fallback (`kite_mcp_server.py:267-275`) always formatted `YYMMM` (`26DEC`), never weekly `YYDdd` (`26D15`) — paired with the requested/expiry date, producing a self-contradictory (symbol, expiry) pair.
+3. The roll booked realized P&L and archived the old leg **before** resolving/quoting the new one, and fell back to Black-Scholes/hardcoded 45.0/140.0 entry premiums (the fresh-strangle path `_get_entry_prem` already fail-closed; the roll path did not).
+4. Bridge BSM fallback prices are tagged `BLACK_SCHOLES_THEORETICAL` but nothing downstream reads the tag.
+
+Fix (this commit; safety copy `backups/pre_contractfix_20261215_104605/`):
+- `kite_mcp_server.py`: `_kite_expiry_token()` (monthly via `exchange_specs.monthly_expiry` → `YYMMM`, else weekly `YYDdd`); `instrument_expiry_matches()` fail-closed identity guard; resolver rejects a live chain whose expiry != requested expiry; calendar fallback uses the correct token. The futures symbol builders (`%y%b` monthly) are correct as-is (near-month futures are monthly) and untouched.
+- `portfolio_manager.py::roll_profitable_put_wing`: resolve with the old leg's expiry → identity-check → **live quote required** (BSM/hardcoded fallbacks deleted) → only then realized row + archive + insert (verified instrument/expiry stored). Any failure returns `{"status": "ROLL_ABORTED", "reason": ...}` with a `[ROLL_ABORTED]` WARN and leaves the old leg ACTIVE.
+- Tests: `test_133_v67_contract_identity_weekly_vs_monthly` (tokens, guard, resolver fallback + chain rejection, abort-on-mismatch, abort-on-no-quote, verified-success roll); `test_88` mock updated to a realistic weekly symbol; `test_priority_layer` integration test made hermetic vs the operator `.env` pin (`SUTRANA_PRIORITY_LAYER=0` leaked in after staging).
+
+**Not yet done (separate, post-close):** quarantine/repair of leg #143 + its realized row in live `portfolio.db` (backup first; the true 09:30 weekly entry premium is not stored — only approximable from the 09:30 interval chain snapshot, so do not fabricate), and a history scan of `options_legs` for instrument/expiry-token mismatches. Note: the Mon 15-Dec runner process keeps the old code in memory until restarted — this fix takes effect on next launch.
+

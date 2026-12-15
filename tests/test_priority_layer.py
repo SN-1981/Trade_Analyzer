@@ -158,6 +158,9 @@ def test_roll_target_checks():
 
 
 def test_renderer_integration_and_kill_switch(monkeypatch):
+    # Hermetic vs operator .env: the staged rollout pins SUTRANA_PRIORITY_LAYER=0
+    # in .env (loaded at import), which must not leak into the default-ON assertion.
+    monkeypatch.delenv("SUTRANA_PRIORITY_LAYER", raising=False)
     md = make_md()
     on = convert_report_markdown_to_html(md, filename_hint="t")
     assert "Portfolio result" in on and "What to do" in on and "All 5 holdings, one rule set" in on

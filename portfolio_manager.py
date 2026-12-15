@@ -1875,11 +1875,56 @@ class PortfolioManager:
             if decay_pct < 70.0 or new_strike <= old_strike:
                 return None
 
+            # V-67 (15-Dec-2026): resolve + verify the NEW contract BEFORE any DB write.
+            # The roll must stay within the old leg's expiry (same contract series); the
+            # resolved instrument's expiry token must match that expiry, and the entry
+            # premium must be a LIVE quote — never a Black-Scholes theoretical or a
+            # hardcoded fallback (that priced a weekly leg off monthly premiums on
+            # 15-Dec: entry 151.20 vs real ~28.45 prev close). Any failure aborts the
+            # roll fail-closed: old leg stays ACTIVE, nothing is booked.
+            intended_expiry = str(put_leg.get("expiry_date") or "")[:10] or get_dynamic_expiry_date(underlying=underlying)
+            try:
+                from kite_mcp_server import (resolve_dynamic_option_contract, query_kite_remote_mcp,
+                                             instrument_expiry_matches)
+            except ImportError:
+                resolve_dynamic_option_contract = None
+                query_kite_remote_mcp = None
+                instrument_expiry_matches = None
+
+            def _roll_aborted(reason: str) -> Dict[str, Any]:
+                _logger.warning("[ROLL_ABORTED] roll_profitable_put_wing %s %s PE: %s",
+                                underlying.upper(), int(new_strike), reason)
+                return {"status": "ROLL_ABORTED", "reason": reason,
+                        "underlying": underlying.upper(), "old_strike": old_strike,
+                        "new_strike": new_strike}
+
+            if resolve_dynamic_option_contract is not None:
+                c_pe = resolve_dynamic_option_contract(underlying.upper(), new_strike, "PE", expiry=intended_expiry)
+            else:
+                c_pe = {}
+            inst_id = str(c_pe.get("instrument_id") or "")
+            if not inst_id:
+                return _roll_aborted(f"no contract resolved for expiry {intended_expiry} (resolver unavailable)")
+            if instrument_expiry_matches is not None and not instrument_expiry_matches(inst_id, intended_expiry, underlying.upper()):
+                return _roll_aborted(
+                    f"contract identity mismatch: resolved {inst_id} does not carry expiry token for {intended_expiry}")
+
+            new_prem: Optional[float] = None
+            if query_kite_remote_mcp is not None:
+                try:
+                    q = query_kite_remote_mcp([inst_id], timeout=4)
+                    if q.get(inst_id) is not None and float(q[inst_id]) > 0:
+                        new_prem = float(q[inst_id])
+                except (ValueError, TypeError, KeyError, RuntimeError, OSError) as _e:
+                    _logger.debug("roll_profitable_put_wing live quote skipped: %s", _e)
+            if new_prem is None:
+                return _roll_aborted(f"live quote unavailable for {inst_id}; refusing theoretical/hardcoded entry premium")
+
             # 1. Record realized trade with incremental cross-trade set-off
             gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(
                 cur, put_leg["name"], underlying.upper(), "PE", old_strike, lot_qty,
                 entry_p, curr_p, "HARVEST_PROFIT_ROLL_UP", now_str, session_d,
-                expiry_date=str(put_leg.get("expiry_date") or "")[:10],
+                expiry_date=intended_expiry,
             )
 
             # 2. Archive old Put leg
@@ -1891,36 +1936,6 @@ class PortfolioManager:
                 updated_at = ?
             WHERE name = ?
             """, (now_str, now_str, put_leg["name"]))
-
-            # 3. Resolve dynamic contract for new strike
-            try:
-                from kite_mcp_server import resolve_dynamic_option_contract, query_kite_remote_mcp
-            except ImportError:
-                resolve_dynamic_option_contract = None
-                query_kite_remote_mcp = None
-
-            if resolve_dynamic_option_contract is not None:
-                c_pe = resolve_dynamic_option_contract(underlying.upper(), new_strike, "PE")
-            else:
-                dyn_exp = get_dynamic_expiry_date(underlying=underlying)
-                c_pe = {"instrument_id": f"NFO:{underlying.upper()}{int(new_strike)}PE", "strike": new_strike, "expiry": dyn_exp}
-
-            new_prem: Optional[float] = None
-            if query_kite_remote_mcp is not None and c_pe.get("instrument_id"):
-                try:
-                    q = query_kite_remote_mcp([c_pe["instrument_id"]], timeout=4)
-                    if q.get(c_pe["instrument_id"]) is not None and float(q[c_pe["instrument_id"]]) > 0:
-                        new_prem = float(q[c_pe["instrument_id"]])
-                except (ValueError, TypeError, KeyError, RuntimeError, OSError) as _e:
-                    _logger.debug("roll_profitable_put_wing live quote skipped: %s", _e)
-            if new_prem is None:
-                try:
-                    from options_greeks import OptionGreeksEngine
-                    exp_s = str(c_pe.get("expiry") or get_dynamic_expiry_date(underlying=underlying))[:10]
-                    days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
-                    new_prem = max(1.0, round(OptionGreeksEngine.black_scholes_price(spot_price, new_strike, days/365.0, 0.07, 0.14, "PE"), 2))
-                except Exception:
-                    new_prem = 45.0 if "NIFTY" in underlying.upper() else 140.0
 
             lot_size = int(put_leg.get("lot_size") or current_lot_size(underlying))
             min_margin = float(put_leg.get("min_margin_inr", 150000.0 if "NIFTY" in underlying.upper() else 90000.0))
@@ -1939,7 +1954,7 @@ class PortfolioManager:
                 action = excluded.action
             """, (
                 new_leg_name, lot_qty, new_prem, new_prem, new_prem, min_margin, "ACTIVE", "ACTIVE", now_str,
-                underlying.upper(), c_pe.get("expiry"), new_strike, "PE", 1, lot_size, c_pe.get("instrument_id", ""), now_str
+                underlying.upper(), intended_expiry, new_strike, "PE", 1, lot_size, inst_id, now_str
             ))
             c.commit()
 

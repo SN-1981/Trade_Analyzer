@@ -3479,8 +3479,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                             'NIFTY', '2026-12-08', 25000.0, 'PE', 1, 65, 'NFO:OLDPE', '2026-12-04 10:00:00', 'W0', 'ACTIVE')"""
                 )
                 conn.commit()
-            with patch.object(kms, "resolve_dynamic_option_contract", return_value={"instrument_id": "NFO:NIFTY_NEW_PE", "strike": 25600.0, "expiry": "2026-12-08"}), \
-                 patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY_NEW_PE": 45.0}):
+            with patch.object(kms, "resolve_dynamic_option_contract", return_value={"instrument_id": "NFO:NIFTY26D0825600PE", "strike": 25600.0, "expiry": "2026-12-08"}), \
+                 patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY26D0825600PE": 45.0}):
                 res = pm.roll_profitable_put_wing(25800.0, underlying="NIFTY")
             self.assertEqual(res["new_entry_prem"], 45.0)
 
@@ -3562,6 +3562,86 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, msg=r.stderr)
             self.assertEqual(os.listdir(td), [])
+
+    def test_133_v67_contract_identity_weekly_vs_monthly(self):
+        """V-67 (15-Dec-2026): a weekly leg rolled into a monthly instrument (26DEC)
+        was priced off monthly premiums (entry 151.20 vs real ~28.45). Guards:
+        weekly symbols format YYDdd, monthly YYMMM; instrument_expiry_matches is
+        fail-closed; the resolver rejects a chain whose expiry != requested; the
+        put-roll aborts (old leg untouched, nothing booked) on identity mismatch
+        or missing live quote, and succeeds only with a verified live quote."""
+        import tempfile
+        from datetime import date
+        from unittest.mock import patch
+        import kite_mcp_server as kms
+        from portfolio_manager import PortfolioManager
+
+        # Symbol tokens: 15-Dec-2026 (Tue weekly, not month-end Tue 29-Dec) vs monthly
+        self.assertEqual(kms._kite_expiry_token(date(2026, 12, 15)), "26D15")
+        self.assertEqual(kms._kite_expiry_token(date(2026, 12, 29)), "26DEC")
+
+        # Identity guard
+        self.assertTrue(kms.instrument_expiry_matches("NFO:NIFTY26D1525700PE", "2026-12-15", "NIFTY"))
+        self.assertTrue(kms.instrument_expiry_matches("NFO:BANKNIFTY26DEC66500CE", "2026-12-29", "BANKNIFTY"))
+        self.assertFalse(kms.instrument_expiry_matches("NFO:NIFTY26DEC25700PE", "2026-12-15", "NIFTY"))  # the 15-Dec bug
+        self.assertFalse(kms.instrument_expiry_matches("NFO:NIFTY26D1525700PE", "2026-12-29", "NIFTY"))
+        self.assertFalse(kms.instrument_expiry_matches("", "2026-12-15", "NIFTY"))
+        self.assertFalse(kms.instrument_expiry_matches("NFO:NIFTY26D1525700PE", "not-a-date", "NIFTY"))
+
+        # Resolver calendar fallback formats weekly expiry as YYDdd (chain miss)
+        with patch.object(kms, "fetch_option_chain_mcp", return_value=None):
+            res = kms.resolve_dynamic_option_contract("NIFTY", 25700.0, "PE", expiry="2026-12-15")
+        self.assertEqual(res["instrument_id"], "NFO:NIFTY26D1525700PE")
+        self.assertEqual(res["expiry"], "2026-12-15")
+
+        # Resolver rejects a monthly chain when a weekly expiry was requested
+        monthly_chain = {"expiry": "2026-12-29", "strike_map": {25700.0: {"PE": {"id": "NFO:NIFTY26DEC25700PE"}}}}
+        with patch.object(kms, "fetch_option_chain_mcp", return_value=monthly_chain):
+            res = kms.resolve_dynamic_option_contract("NIFTY", 25700.0, "PE", expiry="2026-12-15")
+        self.assertEqual(res["instrument_id"], "NFO:NIFTY26D1525700PE")  # fell back, correct contract
+        self.assertEqual(res["source"], "DYNAMIC_CALENDAR_FALLBACK")
+
+        # Put-roll: monthly resolution for a weekly leg -> abort, old leg untouched, nothing booked
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            pm = PortfolioManager(db_path=os.path.join(td, "v67.db"))
+            with pm._get_connection() as conn:
+                conn.execute(
+                    """INSERT INTO options_legs
+                    (name, lot_qty, entry_prem, prev_prem, curr_prem, min_margin_inr, action, status, updated_at,
+                     underlying, expiry_date, strike_price, option_type, lots, lot_size, instrument_id, entered_at, horizon_tag, execution_mode)
+                    VALUES ('Nifty 25,500 PE', 65, 100.0, 40.0, 20.0, 150000.0, 'ACTIVE', 'ACTIVE', '2026-12-15 09:20:00',
+                            'NIFTY', '2026-12-15', 25500.0, 'PE', 1, 65, 'NFO:NIFTY26D1525500PE', '2026-12-15 09:20:00', 'W0', 'ACTIVE')""")
+                conn.commit()
+            with patch.object(kms, "resolve_dynamic_option_contract",
+                              return_value={"instrument_id": "NFO:NIFTY26DEC25700PE", "strike": 25700.0, "expiry": "2026-12-29"}), \
+                 patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY26DEC25700PE": 151.20}):
+                res = pm.roll_profitable_put_wing(25950.0, underlying="NIFTY")
+            self.assertEqual(res["status"], "ROLL_ABORTED")
+            self.assertIn("identity mismatch", res["reason"])
+            legs = pm.get_options_legs()
+            self.assertEqual([l["name"] for l in legs], ["Nifty 25,500 PE"])  # old leg still ACTIVE
+            self.assertEqual(pm.get_realized_options_trades(session_date="2026-12-15"), [])
+
+            # Put-roll: no live quote for the verified contract -> abort (never theoretical)
+            with patch.object(kms, "resolve_dynamic_option_contract",
+                              return_value={"instrument_id": "NFO:NIFTY26D1525700PE", "strike": 25700.0, "expiry": "2026-12-15"}), \
+                 patch.object(kms, "query_kite_remote_mcp", return_value={}):
+                res = pm.roll_profitable_put_wing(25950.0, underlying="NIFTY")
+            self.assertEqual(res["status"], "ROLL_ABORTED")
+            self.assertIn("live quote unavailable", res["reason"])
+            self.assertEqual([l["name"] for l in pm.get_options_legs()], ["Nifty 25,500 PE"])
+
+            # Put-roll: verified weekly + live quote -> rolls, new leg carries weekly instrument
+            with patch.object(kms, "resolve_dynamic_option_contract",
+                              return_value={"instrument_id": "NFO:NIFTY26D1525700PE", "strike": 25700.0, "expiry": "2026-12-15"}), \
+                 patch.object(kms, "query_kite_remote_mcp", return_value={"NFO:NIFTY26D1525700PE": 28.45}):
+                res = pm.roll_profitable_put_wing(25950.0, underlying="NIFTY")
+            self.assertEqual(res["status"], "ROLLED_UP")
+            self.assertEqual(res["new_entry_prem"], 28.45)
+            legs = pm.get_options_legs()
+            self.assertEqual(len(legs), 1)
+            self.assertEqual(legs[0]["instrument_id"], "NFO:NIFTY26D1525700PE")
+            self.assertEqual(str(legs[0]["expiry_date"])[:10], "2026-12-15")
 
     def test_93_v27_zero_bare_except_pass_and_v28_run_interval_ast_size(self):
         """V-27 / V-28: Zero bare `except Exception: pass` across top-level modules and `run_interval` <= 150 AST lines."""

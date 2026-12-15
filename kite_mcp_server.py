@@ -223,6 +223,42 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": chain_box[0]}
     return chain_box[0]
 
+def _kite_expiry_token(exp_date) -> str:
+    """Kite NFO expiry token: monthly expiries -> YYMMM (e.g. 26DEC); weekly -> YYDdd (e.g. 26D15).
+    V-67 (15-Dec-2026): the calendar fallback previously always emitted YYMMM, so a weekly
+    contract was silently built as the monthly one (same strike, wrong expiry) and priced off
+    the monthly premium. Monthly-ness comes from exchange_specs.monthly_expiry (last Tuesday,
+    holiday-rolled); anything else is a weekly token."""
+    try:
+        from exchange_specs import monthly_expiry
+        if exp_date == monthly_expiry(exp_date.year, exp_date.month):
+            return exp_date.strftime("%y%b").upper()
+    except Exception as _tok_e:
+        _logger.debug("_kite_expiry_token monthly check skipped (%s); treating %s as weekly", _tok_e, exp_date)
+    return exp_date.strftime("%yD%d").upper()
+
+
+def instrument_expiry_matches(instrument_id: str, expiry_date: Optional[str],
+                                underlying: Optional[str] = None) -> bool:
+    """V-67 contract-identity guard: True iff the expiry token embedded in `instrument_id`
+    equals the token for `expiry_date`. Unparseable inputs return False (fail-closed):
+    a symbol whose expiry cannot be verified must never be booked against a leg."""
+    if not instrument_id or not expiry_date:
+        return False
+    try:
+        exp_dt = datetime.strptime(str(expiry_date)[:10], "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return False
+    token = _kite_expiry_token(exp_dt)
+    sym = str(instrument_id).upper().replace("NFO:", "").strip()
+    if underlying:
+        u_clean = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
+        if not sym.startswith(u_clean):
+            return False
+        sym = sym[len(u_clean):]
+    return sym.startswith(token)
+
+
 def resolve_dynamic_option_contract(
     underlying: str, 
     target_strike: float, 
@@ -238,6 +274,13 @@ def resolve_dynamic_option_contract(
 
     # 1. Primary: Live Option Chain from Kite MCP
     chain = fetch_option_chain_mcp(u_clean, expiry=expiry)
+    # V-67: a caller that named an expiry must get THAT expiry's chain. The broker
+    # default (expiry=None) returns the near/monthly chain; accepting it for a weekly
+    # request silently substitutes the monthly contract at the same strike.
+    if expiry and chain and str(chain.get("expiry") or "")[:10] != str(expiry)[:10]:
+        _logger.warning("resolve_dynamic_option_contract: chain expiry %s != requested %s for %s %s %s; ignoring chain",
+                        chain.get("expiry"), expiry, u_clean, target_strike, opt_t)
+        chain = None
     if chain and chain.get("strike_map"):
         strikes = sorted(chain["strike_map"].keys())
         closest = min(strikes, key=lambda s: abs(s - float(target_strike)))
@@ -265,11 +308,11 @@ def resolve_dynamic_option_contract(
         dyn_exp = expiry or (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=5)).strftime("%Y-%m-%d")
         
     try:
-        exp_dt = datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d")
-        exp_str = exp_dt.strftime("%y%b").upper()
+        exp_dt = datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d").date()
+        exp_str = _kite_expiry_token(exp_dt)  # V-67: weekly -> YYDdd, monthly -> YYMMM
     except Exception:
-        now_dt = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-        exp_str = now_dt.strftime("%y%b").upper()
+        now_dt = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        exp_str = _kite_expiry_token(now_dt)
         
     strike_int = int(round(float(target_strike)))
     fallback_sym = f"NFO:{u_clean}{exp_str}{strike_int}{opt_t}"
