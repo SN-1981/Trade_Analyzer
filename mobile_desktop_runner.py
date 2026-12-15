@@ -20,6 +20,7 @@ import re
 import sys
 from state_io import atomic_write_json
 import logging
+from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.runner")
 
@@ -153,7 +154,7 @@ def save_executed_milestones(date_str: str, executed: set) -> bool:
     Delegates to the shared ``atomic_write_json`` helper (state_io.py).
     """
     p = _state_file_for(date_str)
-    data = {"executed": sorted(executed), "updated": datetime.now().isoformat()}
+    data = {"executed": sorted(executed), "updated": now_ist().isoformat()}
     # atomic_write_json retries with exponential backoff and emits STATE_WRITE_RETRY/STATE_WRITE_FAILED
     return atomic_write_json(p, data)
 
@@ -3460,7 +3461,7 @@ def _run_phase_render_and_dispatch(
     interval_kpis = {
         "timestamp": timestamp_str,
         "interval_num": interval_num,
-        "session_date": datetime.now().strftime("%A, %d-%B-%Y"),
+        "session_date": now_ist().strftime("%A, %d-%B-%Y"),
         "nifty_spot": nifty_spot,
         "nifty_open": n_open,
         "nifty_change": n_change_str,
@@ -3529,7 +3530,7 @@ def _run_phase_render_and_dispatch(
         "pre_market_audit": pre_market_audit,
         "paper_horizon_book": paper_horizon_legs,
         "horizon_feedback_stats": horizon_feedback_stats,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        "updated_at": now_ist().strftime("%Y-%m-%d %H:%M:%S")
     }
     atomic_write_json(out_json, interval_kpis)
     size_json = round(os.path.getsize(out_json) / 1024, 1)

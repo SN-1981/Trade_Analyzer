@@ -18,6 +18,7 @@ import logging
 from typing import Optional, Dict, Any, Tuple, List
 from datetime import datetime
 from trade_classifier import classify_risk
+from ist_clock import now_ist
 
 try:  # ENH-19: one-minute priority layer. Stdlib-only; render_priority_layer never raises.
     from report_priority_layer import render_priority_layer
@@ -734,7 +735,7 @@ def convert_report_markdown_to_html(
     headline_title = title_match.group(1).strip() if title_match else filename_hint
     
     date_match = re.search(r'\*\*Trading Session Date:\*\*\s*(.*?)(?:  |\n)', md_content)
-    session_date = date_match.group(1).strip() if date_match else datetime.now().strftime("%A, %d-%B-%Y")
+    session_date = date_match.group(1).strip() if date_match else now_ist().strftime("%A, %d-%B-%Y")
     if kpis and "session_date" in kpis:
         session_date = str(kpis["session_date"])
 

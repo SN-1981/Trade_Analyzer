@@ -29,6 +29,7 @@ import os
 from exchange_specs import current_lot_size
 from datetime import datetime, date
 from typing import Dict, Any, List, Optional, Tuple
+from ist_clock import now_ist
 
 DEFAULT_RISK_FREE_RATE = float(os.getenv("SUTRANA_RISK_FREE_RATE", "0.065"))
 DEFAULT_DIVIDEND_YIELD = float(os.getenv("SUTRANA_DIVIDEND_YIELD", "0.012"))
@@ -594,7 +595,7 @@ class OptionGreeksEngine:
         computes Tier-1 (1.50x) and Tier-2 (2.00x) stop losses, margin utilisation,
         expiry-day gamma flags, and bid-ask spread/liquidity flags.
         """
-        now = now_dt or datetime.now()
+        now = now_dt or now_ist()
         active_legs = [l for l in (options_legs or []) if str(l.get("status", "ACTIVE")).upper() != "ARCHIVED"]
 
         # Precompute per-leg pricing inputs & risk flags

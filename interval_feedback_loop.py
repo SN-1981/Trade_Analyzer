@@ -24,6 +24,7 @@ from state_io import atomic_write_json
 import time
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
+from ist_clock import now_ist
 
 
 class InterIntervalFeedbackLoop:
@@ -774,7 +775,7 @@ class InterIntervalFeedbackLoop:
     @staticmethod
     def append_journal(feedback: Dict[str, Any], base_dir: Optional[str] = None):
         """Appends feedback record to the daily rolling journal."""
-        now = datetime.now()
+        now = now_ist()
         out_dir = base_dir or os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "logs",

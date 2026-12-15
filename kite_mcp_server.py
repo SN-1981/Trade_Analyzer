@@ -26,6 +26,7 @@ from circuit_breaker import CircuitBreaker, CircuitOpenError, MCP_CIRCUIT, NSE_C
 
 # P2/P3: Rate limiting for MCP calls
 from rate_limiter import MCPRateLimiter, DEFAULT_MCP_LIMITER
+from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.mcp")
 
@@ -1471,7 +1472,7 @@ def _fetch_spot_from_kite(logger: Optional[Callable[[str, str, str], None]] = No
         result = {
             "status": "LIVE_KITE_FEED",
             "source": "ZERODHA_KITE_MCP",
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S"),
             "nifty_50": nifty,
             "latency_sec": latency,
         }
@@ -1501,7 +1502,7 @@ def _fetch_spot_from_bridge(logger: Optional[Callable[[str, str, str], None]] = 
             nifty = float(bridge_data["nifty_50"])
             bnifty = float(bridge_data["bank_nifty"])
             latency = round(time.time() - t0, 3)
-            timestamp = bridge_data.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            timestamp = bridge_data.get("timestamp", now_ist().strftime("%Y-%m-%d %H:%M:%S"))
             if logger:
                 logger("MCP_NSE_1", f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #1", level="SUCCESS")
             ret_payload = {
@@ -1621,7 +1622,7 @@ def _fetch_spot_from_nse_backup(logger: Optional[Callable[[str, str, str], None]
                 logger("MCP_NSE_2", f"SUCCESS (Live MCP Tool) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Server: NSE MCP #2 (Backup)", level="SUCCESS")
             return {
                 "status": "LIVE_NSE_MCP_2_CONNECTED", "source": "NSE_MCP_SERVER_2",
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S"),
                 "nifty_50": nifty, "bank_nifty": bnifty,
                 "nifty_ohlc": nifty_ohlc, "banknifty_ohlc": bnifty_ohlc,
                 "latency_sec": latency, "note": "Streamed via NSE MCP #2 (Backup). Zero billing.",
@@ -1630,7 +1631,7 @@ def _fetch_spot_from_nse_backup(logger: Optional[Callable[[str, str, str], None]
             logger("MCP_NSE_2", f"Partial (Nifty only) - Bank Nifty fetch failed. Nifty: ₹{nifty:,.2f}", level="WARN")
         return {
             "status": "LIVE_NSE_MCP_2_PARTIAL", "source": "NSE_MCP_SERVER_2",
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S"),
             "nifty_50": nifty, "bank_nifty": None, "latency_sec": latency,
             "note": "Bank Nifty fetch failed — no live quote available. Nifty returned.",
         }
@@ -1648,7 +1649,7 @@ def _fetch_spot_settlement_baseline(logger: Optional[Callable[[str, str, str], N
         nifty = float(bridge_baseline.get("nifty_50") or 0.0)
         bnifty = float(bridge_baseline.get("bank_nifty") or 0.0)
         if nifty > 0 and bnifty > 0:
-            ts = bridge_baseline.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            ts = bridge_baseline.get("timestamp", now_ist().strftime("%Y-%m-%d %H:%M:%S"))
             if logger:
                 logger("MCP_SETTLEMENT", f"Standby - Anchored to verified bridge snapshot: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}", level="INFO")
             ret_payload = {
@@ -1674,7 +1675,7 @@ def _fetch_spot_settlement_baseline(logger: Optional[Callable[[str, str, str], N
         logger("MCP_SETTLEMENT", f"Standby - Anchored to official closing tape: Nifty ₹{nifty:,.2f} | Bank Nifty ₹{bnifty:,.2f}", level="INFO")
     return {
         "status": "GROUNDED_SETTLEMENT_BASELINE", "source": "OFFICIAL_EXCHANGE_TAPE",
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S"),
         "nifty_50": nifty, "bank_nifty": bnifty,
         "note": "Exchange market closed / offline standby [STALE - prior close].",
     }

@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from datetime import datetime, date
+from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.trading_engine")
 from enum import Enum
@@ -436,7 +437,7 @@ class CanonicalReportAssembler:
         total_gross = 0.0
         total_tax = 0.0
         total_net = 0.0
-        now_dt = datetime.now()
+        now_dt = now_ist()
         import re
         expiring_today_legs = []
         has_harvest_ready = False
@@ -550,7 +551,7 @@ class CanonicalReportAssembler:
             _sw_txt = "15:15–15:30 PM settlement/square-off"
             try:
                 from exchange_specs import session_times as _st_exp
-                _sp = _st_exp(datetime.now().strftime("%Y-%m-%d"), expiring=True)
+                _sp = _st_exp(now_ist().strftime("%Y-%m-%d"), expiring=True)
                 _sw = _sp.get("settlement_window")
                 if isinstance(_sw, (tuple, list)) and len(_sw) == 2:
                     _sw_txt = f"{_sw[0]}–{_sw[1]} {_sp.get('settlement_basis', 'VWAP')} window (F&O close {_sp.get('fno_close', '15:30')})"
@@ -714,7 +715,7 @@ class CanonicalReportAssembler:
         total_gross = 0.0
         total_tax = 0.0
         total_net = 0.0
-        today_iso = datetime.now().strftime("%Y-%m-%d")
+        today_iso = now_ist().strftime("%Y-%m-%d")
 
         dec_map = {d.get("ticker"): d for d in (stock_decisions or []) if d.get("ticker")}
 
@@ -1811,7 +1812,7 @@ class CanonicalReportAssembler:
         _close_status_note = ""
         try:
             from exchange_specs import is_cas_regime as _is_cas_rpt, session_times as _sess_rpt
-            _today_rpt = datetime.now().strftime("%Y-%m-%d")
+            _today_rpt = now_ist().strftime("%Y-%m-%d")
             if _is_cas_rpt(_today_rpt):
                 _sp_rpt = _sess_rpt(_today_rpt)
                 _cas_w = f"{_sp_rpt.get('cas_start', '15:30')}–{_sp_rpt.get('cas_end', '15:40')}"
@@ -1822,7 +1823,7 @@ class CanonicalReportAssembler:
         except (ImportError, ValueError, TypeError):
             pass
 
-        _session_d_sm = datetime.now().strftime("%Y-%m-%d")
+        _session_d_sm = now_ist().strftime("%Y-%m-%d")
         settlement_mechanics_md = cls.build_settlement_mechanics_section(
             session_date=_session_d_sm,
             options_legs=options_legs,
@@ -1837,7 +1838,7 @@ class CanonicalReportAssembler:
         except Exception:
             _day_total = 40
         report = f"""# {timestamp_str}: Interval #{interval_num} / {_day_total} Operational Audit & Telemetry
-**Trading Session Date:** {datetime.now().strftime('%A, %d-%B-%Y')}  
+**Trading Session Date:** {now_ist().strftime('%A, %d-%B-%Y')}  
 
 ```
 ========================================================================================
@@ -2087,7 +2088,7 @@ class FullSpectrumTradingEngine:
 
         summary = {
             "timestamp": "03:30 PM IST",
-            "session_date": datetime.now().strftime("%Y-%m-%d"),
+            "session_date": now_ist().strftime("%Y-%m-%d"),
             "nifty_close": final_nifty_spot,
             "banknifty_close": final_banknifty_spot,
             "options_gross_pnl": opt_sum["total_gross"],

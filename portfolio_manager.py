@@ -23,6 +23,7 @@ import logging
 from datetime import datetime, date, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Iterator
 from contextlib import contextmanager
+from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.portfolio")
 
@@ -531,7 +532,7 @@ class PortfolioManager:
         Populates or expands Basket A (Top 10 Heavyweights) and Basket B (Top 10 Swings).
         Safe to run repeatedly — only inserts missing tickers.
         """
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         def _run(c: sqlite3.Connection):
             cursor = c.cursor()
@@ -723,7 +724,7 @@ class PortfolioManager:
             if not already_migrated:
                 # Automated backup before first migration
                 if os.path.exists(self.db_path):
-                    ts_backup = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    ts_backup = now_ist().strftime("%Y%m%d_%H%M%S")
                     backup_path = f"{os.path.splitext(self.db_path)[0]}_backup_{ts_backup}.db"
                     try:
                         shutil.copy2(self.db_path, backup_path)
@@ -2601,7 +2602,7 @@ class PortfolioManager:
         ticker = ticker.upper().strip()
         asset_type = asset_type.upper().strip()
         callout_date = callout_date or date.today().strftime("%Y-%m-%d")
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -2623,7 +2624,7 @@ class PortfolioManager:
     def remove_stock(self, ticker: str, exit_price: Optional[float] = None, reason: str = "Exit / Rollover"):
         """Gracefully removes or closes a stock position with audit logging."""
         ticker = ticker.upper().strip()
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -2653,7 +2654,7 @@ class PortfolioManager:
     def update_spot(self, ticker: str, current_spot: float):
         """Updates live spot price and evaluates safe floor breach probation."""
         ticker = ticker.upper().strip()
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -2703,7 +2704,7 @@ class PortfolioManager:
         """Prepares a cloud-ready JSON structure compatible with Firebase Realtime Database."""
         return {
             "metadata": {
-                "last_synced": datetime.now().isoformat(),
+                "last_synced": now_ist().isoformat(),
                 "engine_version": "V19 Multi-MCP",
                 "database_driver": "sqlite3"
             },

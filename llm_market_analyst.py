@@ -2,6 +2,7 @@
 import os, sys, json, time, logging
 from typing import Any, Dict, Optional
 from state_io import atomic_write_json
+from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.llm")
 
@@ -44,8 +45,7 @@ def _get_disk_usage() -> dict:
 
 def _record_disk_call(provider: str, model: str):
     try:
-        from datetime import datetime
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = now_ist().strftime("%Y-%m-%d")
         data = _get_disk_usage()
         if data.get("date") != today_str:
             data = {"date": today_str, "calls": {}, "total_calls": 0}
@@ -59,8 +59,7 @@ def _record_disk_call(provider: str, model: str):
 def _append_to_daily_log(line: str):
     """Fallback file writer to append telemetry directly to logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log."""
     try:
-        from datetime import datetime
-        now = datetime.now()
+        now = now_ist()
         base_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "logs",
@@ -103,8 +102,7 @@ class LLMMarketAnalyst:
                 return
             except (TypeError, RuntimeError, ValueError) as _e:
                 _logger.debug("injected logger failed: %s", _e)
-        from datetime import datetime
-        ist_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p IST")
+        ist_str = now_ist().strftime("%Y-%m-%d %I:%M:%S %p IST")
         line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
         _logger.info(line)
         _append_to_daily_log(line)
@@ -150,8 +148,7 @@ class LLMMarketAnalyst:
             return None
 
         # Phase E: Read daily count from disk persistence
-        from datetime import datetime
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = now_ist().strftime("%Y-%m-%d")
         disk_usage = _get_disk_usage()
         daily_count = disk_usage.get("total_calls", 0) if disk_usage.get("date") == today_str else 0
 

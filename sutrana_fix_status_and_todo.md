@@ -994,3 +994,16 @@ Safety: `backups/pre_batch3_20261215_190123/` (4 code files + template); no runn
 
 Verification: `tests/test_batch3.py` (SA-07 gate/context/regime labels, SA-13 header, V-31 placeholder) **9 passed**; priority-layer + WP-B/render adjacent gates pass; full suite **254 passed** (245 baseline + 9). Takes effect on next launch.
 
+
+### 11.12 SA-10 injectable IST clock (15-Dec-2026)
+
+Safety: `backups/pre_sa10_20261215_192309/` (8 target files + `forecast_engine.py` reference copy); no runner lock; no DB touched.
+
+- **New `ist_clock.py`:** fixed UTC+05:30 `IST` (India has no DST; same offset the codebase already used), `now_ist()` (aware, production), `override_now(dt)`/`clear_override()` test-injection hooks, `today_ist()`. Stdlib-only, no side effects.
+- **29/29 naive `datetime.now()` sites converted** to `now_ist()` in `interval_feedback_loop` (1), `kite_mcp_server` (6), `llm_market_analyst` (4), `mobile_desktop_runner` (3), `options_greeks` (1), `portfolio_manager` (6 naive of ~49 total now-sites), `report_html_renderer` (1), `trading_automation_engine` (7). Zero naive sites remain in those files (asserted by `tests/test_sa10.py`). Deliberately **not** converted: the ~49 already-aware `datetime.now(IST_OFFSET)` sites in `portfolio_manager.py` (+ `forecast_engine`/`options_greeks`/`kite_mcp_server` aware sites) — they are correct IST already; converting them is cosmetic churn with regression risk, left as a follow-up if a single-clock-everywhere sweep is wanted.
+- **Behaviour on an IST host is unchanged:** aware `strftime` output equals the old naive local-time output for every converted format (`%Y-%m-%d`, `%H:%M:%S`, `%I:%M %p`, `%A, %d-%B-%Y`, isoformat). `isoformat()` now carries `+05:30` where it previously had no offset — strictly more correct; consumers parse the date prefix.
+- **Test injection migrated:** `test_51` now pins via `ist_clock.override_now` (was patching the engine's `datetime` class — patch target gone after conversion). `test_104`/`test_105`/`test_125` still pass untouched because they patch module `datetime` classes whose aware-`now(tz)` paths were *not* converted — their pins still drive the code under test; `tests/test_sa10.py` additionally covers those three behaviours through the real clock override. **Discovered subtlety (documented in `ist_clock`):** naive override pins are stored naive (not tz-tagged) because legacy comparisons (`now_dt - cr_dt` vs naive parsed timestamps) raise `TypeError` on mixed awareness; production wall-clock is always aware.
+- `llm_market_analyst`: 4 function-local `from datetime import datetime` lines removed (only fed converted sites; grep-verified no other `datetime` use).
+
+Verification: `tests/test_sa10.py` **8 passed**; legacy gates `test_51/61/94/104/105/125` pass; full suite **262 passed** (254 baseline + 8). Takes effect on next launch.
+

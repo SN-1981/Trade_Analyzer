@@ -1809,11 +1809,6 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
 
         _pinned_now = datetime(2026, 12, 4, 10, 0, 0)
 
-        class _PinnedDT(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return _pinned_now
-
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p26_")
         try:
             db_copy = os.path.join(tmp_dir, "test_p26.db")
@@ -1842,8 +1837,14 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                     "min_margin_inr": 150000.0,
                 }
             ]
-            with patch("trading_automation_engine.datetime", _PinnedDT):
+            # SA-10: the engine clock is ist_clock.now_ist; pin it via the
+            # module-level override (naive pin is taken as IST wall time).
+            import ist_clock
+            ist_clock.override_now(_pinned_now)
+            try:
                 md, _ = CanonicalReportAssembler.build_options_matrix_table(active_legs, realized_trades=realized)
+            finally:
+                ist_clock.clear_override()
             self.assertIn("Entered At", md)
             self.assertIn("15m Decay % (4–5% Target)", md)
             self.assertIn("Trade Decay %", md)
