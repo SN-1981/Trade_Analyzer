@@ -867,6 +867,8 @@ The suite is green, and the feature flags default safely (`ENABLE_AUTO_PROMOTION
 | `MCP_RATE_LIMIT_PER_MINUTE` / `NSE_RATE_LIMIT_PER_MINUTE` | `30` / `20` | MCP/NSE token-bucket limits |
 | `MCP_CIRCUIT_FAILURE_THRESHOLD` / `MCP_CIRCUIT_TIMEOUT_SECONDS` | `3` / `30` | Circuit-breaker tuning (note: global breakers currently use threshold `3/5`, timeout `60s` in `circuit_breaker.py`) |
 | `ENABLE_AUTO_RESTART` | `false` | Health-watchdog `os.execv` restart gate (alert-only by default) |
+| `SUTRANA_PRIORITY_LAYER` | `1` (ENH-19) | One-minute priority layer kill switch; `0` renders legacy report. **Staged rollout: `.env` set to `0` for first live run** |
+| `SUTRANA_LEG_HISTORY_PATH` | `<repo root>/leg_history.json` (ENH-19) | Per-leg price-history sidecar for day-decay baselines (gitignored) |
 
 ### 11.3 Remaining backlog (unchanged)
 
@@ -881,4 +883,23 @@ Verified by simulation (no live interval executed on the Saturday holiday): Mon 
 Risk found & fixed — bridge-refresh latency on the milestone path (observed 81.053s on Sat 12-Dec vs 8-min early-milestone gaps):
 1. **JIT freshness skip** (`_run_phase_ingest`): if `section_timestamps["indices"]` is <120s old (scheduler T-120s/T-60s pre-fetch), the in-interval `refresh_mcp_bridge()` is skipped; stale bridges still JIT-refresh as before. Verified with mocked fresh/stale bridges.
 2. **Soft deadline** (`refresh_mcp_bridge`): if core sections exceed 45s, the derivatives sweep is skipped and same-day cached sections are reused instead of blocking the milestone. (An except-block variant was drafted and deliberately reverted — it referenced locals that may not exist on early failure; ingest already falls back to the pre-fetched bridge.)
+
+
+### 11.5 ENH-19 one-minute priority layer — applied, staged rollout (15-Dec-2026)
+
+Source: `Action-Items/enh19_priority_layer.patch` supplied externally; loose files hash-matched the patch blobs exactly (`report_html_renderer.py d418825`, `report_priority_layer.py f839fa5`, `tests/test_priority_layer.py 205197a`). Applied via `git apply` (pre-image blobs matched HEAD `9b4867f`); safety copy in `backups/pre_enh19_20261215_083511/`; supplied `Action-Items/` archived to gitignored `backups/enh19_source_20261215/` (never committed).
+
+What it adds: `report_priority_layer.py` (665 lines, stdlib-only, never-raises) renders a one-minute layer above the detailed sections — portfolio result hero, what-to-do action queue, shares+options together (combined stress, roll ladders), engine state, engine checks (contradiction flags), all-holdings table, options book with entry time and 15m/day/since-entry decay from gitignored `leg_history.json`. Renderer gains a guarded import (absent module ⇒ legacy render) and `_split_md_row()` fixing pipe-inside-code-span column shifts. Kill switch `SUTRANA_PRIORITY_LAYER` (default `1`).
+
+**Rollout decision (staged, ENH-16 precedent):** `.env` pins `SUTRANA_PRIORITY_LAYER=0` for the first live run; enable (`=1`, restart) only after inspecting a live report. Rollback at any time = set `0`; full revert = safety copy / `git revert`.
+
+Verification evidence:
+- `git apply --check` clean vs HEAD; applied diff = exactly 5 files (+915/−5); `git diff --check` clean; `leg_history.json` gitignored.
+- `py_compile` OK (renderer, priority layer, runner, new test file).
+- `pytest tests/test_priority_layer.py` → **18 passed**.
+- Targeted gates `test_65/66/67/92/93` → **5 passed** (bridge/render, email/XSS, import side-effects, quality gates).
+- Offline smoke on real `reports/2026/12/11122026/interval_2045.md` (temp history path, no email): ON = 162,713 B with layer + history sidecar created; OFF = 122,214 B, visible text **identical** to pre-patch baseline (only deltas: template comment +193 B, 2 code-span cells merged fixing the column shift). Note ON size vs TODO-P3 email <102 KB target — revisit before enabling.
+- Full suite `pytest tests/` → **207 passed** (439.97s).
+
+Open follow-ups: (1) enable decision after first live report; (2) ENH-16 one-minute PRIMARY overlap — do not enable both bodies for the same email without a conscious choice; (3) contract-level leg identity (explainer HTML open item) — priority layer keys history by `name|expiry`, same-name different-expiry collisions remain possible.
 

@@ -3476,7 +3476,9 @@ def _run_phase_render_and_dispatch(
     html_content = convert_report_markdown_to_html(
         report_md,
         filename_hint=f"{timestamp_str} Report",
-        kpis=interval_kpis
+        kpis=interval_kpis,
+        # ENH-19: persistent per-leg price history (prior-close baselines, entry times). Gitignored.
+        leg_history_path=os.getenv("SUTRANA_LEG_HISTORY_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "leg_history.json"),
     )
     with open(out_html, "w", encoding="utf-8") as f:
         f.write(html_content)

@@ -19,6 +19,11 @@ from typing import Optional, Dict, Any, Tuple, List
 from datetime import datetime
 from trade_classifier import classify_risk
 
+try:  # ENH-19: one-minute priority layer. Stdlib-only; render_priority_layer never raises.
+    from report_priority_layer import render_priority_layer
+except ImportError:  # pragma: no cover - partial deploy; the report simply renders without the layer
+    render_priority_layer = None
+
 _logger = logging.getLogger("sutrana.html_renderer")
 
 
@@ -212,6 +217,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
               <!-- Flash Alert Box -->
               {push_box_html}
 
+              <!-- ENH-19 One-Minute Priority Layer: result, what to do, shares+options, engine state/checks, holdings, options book -->
+              {priority_layer_html}
+
               <!-- Intelligence & Closed-Loop Learning Executive Banner -->
               {intelligence_banner_html}
 
@@ -253,16 +261,37 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </html>
 """
 
+def _split_md_row(line: str) -> List[str]:
+    """Split a markdown pipe-table row on '|' that is outside `code spans`.
+
+    Engine cells such as `🟢 TRAIL_STOP (43.7% Met | Stop ₹13,264)` contain a literal pipe inside backticks;
+    a naive split("|") produced one cell too many and shifted every column after it.
+    """
+    cells: List[str] = []
+    buf: List[str] = []
+    in_code = False
+    for ch in line.strip().strip("|"):
+        if ch == "`":
+            in_code = not in_code
+        if ch == "|" and not in_code:
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    cells.append("".join(buf))
+    return cells
+
+
 def parse_markdown_table_to_html(md_table_text: str) -> str:
     """Parses a markdown table string into clean, neutral, email-safe HTML using CSS classes (no per-cell inline styles)."""
     lines = [line.strip() for line in md_table_text.strip().split("\n") if line.strip()]
     if len(lines) < 2:
         return ""
 
-    headers = [c.strip() for c in lines[0].strip("|").split("|")]
+    headers = [c.strip() for c in _split_md_row(lines[0])]
     rows = []
     for line in lines[2:]:
-        cells = [c.strip() for c in line.strip("|").split("|")]
+        cells = [c.strip() for c in _split_md_row(line)]
         rows.append(cells)
 
     html = '<div class="tbl-wrap">\n'
@@ -693,7 +722,8 @@ def _render_wp_e_charts_html(kpis: Dict[str, Any]) -> str:
 def convert_report_markdown_to_html(
     md_content: str, 
     filename_hint: str = "Interval Report",
-    kpis: Optional[Dict[str, Any]] = None
+    kpis: Optional[Dict[str, Any]] = None,
+    leg_history_path: Optional[str] = None,
 ) -> str:
     """
     Converts a standardized 6-section interval report markdown into a complete, neutral HTML page.
@@ -923,6 +953,17 @@ def convert_report_markdown_to_html(
     full_body = "\n".join(body_panels)
     intelligence_banner_html = render_intelligence_banner(kpis)
 
+    # ENH-19: one-minute priority layer. Built from the same markdown as the detailed sections below,
+    # so both views agree by construction. SUTRANA_PRIORITY_LAYER=0 is the kill switch.
+    priority_layer_html = ""
+    if render_priority_layer is not None and os.getenv("SUTRANA_PRIORITY_LAYER", "1").strip() != "0":
+        _banner_text = html.unescape(re.sub(r"<[^>]+>", " ", intelligence_banner_html))
+        _kpi_text = " ".join(str((kpis or {}).get(_k, "")) for _k in ("options_detail", "swings_detail", "options_sub", "swings_sub"))
+        priority_layer_html = render_priority_layer(
+            md_content, kpis, title=headline_title, session_date=session_date, push_text=push_text,
+            extra_text=f"{_banner_text} {_kpi_text}", history_path=leg_history_path,
+        )
+
     # ---------------------------------------------------------------------------
     # Build the KPI grid using the new inline-style / grid_row helpers.
     # Each cell content is already a formatted display string (e.g. '₹24,512.30' or '—'),
@@ -972,6 +1013,7 @@ def convert_report_markdown_to_html(
         kpi_swings_sub=swings_sub,
         kpi_swings_detail=kpi_swings_detail,
         push_box_html=push_box_html,
+        priority_layer_html=priority_layer_html,
         intelligence_banner_html=intelligence_banner_html,
         body_content_html=full_body
     )
@@ -985,7 +1027,10 @@ def convert_file(md_path: str, output_html_path: str = None) -> str:
     with open(md_path, "r", encoding="utf-8") as f:
         md_text = f.read()
         
-    html_out = convert_report_markdown_to_html(md_text, filename_hint=os.path.basename(md_path))
+    html_out = convert_report_markdown_to_html(
+        md_text, filename_hint=os.path.basename(md_path),
+        leg_history_path=os.getenv("SUTRANA_LEG_HISTORY_PATH") or None,
+    )
     with open(output_html_path, "w", encoding="utf-8") as f:
         f.write(html_out)
         

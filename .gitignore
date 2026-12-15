@@ -19,6 +19,7 @@ current_interval.*
 portfolio_state.json
 llm_usage.json
 alert_state.json
+leg_history.json
 
 # Log directories
 logs/
