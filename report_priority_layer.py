@@ -16,6 +16,10 @@ Design rules:
     * Never raises into the caller: ``render_priority_layer`` returns "" on any failure.
     * Reads the same markdown the detailed sections are built from, so both views agree by
       construction. Optional ``kpis`` (interval JSON) only supplies previous-report deltas.
+      SA-15: when kpis is a recognisable interval payload, the typed ViewModel
+      (report_view_model.build_view_model) supplies the display dict instead of
+      markdown scraping; parse_report remains the fallback and the markdown
+      path stays authoritative for text-scraped extras (state block, ladders).
     * Reuses the existing ``.tbl`` / ``.pill`` classes from report_html_renderer's stylesheet.
 """
 from __future__ import annotations
@@ -632,7 +636,28 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
                           push_text: str = "", extra_text: str = "", history_path: Optional[str] = None) -> str:
     """Build the priority-layer HTML, or "" if the report has no recognisable ledger tables or on any error."""
     try:
+        # SA-15: typed ViewModel first (interval JSON), markdown parse as the
+        # fallback / enrichment for text-only extras (state block, ladders,
+        # floor map). VM fields override parsed ones only where the VM has
+        # real structured data (non-empty), so titles/spots/text-scraped
+        # sections keep working when kpis is thin.
+        _vm = None
+        try:
+            from report_view_model import build_view_model as _bvm
+            _vm = _bvm(kpis)
+        except Exception:
+            _vm = None
         D = parse_report(md, extra_text, title, session_date, push_text)
+        if _vm is not None:
+            for _k in ("net", "roi", "cap", "gross", "tax", "pil", "sw", "fno",
+                       "fno_open", "dn", "theta", "vix", "vixp", "mv", "score",
+                       "regime", "opt", "closed", "pill", "swg", "pt", "st", "ot",
+                       "ct", "mat", "paper", "greek", "dirs"):
+                _v = _vm.get(_k)
+                if _v not in (None, "", [], {}, 0.0):
+                    D[_k] = _v
+            if _vm.get("flash"):
+                D["flash"] = _vm["flash"]
         for key, sk, ck in (("nifty", "nifty_spot", "nifty_change"), ("bank", "banknifty_spot", "banknifty_change")):
             if not D[key][0] and kpis and kpis.get(sk):
                 D[key] = (float(kpis[sk]), _num(kpis.get(ck, 0)))

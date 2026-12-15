@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""SuTrAna one-minute report renderer. Usage: render_report.py [--context N] out_dir a.html b.html ...  (files in time order)
+"""ARCHIVED PROTOTYPE (SA-15 hygiene, 15-Dec-2026) -- do not use for new work.
+
+This was the original one-minute renderer; it scrapes numbers back out of
+rendered HTML with BeautifulSoup. It is superseded by:
+  * report_priority_layer.py  -- renders natively from markdown, and
+  * report_view_model.py      -- typed ViewModel from the interval JSON.
+Kept only so the sample HTML files in this directory stay reproducible.
+SuTrAna one-minute report renderer. Usage: render_report.py [--context N] out_dir a.html b.html ...  (files in time order)
 Each file is compared with the one before it. The first N files (default 1) are context only: they feed prior-close and entry-time lookups. Same layout for Opening / Live / Close."""
 import re,sys,html,datetime
 from bs4 import BeautifulSoup,NavigableString,Comment
