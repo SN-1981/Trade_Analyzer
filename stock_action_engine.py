@@ -287,7 +287,7 @@ class StockActionEngine:
         """Renders formatted executive markdown table for multi-factor stock actions."""
         headers = [
             "Ticker", "Type", "Live Spot (₹)", "Floor Cushion %", 
-            "Target Progress", "Composite Score (-100 to +100)", "Action Directive", "Institutional Rationale", "Risk Bucket"
+            "Target Progress", "Composite Score (-100 to +100)", "Action Directive", "Institutional Rationale", "Action Risk"
         ]
         md = [
             "| " + " | ".join(headers) + " |",

@@ -1471,6 +1471,9 @@ class CanonicalReportAssembler:
         fb_sum = fb.get("summary") or "Initial interval baseline."
         vpct = vc.get("vix_iv_percentile")
         vpct_s = f"{vpct:.1f}%" if vpct is not None else "n/a"
+        # SA-07: never present an insufficient-sample percentile as validated.
+        if vpct is not None and vc.get("vix_percentile_validated") is not True and vc.get("vix_sample_status") not in (None, "OK"):
+            vpct_s = f"{vpct_s} (UNVALIDATED, n={vc.get('vix_history_n')})"
         vrp20 = vc.get("vrp_20d")
         vrp_s = f"{vrp20:+.2f}" if vrp20 is not None else "n/a"
         vrp_regime_s = vc.get('vrp_regime', 'NO_DATA') if vrp20 is not None else "NO_DATA"
@@ -1699,9 +1702,13 @@ class CanonicalReportAssembler:
             _vpct = volatility_context.get("vix_iv_percentile")
             _tsl = volatility_context.get("term_slope_pts")
             _em = volatility_context.get("expected_move_pts")
+            _vpct_s = f"{_vpct:.1f}%" if _vpct is not None else "n/a"
+            # SA-07: label insufficient-sample percentiles honestly.
+            if _vpct is not None and volatility_context.get("vix_percentile_validated") is not True and volatility_context.get("vix_sample_status") not in (None, "OK"):
+                _vpct_s = f"{_vpct_s} (UNVALIDATED, n={volatility_context.get('vix_history_n')})"
             vol_context_md = (
                 "#### VOLATILITY CONTEXT \n"
-                f"* **VIX Percentile (252d):** `{f'{_vpct:.1f}%' if _vpct is not None else 'n/a'}` | "
+                f"* **VIX Percentile (252d):** `{_vpct_s}` | "
                 f"**VRP (20d):** `{f'{_vrp20:+.2f}' if _vrp20 is not None else 'n/a'}` (`{volatility_context.get('vrp_regime', 'NO_DATA')}`) | "
                 f"**Term Slope:** `{f'{_tsl:+.2f}' if _tsl is not None else 'n/a'}` (`{volatility_context.get('term_structure', 'NO_DATA')}`) | "
                 f"**7D Expected Move:** `{f'±{ _em:,.0f} pts' if _em is not None else 'n/a'}`\n"

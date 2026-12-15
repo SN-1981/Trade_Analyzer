@@ -315,17 +315,28 @@ class DerivativesEngine:
             "top_anchor": top_moving_ticker
         }
 
+    # SA-07: a percentile/rank from a handful of bars is noise, not signal.
+    # 20 is the repo-wide "meaningful sample" gate already used by the ATM-IV
+    # percentile (compute_volatility_context) and the percentile regime
+    # (evaluate_macro_regime); this makes compute_iv_rank_and_percentile --
+    # the single funnel all three call paths use -- enforce it too.
+    MIN_SAMPLE_FOR_PERCENTILE = 20
+
     @staticmethod
     def compute_iv_rank_and_percentile(current_val: Optional[float], history_vals: List[float]) -> Dict[str, Any]:
-        """ENH-16 WP-B: Computes 252-day IV Rank and IV Percentile from historical VIX or ATM IV series."""
+        """ENH-16 WP-B / SA-07: Computes 252-day IV Rank and IV Percentile from
+        historical VIX or ATM IV series. Below MIN_SAMPLE_FOR_PERCENTILE (20)
+        valid bars the value is statistically meaningless, so rank/percentile
+        are None with sample_status='INSUFFICIENT_SAMPLE' (never fabricated)."""
         clean = [float(v) for v in (history_vals or []) if v is not None and float(v) > 0][-252:]
-        if current_val is None or float(current_val) <= 0 or len(clean) < 2:
-            return {"iv_rank": None, "iv_percentile": None, "sample_size": len(clean)}
+        if current_val is None or float(current_val) <= 0 or len(clean) < DerivativesEngine.MIN_SAMPLE_FOR_PERCENTILE:
+            _status = "NO_CURRENT_VALUE" if (current_val is None or float(current_val or 0) <= 0) else "INSUFFICIENT_SAMPLE"
+            return {"iv_rank": None, "iv_percentile": None, "sample_size": len(clean), "sample_status": _status}
         cur = float(current_val)
         lo, hi = min(clean), max(clean)
         iv_rank = round(max(0.0, min(100.0, ((cur - lo) / (hi - lo)) * 100.0)), 1) if hi > lo else 50.0
         iv_pct = round((sum(1 for v in clean if v <= cur) / len(clean)) * 100.0, 1)
-        return {"iv_rank": iv_rank, "iv_percentile": iv_pct, "sample_size": len(clean)}
+        return {"iv_rank": iv_rank, "iv_percentile": iv_pct, "sample_size": len(clean), "sample_status": "OK"}
 
     @classmethod
     def compute_volatility_context(
@@ -386,13 +397,14 @@ class DerivativesEngine:
         if spot_price and float(spot_price) > 0 and ref_iv is not None:
             expected_move_pts = round(float(spot_price) * (ref_iv / 100.0) * math.sqrt(max(0.5, dte_days) / 365.0), 2)
 
-        # E7 (catalog, 2026-12-11): ATM-IV percentile from iv_snapshot history
-        # (WP-B's original wording). Descriptive only — requires >=20 points,
-        # never fabricated; feeds the A2 block + interval_kpis JSON.
+        # E7 (catalog, 2026-12-11) / SA-07: ATM-IV percentile from iv_snapshot
+        # history (WP-B's original wording). Descriptive only — requires
+        # >=MIN_SAMPLE_FOR_PERCENTILE (20) points, never fabricated; feeds the
+        # A2 block + interval_kpis JSON.
         _atm_hist = [float(v) for v in (atm_iv_history or []) if v is not None and float(v) > 0]
         atm_iv_percentile = None
         atm_iv_basis_pts = None
-        if len(_atm_hist) >= 20 and w0_iv is not None and float(w0_iv) > 0:
+        if len(_atm_hist) >= DerivativesEngine.MIN_SAMPLE_FOR_PERCENTILE and w0_iv is not None and float(w0_iv) > 0:
             atm_iv_percentile = cls.compute_iv_rank_and_percentile(float(w0_iv), _atm_hist)["iv_percentile"]
             if india_vix is not None and float(india_vix) > 0:
                 atm_iv_basis_pts = round(float(w0_iv) - float(india_vix), 2)
@@ -402,6 +414,10 @@ class DerivativesEngine:
             "vix_iv_rank": vix_stats["iv_rank"],
             "vix_iv_percentile": vix_stats["iv_percentile"],
             "vix_history_n": vix_stats["sample_size"],
+            # SA-07: surface the gate outcome so reports/UI can label an
+            # insufficient-sample percentile as UNVALIDATED instead of 0.0%.
+            "vix_sample_status": vix_stats.get("sample_status"),
+            "vix_percentile_validated": vix_stats.get("sample_status") == "OK",
             "ref_iv_pct": round(ref_iv, 2) if ref_iv is not None else None,
             "rv_10d_pct": rv_10,
             "rv_20d_pct": rv_20,
@@ -429,11 +445,17 @@ class DerivativesEngine:
     ) -> Dict[str, Any]:
         """
         Synthesizes Macro Volatility & Market Breadth (NSE Bhavcopy / Market Mood):
-        - WP-B: Uses 252-day VIX percentile regimes when >=20 historical points exist (replacing fixed 16.5 threshold).
-        - Falls back to VIX level only when historical sample < 20.
+        - WP-B / SA-07: Uses 252-day VIX percentile regimes only when
+          >=MIN_SAMPLE_FOR_PERCENTILE (20) valid points exist (replacing fixed
+          16.5 threshold); the percentile is then recomputed through the same
+          SA-07 gate, which returns None below the minimum.
+        - Falls back to VIX level only when historical sample < 20;
+          regime_basis='STATIC_FALLBACK' + sample_status='INSUFFICIENT_SAMPLE'
+          mark the signal UNVALIDATED (level-only, not a percentile regime).
         """
         regime_basis = "STATIC_FALLBACK"
-        if vix_history and len([v for v in vix_history if v and float(v) > 0]) >= 20:
+        _hist_n = len([v for v in (vix_history or []) if v is not None and float(v) > 0])
+        if vix_history and _hist_n >= DerivativesEngine.MIN_SAMPLE_FOR_PERCENTILE:
             stats = cls.compute_iv_rank_and_percentile(india_vix, vix_history)
             if stats["iv_percentile"] is not None:
                 vix_percentile = float(stats["iv_percentile"])
@@ -482,6 +504,12 @@ class DerivativesEngine:
             "vix_percentile": round(vix_percentile, 1),
             "vix_regime": vix_regime,
             "regime_basis": regime_basis,
+            # SA-07: label percentile-unvalidated fallbacks honestly so
+            # consumers/reports never present a level-only regime as one
+            # derived from a 252d percentile sample.
+            "percentile_validated": regime_basis == "VIX_PERCENTILE_252D",
+            "sample_status": "OK" if regime_basis == "VIX_PERCENTILE_252D" else "INSUFFICIENT_SAMPLE",
+            "sample_size": _hist_n,
             "is_vega_expansion": is_vega_expansion,
             "strangle_width_multiplier": strangle_mult,
             "ad_ratio": round(ad_ratio, 2),

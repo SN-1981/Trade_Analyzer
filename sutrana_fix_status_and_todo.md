@@ -983,3 +983,14 @@ Safety: `backups/pre_batch2_20261215_172511/` (7 code files + consistent DB back
 
 Verification: `tests/test_batch2.py` (SA-06/08/11/14/16) + `tests/test_health_watchdog.py` (SA-19) — 13 passed; adjacent gates (`test_62/66/67/68/113/117/134/92/93` + SA-01/02 presenter tests) pass; full suite see commit.
 
+
+### 11.11 Batch-3: SA-07 VIX minimum-sample guard, SA-13 rename, V-31 template placeholder (15-Dec-2026)
+
+Safety: `backups/pre_batch3_20261215_190123/` (4 code files + template); no runner lock at batch start; no DB touched.
+
+- **SA-07 (V-17/V-21 adjacent):** `DerivativesEngine.MIN_SAMPLE_FOR_PERCENTILE = 20`. The single funnel `compute_iv_rank_and_percentile()` now returns `iv_rank/iv_percentile=None` with `sample_status='INSUFFICIENT_SAMPLE'` below 20 valid (>0) bars (was: computed from as few as 2 bars — a "percentile" over a handful of values). `compute_volatility_context` surfaces `vix_sample_status`/`vix_percentile_validated`; `evaluate_macro_regime` labels the level-only fallback `percentile_validated=False` + `sample_status='INSUFFICIENT_SAMPLE'` + `sample_size` (regime values unchanged — fallback behaviour preserved, now honest). Report renderers append `(UNVALIDATED, n=N)` when a percentile dict carries an insufficient-sample status, so a legacy/hand-built context is never presented as validated (no behaviour change for well-formed ≥20 contexts: status `OK` or absent fields render exactly as before).
+- **SA-13 (Reclassified):** decisions-table column "Risk Bucket" → **"Action Risk"** (`stock_action_engine.py` header; priority-layer phrase "Action risks:"). The value still classifies the *action* (entry=AGGRESSIVE, profit-taking=CONSERVATIVE, hold/trim=SAFE) per `trade_classifier.classify_risk` — semantics unchanged, JSON key `risk_bucket` deliberately kept (ENH-17 contract). Note: with `SUTRANA_PRIORITY_LAYER=0` the visible header comes from `stock_action_engine`, so this rename *is* effective on the next launch even while ENH-19 stays staged off.
+- **V-31 worktree part:** `env_config_template.txt` `TARGET_EMAIL=<personal>` → `you@example.com`. Tree-only: the address remains in git history until the user's Phase-1 `filter-repo` pass (SA-05/V-01/V-31 still open as a history item; `docs/report-samples` synthetic regeneration also still pending there).
+
+Verification: `tests/test_batch3.py` (SA-07 gate/context/regime labels, SA-13 header, V-31 placeholder) **9 passed**; priority-layer + WP-B/render adjacent gates pass; full suite **254 passed** (245 baseline + 9). Takes effect on next launch.
+

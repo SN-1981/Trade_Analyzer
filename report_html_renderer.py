@@ -333,7 +333,7 @@ def parse_markdown_table_to_html(md_table_text: str) -> str:
                     badge_html = f'<span class="pill {pill_class}">{code}</span>'
                     c_text = re.sub(r'`.*?`', badge_html, c_text)
 
-            # Render risk bucket column (plain text) as a pill
+            # Render action-risk column (plain text) as a pill
             if c_text.strip() in ("AGGRESSIVE", "CONSERVATIVE", "SAFE"):
                 code = c_text.strip()
                 pill_class = "aggressive" if code == "AGGRESSIVE" else ("conservative" if code == "CONSERVATIVE" else "safe")

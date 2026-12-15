@@ -330,7 +330,7 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
         for h in add:
             buckets[h["bucket"].lower() or "unclassified"] = buckets.get(h["bucket"].lower() or "unclassified", 0) + 1
         Q.append((6, "Optional add", f"{len(add)} names in accumulation zone",
-                  "Strongest: " + ", ".join(f"{h['t']} {h['score']:+.1f}" for h in add[:3]) + ". Risk buckets: " + ", ".join(f"{v} {k}" for k, v in buckets.items()) + ".", "a"))
+                  "Strongest: " + ", ".join(f"{h['t']} {h['score']:+.1f}" for h in add[:3]) + ". Action risks: " + ", ".join(f"{v} {k}" for k, v in buckets.items()) + ".", "a"))
     Q.sort(key=lambda q: q[0])
     for r in D["paper"]:
         m = re.search(r"(Bank Nifty|Nifty) ([\d,]+) (CE|PE) \((\d{4})-(\d\d)-(\d\d)\)", r[0])
