@@ -1019,3 +1019,14 @@ Safety: `backups/pre_sa09_20261215_201506/` (2 code files + full `portfolio.db` 
 
 Verification: `tests/test_sa09.py` **4 passed** (schema/default, per-path writes, bridge-tag preservation, legacy-DB migration); SA-01 gate + `test_51/88/133` pass; full suite **266 passed** (262 baseline + 4). Takes effect on next launch (DB migrates then).
 
+
+### 11.14 SA-12 option-harvest unification on the execution rule (15-Dec-2026)
+
+Safety: `backups/pre_sa12_20261215_203432/` (3 code files + DB copy); no runner lock; operator chose the execution rule (50%) over any other threshold.
+
+- **One threshold:** `OPTION_HARVEST_DECAY_PCT = 50.0` in `interval_feedback_loop.py`, read by all three harvest consumers: (1) feedback directive `_evaluate_leg_risk_directives` (two identical tiers at ≥75% and ≥30% decay collapsed into one ≥50% block; reason text now states the rule), (2) runner symmetric profit-harvest (`curr ≤ entry × (1−pct/100)`, was literal `0.50`), (3) paper-book close in `mark_and_manage_paper_horizon_legs` (local import with 50.0 fallback; `HARVEST_50_DECAY` reason string kept for history rows). Report text and booking can no longer diverge: a leg is told to harvest exactly when the engine will book it.
+- **Behaviour change (intended, operator-approved):** legs at 30–49% decay no longer emit `HARVEST_PROFIT_AND_ROLL` directives (previously promised a harvest the symmetric-harvest execution would not take until 50%); legs at 50–74% now do (previously silent until 75%). No execution-path threshold changed — 50% was already what booked.
+- **Asymmetric roll kept separate:** `OPTION_ASYMMETRIC_ROLL_DECAY_PCT = 70.0` replaces the `0.30` literals in the regime-directive put-roll-up / call-roll-down gates (≥70% decay, value unchanged). The runner's ≥80%-decay asymmetric *execution* gate (`curr ≤ 0.20×entry`, comment "3a") is deliberately **not** unified with the 70% directive — execution stays conservative (directive advises from 70%, engine books from 80%); both values now documented as intentional. Roll-*target* generation itself (buffer/step arithmetic in feedback directives) was not touched; the priority layer's conflicting-target flag remains the guard there.
+
+Verification: `tests/test_sa12.py` **7 passed** (constants, stale-literal source gate, boundary 49/50/80% directive behaviour, 70% asymmetric gate, paper-book close at exactly 50%); feedback/report adjacent gates pass; full suite **273 passed** (266 baseline + 7). Takes effect on next launch.
+

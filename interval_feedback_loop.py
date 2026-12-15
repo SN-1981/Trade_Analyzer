@@ -26,6 +26,19 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 from ist_clock import now_ist
 
+# SA-12 (15-Dec-2026): ONE option-harvest decay threshold for the whole book.
+# Before: execution harvested at >=50% decay (runner symmetric harvest +
+# paper-book HARVEST_50_DECAY) while the operator-facing feedback directives
+# fired at >=75% decay (tier 1) and >=30% decay (tier 2, identical text) --
+# the report could promise a harvest the engine would not book (or vice
+# versa). All three now read OPTION_HARVEST_DECAY_PCT; the value is the
+# execution rule that actually books (50%), chosen by the operator.
+OPTION_HARVEST_DECAY_PCT = 50.0
+# Distinct action, distinct threshold: asymmetric single-wing roll-up/down
+# while the opposite wing is pressured (directive-only; executed via
+# roll_profitable_put_wing). Kept separate from the symmetric harvest rule.
+OPTION_ASYMMETRIC_ROLL_DECAY_PCT = 70.0
+
 
 class InterIntervalFeedbackLoop:
     """
@@ -267,23 +280,16 @@ class InterIntervalFeedbackLoop:
                     "reason": f"Strike breached ITM by -{round(strike - spot, 2):,.2f} pts. Current premium (₹{curr_p:.2f}) expanded {(curr_p/entry_p):.1f}x vs entry (₹{entry_p:.2f}).",
                     "recommendation": f"CUT LOSS on {name} immediately. Stop unhedged delta blowout. Re-establish short Put at new OTM strike {underlying} {target_strike:,.0f} PE.",
                 })
-            elif curr_p <= entry_p * 0.25:
+            elif curr_p <= entry_p * (1.0 - OPTION_HARVEST_DECAY_PCT / 100.0):
+                # SA-12: single harvest tier at the shared execution threshold
+                # (was two identical blocks at >=75% and >=30% decay, neither
+                # matching the >=50% rule that actually books the harvest).
                 decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
                 buffer = 400 if "BANK" in underlying else 150
                 target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
                 directives.append({
                     "leg": name, "type": "HARVEST_PROFIT_AND_ROLL", "severity": "OPPORTUNITY",
-                    "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
-                    "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay.",
-                })
-            elif curr_p <= entry_p * 0.70:
-                # Intermediate profit‑take tier (>=30% decay) — mirrors action_engine.py
-                decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
-                buffer = 400 if "BANK" in underlying else 150
-                target_strike = round((spot - buffer) / step) * step if opt_type == "PE" else round((spot + buffer) / step) * step
-                directives.append({
-                    "leg": name, "type": "HARVEST_PROFIT_AND_ROLL", "severity": "OPPORTUNITY",
-                    "reason": f"Harvest threshold met ({decay_pct}% decay captured). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
+                    "reason": f"Harvest threshold met ({decay_pct}% decay captured, >= {OPTION_HARVEST_DECAY_PCT:.0f}% rule). Current premium (₹{curr_p:.2f}) leaves minimal juice vs margin risk.",
                     "recommendation": f"BOOK REALIZED PROFIT on {name}. Roll wing closer to spot ({underlying} {target_strike:,.0f} {opt_type}) to collect fresh extrinsic decay.",
                 })
 
@@ -352,7 +358,7 @@ class InterIntervalFeedbackLoop:
                             "reason": f"Institutional Bullish Expansion (Score: {comp_score:+.1f} | Call Unwinding: {call_unwinding} | Spot {spot:,.1f} within {strike - spot:.1f} pts of strike).",
                             "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Call {name} to {underlying} {target_strike:,.0f} CE. Do NOT wait for ITM breach.",
                         })
-                elif opt_type == "PE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                elif opt_type == "PE" and entry_p > 0 and curr_p <= entry_p * (1.0 - OPTION_ASYMMETRIC_ROLL_DECAY_PCT / 100.0):
                     decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
                     buffer = 400 if "BANK" in underlying else 175
                     target_strike = round((spot - buffer) / step) * step
@@ -373,7 +379,7 @@ class InterIntervalFeedbackLoop:
                             "reason": f"Institutional Bearish Expansion (Score: {comp_score:+.1f} | Spot {spot:,.1f} within {spot - strike:.1f} pts of strike).",
                             "recommendation": f"PROACTIVE DEFENSE: Cut/roll short Put {name} to {underlying} {target_strike:,.0f} PE. Do NOT wait for ITM breach.",
                         })
-                elif opt_type == "CE" and entry_p > 0 and curr_p <= entry_p * 0.30:
+                elif opt_type == "CE" and entry_p > 0 and curr_p <= entry_p * (1.0 - OPTION_ASYMMETRIC_ROLL_DECAY_PCT / 100.0):
                     decay_pct = round(((entry_p - curr_p) / entry_p) * 100.0, 1)
                     buffer = 400 if "BANK" in underlying else 175
                     target_strike = round((spot + buffer) / step) * step

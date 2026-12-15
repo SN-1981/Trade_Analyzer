@@ -2832,7 +2832,14 @@ class PortfolioManager:
         spot_map: Optional[Dict[str, float]] = None,
         now_str: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Marks open PAPER legs from live quotes and auto-exits at 50% decay, 2.0x stop, or expiry."""
+        """Marks open PAPER legs from live quotes and auto-exits at the shared
+        harvest decay (SA-12: OPTION_HARVEST_DECAY_PCT, default 50%), 2.0x stop, or expiry."""
+        # SA-12: local import -- interval_feedback_loop is not a PM dependency
+        # at module load; fall back to the execution value if unavailable.
+        try:
+            from interval_feedback_loop import OPTION_HARVEST_DECAY_PCT as _harvest_decay_pct
+        except Exception:
+            _harvest_decay_pct = 50.0
         q_map = quotes_by_inst or {}
         ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
         today_s = ts[:10]
@@ -2849,7 +2856,9 @@ class PortfolioManager:
                 exit_reason = ""
                 if exp_s and exp_s < today_s:
                     exit_reason = "EXPIRED_SETTLED"
-                elif ep > 0 and new_p <= ep * 0.50:
+                elif ep > 0 and new_p <= ep * (1.0 - _harvest_decay_pct / 100.0):
+                    # SA-12: shared OPTION_HARVEST_DECAY_PCT (reason string kept
+                    # as HARVEST_50_DECAY -- it names the rule, incl. history rows)
                     exit_reason = "HARVEST_50_DECAY"
                 elif ep > 0 and new_p >= ep * 2.00:
                     exit_reason = "STOP_2X_CREDIT"

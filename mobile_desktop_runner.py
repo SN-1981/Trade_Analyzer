@@ -2413,14 +2413,17 @@ def _run_phase_options_defense_and_rolls(
             log_telemetry("ASYMMETRIC_PUT_ROLL", f"Rolled Put wing: {put_roll_res['old_strike']} -> {put_roll_res['new_strike']} | Harvested Net: +₹{put_roll_res['harvested_net']:,.2f}")
             options_legs = portfolio.get_options_legs()
 
-    # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31: >= 50% decay on CE or PE, NIFTY or BANKNIFTY)
+    # 3a-bis. Symmetric Profit-Harvest & Re-Center (TODO-P31; SA-12: shared
+    # OPTION_HARVEST_DECAY_PCT -- the execution threshold the feedback
+    # directives also use, so report text and booking can no longer diverge)
+    from interval_feedback_loop import OPTION_HARVEST_DECAY_PCT as _OPT_HARVEST_DECAY_PCT
     if "--test" not in sys.argv and bool(options_legs) and _session_live and is_trading_day and not "--rebalance-options" in sys.argv:
         for _h_leg in list(options_legs):
             _hu = "BANKNIFTY" if "BANK" in str(_h_leg.get("underlying", "")).upper() else "NIFTY"
             _hot = str(_h_leg.get("option_type", "")).upper()
             _hep = float(_h_leg.get("entry_prem", 0.0) or 0.0)
             _hcp = float(_h_leg.get("curr_prem", _hep) or _hep)
-            if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * 0.50:
+            if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * (1.0 - _OPT_HARVEST_DECAY_PCT / 100.0):
                 _h_ok, _h_why = portfolio.can_roll_wing(_hu, _hot, hard_stop_breached=False)
                 if _h_ok:
                     _h_decay = ((_hep - _hcp) / _hep) * 100.0
