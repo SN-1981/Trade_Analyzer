@@ -921,3 +921,15 @@ Fix (this commit; safety copy `backups/pre_contractfix_20261215_104605/`):
 
 **Not yet done (separate, post-close):** quarantine/repair of leg #143 + its realized row in live `portfolio.db` (backup first; the true 09:30 weekly entry premium is not stored — only approximable from the 09:30 interval chain snapshot, so do not fabricate), and a history scan of `options_legs` for instrument/expiry-token mismatches. Note: the Mon 15-Dec runner process keeps the old code in memory until restarted — this fix takes effect on next launch.
 
+
+### 11.7 V-68 scheduler trigger precision — fixed sleeps spanned the trigger minute (15-Dec-2026)
+
+Found live on Mon 15-Dec 13:15: pre-warm ran 13:13:23→13:14:58 (94.2s); the APPROACHING heartbeat then logged a **stale** loop-top delta ("in 1m 36s" at 13:14:58, actually 2s to trigger); the fixed 10s sleep carried the loop to 13:15:08, where the minute-latch fired — `INTERVAL_START` 8s late, analysing the 13:14:58 snapshot (JIT correctly skipped as <120s fresh). Report written 13:15:14, completed 13:15:24. Functionally fine, but "triggered in the 13:15 minute" ≠ "started at 13:15:00".
+
+Also noted (not fixed here): `SCHEDULE_DESCRIPTIONS` labels are off-by-one vs `MASTER_TIMETABLE` idx / `interval_num` (13:15 shows "Active Matrix #17" but runs as Interval #18) — fold into SA-11 (derive descriptions from one numbering source). Step 1 of the SA-11 work could take that labelling fix with it.
+
+Fix (this commit):
+- `mobile_desktop_runner.py`: `_scheduler_sleep_seconds(remaining, requested)` caps every scheduler sleep at the remaining time to `next_dt` (NaN/junk → requested; ≤0 → 0). All three branches use it (30s far / 10s approaching / 5s final); the far branch recomputes remaining after its possible proactive refresh; the APPROACHING countdown is recomputed **after** pre-warm via `format_timedelta(_remaining_after)`. The trigger latch itself is unchanged (minute-based `now >= trigger`, deliberately tolerant of suspend overruns — V-62/RESUME_SKIP semantics preserved): the loop now *wakes* at the boundary instead of up to one fixed sleep past it, so `INTERVAL_START` lands within ~1s of the scheduled minute in the normal (non-suspended) path.
+- Honest limit: this does not make data "at T=0" — analysis still uses the pre-warmed snapshot (by design, §11.4 JIT-skip protects milestone timing vs the ~90s refresh). Exact-start ≠ exact-data.
+- Tests: `test_134_v68_scheduler_sleep_never_crosses_trigger` (helper semantics incl. the 2.0s case, source asserts: 3 capped sleeps + post-prewarm countdown).
+

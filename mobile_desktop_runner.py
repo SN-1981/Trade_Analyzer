@@ -4233,6 +4233,25 @@ def print_cockpit_banner(pid: int, now_ist: datetime, session_desc: str, next_dt
 _STALE_SLICE_GRACE_MINUTES = 10
 
 
+def _scheduler_sleep_seconds(seconds_until_next: float, requested: float) -> float:
+    """V-68: cap a scheduler sleep at the next trigger boundary.
+
+    The loop polls with fixed sleeps (30s/10s/5s). Near a milestone those fixed
+    sleeps can span the trigger minute (observed 15-Dec 13:15: the 01:14:58
+    post-prewarm pass slept 10s and the interval only started at 01:15:08).
+    Never sleep past ``next_dt``: the next loop pass then starts the interval
+    on the first pass at/after the trigger instead of up to one sleep late.
+    Negative/zero remaining time collapses to 0 (trigger immediately).
+    """
+    try:
+        remaining = float(seconds_until_next)
+    except (TypeError, ValueError):
+        remaining = float("inf")
+    if remaining != remaining:  # NaN guard
+        remaining = float("inf")
+    return max(0.0, min(float(requested), remaining))
+
+
 def _stale_noncritical_slices_to_skip(now_ist, executed_today, grace_minutes=_STALE_SLICE_GRACE_MINUTES):
     """Resume/staleness guard (2026-12-11 incident).
 
@@ -4446,7 +4465,10 @@ def run_scheduler_loop():
                         refresh_mcp_bridge()
                 except (OSError, json.JSONDecodeError, ValueError) as _e:
                     _logger.debug("stale bridge check skipped: %s", _e)
-            time.sleep(30)
+            # V-68: a proactive refresh above can consume most of the remaining
+            # window; recompute and never sleep past the trigger boundary.
+            _remaining_now = max(0.0, (get_next_scheduled_event(get_ist_now())[0] - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
+            time.sleep(_scheduler_sleep_seconds(_remaining_now, 30))
 
         elif seconds_until_next >= 60:
             # 60-120 seconds away: APPROACHING window
@@ -4457,19 +4479,27 @@ def run_scheduler_loop():
                 mcp_connector.refresh_connections(logger=log_telemetry)
                 refresh_mcp_bridge()
 
-            # 2. Print single APPROACHING heartbeat ONCE per upcoming event
+            # 2. Print single APPROACHING heartbeat ONCE per upcoming event.
+            # V-68: recompute the countdown AFTER the (possibly ~90s) pre-warm —
+            # the loop-top delta is stale by the refresh duration (15-Dec 13:15
+            # logged "in 1m 36s" at 13:14:58, i.e. 2s before the trigger).
+            _now_after_prewarm = get_ist_now()
+            _remaining_after = (next_dt - _now_after_prewarm).total_seconds() if next_dt else seconds_until_next
             if approaching_event_logged != next_dt:
                 approaching_event_logged = next_dt
-                heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {delta_str})"
+                heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {format_timedelta(_remaining_after)})"
                 log_telemetry("HEARTBEAT", heartbeat_msg)
 
-            time.sleep(10)
+            time.sleep(_scheduler_sleep_seconds(_remaining_after, 10))
 
         else:
-            # Under 60 seconds away: print countdown heartbeat every 5 seconds
-            heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {delta_str})"
+            # Under 60 seconds away: print countdown heartbeat every 5 seconds.
+            # V-68: cap the sleep at the trigger so the latch pass lands on the
+            # trigger minute instead of up to 5s past it.
+            _remaining_now = max(0.0, (next_dt - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
+            heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {format_timedelta(_remaining_now)})"
             log_telemetry("HEARTBEAT", heartbeat_msg)
-            time.sleep(5)
+            time.sleep(_scheduler_sleep_seconds(_remaining_now, 5))
 
 def _is_pid_running(pid: int) -> bool:
     """Return True if a process with `pid` is currently alive."""

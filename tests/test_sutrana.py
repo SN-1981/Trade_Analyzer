@@ -4025,6 +4025,34 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         self.assertEqual(mdr._stale_noncritical_slices_to_skip(object(), set()), [])
 
 
+    def test_134_v68_scheduler_sleep_never_crosses_trigger(self):
+        """V-68 (15-Dec-2026): fixed 10s/5s scheduler sleeps spanned the trigger
+        minute (13:15 interval started 13:15:08; APPROACHING logged a stale
+        'in 1m 36s' at 13:14:58 after a 94s pre-warm). _scheduler_sleep_seconds
+        must cap every sleep at the remaining time to the trigger; the loop
+        source must use it in all three sleep branches and recompute the
+        APPROACHING countdown after pre-warm."""
+        import inspect
+        import mobile_desktop_runner as mdr
+
+        f = mdr._scheduler_sleep_seconds
+        self.assertEqual(f(2.0, 10), 2.0)        # the 13:14:58 case: sleep 2s, not 10s
+        self.assertEqual(f(1.5, 5), 1.5)
+        self.assertEqual(f(120.0, 30), 30.0)     # far branch keeps its cadence
+        self.assertEqual(f(90.0, 10), 10.0)
+        self.assertEqual(f(0.0, 10), 0.0)        # at/past trigger: fire now
+        self.assertEqual(f(-30.0, 10), 0.0)
+        self.assertEqual(f(float("inf"), 10), 10.0)
+        self.assertEqual(f("junk", 10), 10.0)    # defensive: unparseable -> requested
+        self.assertEqual(f(float("nan"), 10), 10.0)
+
+        src = inspect.getsource(mdr.run_scheduler_loop)
+        # deadline-aware sleep in all three branches (30s far / 10s approaching / 5s final)
+        self.assertEqual(src.count("_scheduler_sleep_seconds("), 3, src[src.find("seconds_until_next > 120"):][:400])
+        # APPROACHING countdown recomputed after pre-warm, not the loop-top delta
+        self.assertIn("_remaining_after", src)
+        self.assertIn("format_timedelta(_remaining_after)", src)
+
     def test_119_e7_atm_iv_percentile_from_history(self):
         """Catalog E7 (2026-12-11): true ATM-IV percentile from iv_snapshot
         history (WP-B's original wording) — >=20 points gate, descriptive
