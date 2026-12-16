@@ -1102,3 +1102,22 @@ Operator-reported live crash at 11:28 IST: after the startup MCP bridge refresh 
 
 Fix (safety `backups/pre_fmtfix_20261216_113348/`): (1) both recomputed countdowns are now real `timedelta`s (`_remaining_after`, `_remaining_now`); sleep calls convert via `.total_seconds()`; (2) `format_timedelta` hardened — accepts timedelta **or** float seconds, returns `"N/A"` on unparseable input (scheduler must never die on a heartbeat label). Regression tests in `tests/test_catchup_bounds.py`: `test_fmt_timedelta_accepts_float_seconds` (behavioural: timedelta/float/int/garbage) + `test_scheduler_heartbeat_paths_pass_timedelta` (source pin on the typed assignments). Full suite **297 passed** (295 + 2). Takes effect on next launch — restart the daemon to pick it up.
 
+
+### 11.20 Post-mortem: how the 11:28 crash escaped "code health" + loop behavioural tests (16-Dec-2026)
+
+Operator challenge: if code health was checked, why did the daemon crash? Honest accounting — three compounding failures, all mine to own:
+
+1. **The V-68 commit (`7d443db`, 15-Dec) shipped bug + blind test together.** It introduced the float-into-`format_timedelta` call sites *and* `test_134`, which only source-pins the call string (`assertIn("format_timedelta(_remaining_after)")`). A source pin proves a call exists; it cannot prove argument types. The same pin-style (`test_117`, `test_126`) was then treated as coverage for the whole scheduler.
+2. **The sweep measured proxies, then I reported them as health.** §11.17's evidence was: coverage % (72% total; runner 59%), dead-import probe, 0 bare excepts. None of these can see a type error on a branch that executes for ~60 seconds per interval. Worse, 41% of the runner is *never executed by the suite at all* — `run_scheduler_loop`'s body included — while "59%" was quoted as a strength. The 11:28 APPROACHING branch sits squarely in that unexecuted 41%.
+3. **"Code health is good" named no gaps.** The honest summary should have been: static hygiene clean; *runtime* coverage of the scheduler loop untested. Lesson (standing rule): every health claim must name what was NOT checked; every loop/branch that can kill the daemon gets a behavioural drive test, not a pin.
+
+**Remediation (this commit; safety `backups/pre_looptests_20261216_115121/`):**
+- `tests/test_catchup_bounds.py` now *drives* `run_scheduler_loop` through all three sleep branches (far >120s, APPROACHING 60–120s, final <60s) with mocked clock/calendar/next-event/bridge, sentinel-exiting on first mocked `time.sleep`. A type-asserting spy wraps `format_timedelta` so a float argument fails even though the hardened formatter tolerates it.
+- **Mutation-verified:** temporarily restoring the original shape (`_remaining_after = (...).total_seconds()`) makes `test_scheduler_approaching_branch_executes` + the source pin fail with the exact production error (`format_timedelta got float: 90.0`); breaking the formatter's float tolerance fails `test_fmt_timedelta_accepts_float_seconds`. Both breaks reverted; final tree green.
+- `format_timedelta` also guards NaN/absurd magnitudes (`inf` sentinel from the no-next-event path).
+- Sibling scan: no other `.total_seconds()`→timedelta-API mismatches in the tree (all remaining sites correctly typed).
+
+Not committed here (operator's parallel WIP, untouched): `forecast_engine.py` `quantile_bands` (E-04) + `test_E04_quantile_bands` in `tests/test_sutrana.py` — left in the working tree exactly as found.
+
+Verification: targeted gates **23 passed**; `test_catchup_bounds.py` **16 passed**.
+

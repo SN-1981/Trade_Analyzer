@@ -72,6 +72,8 @@ def test_fmt_timedelta_accepts_float_seconds():
     assert f(0) == "0m 00s"
     assert f("junk") == "N/A"               # fail-soft: label never kills loop
     assert f(None) == "N/A"
+    assert f(float("inf")) == "N/A"         # scheduler's no-next-event sentinel
+    assert f(float("nan")) == "N/A"
 
 
 def test_scheduler_heartbeat_paths_pass_timedelta():
@@ -166,3 +168,100 @@ def test_watchdog_realerts_after_cooldown(monkeypatch):
         _clock["now"] = 2000.0
         wd.tick()   # cooldown expired -> fresh alert allowed
         assert ex.call_count == 2
+
+
+# --------------------------------------------------- scheduler loop smoke
+# 16-Dec post-mortem follow-up: run_scheduler_loop had ZERO behavioural tests
+# (only source pins), so a float/timedelta mismatch in the APPROACHING
+# branch shipped and killed the live daemon. These tests DRIVE one loop
+# pass through each sleep branch with mocked clock/functions; the loop must
+# exit only via our sentinel (raised from the first mocked time.sleep) --
+# any AttributeError/TypeError inside the loop fails the test.
+
+
+class _LoopExit(Exception):
+    pass
+
+
+def _drive_scheduler_one_pass(offset_seconds):
+    """Run one scheduler-loop pass with the next trigger offset_seconds
+    ahead; raise sentinel from the first sleep. Returns (sleep_args, logs)."""
+    import mobile_desktop_runner as mdr
+    from datetime import timedelta as _td
+    base = datetime(2026, 12, 16, 11, 28, 0, tzinfo=IST)
+    nxt = base + _td(seconds=offset_seconds)
+    delta = nxt - base
+
+    def fake_next(_now):
+        return nxt, "11:30 AM Test Milestone", delta
+
+    sleeps = []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        raise _LoopExit()
+
+    logs = []
+    _real_fmt = mdr.format_timedelta
+
+    def _fmt_spy(x):
+        # The loop's contract is timedelta; a float here is the exact
+        # 16-Dec crash shape. Fail even though the hardened formatter
+        # would tolerate it (defense in depth, not reliance on it).
+        assert isinstance(x, _td), f"format_timedelta got {type(x).__name__}: {x!r}"
+        return _real_fmt(x)
+
+    with patch.object(mdr, "format_timedelta", side_effect=_fmt_spy), \
+         patch.object(mdr, "get_ist_now", return_value=base), \
+         patch.object(mdr, "evaluate_market_calendar", return_value=(True, "Regular Trading Session")), \
+         patch.object(mdr, "load_executed_milestones", return_value=set()), \
+         patch.object(mdr, "save_executed_milestones", return_value=True), \
+         patch.object(mdr, "is_trading_day", return_value=True), \
+         patch.object(mdr, "get_next_scheduled_event", side_effect=fake_next), \
+         patch.object(mdr, "log_telemetry", side_effect=lambda *a, **k: logs.append(a)), \
+         patch.object(mdr, "run_interval", return_value=None), \
+         patch.object(mdr, "read_mcp_bridge_data", return_value={"nifty_50": 1}), \
+         patch.object(mdr, "refresh_mcp_bridge", return_value=True), \
+         patch.object(mdr.time, "sleep", side_effect=fake_sleep), \
+         patch.object(mdr.time, "monotonic", return_value=100000.0):
+        mdr.mcp_connector.refresh_connections = lambda **k: None
+        try:
+            mdr.run_scheduler_loop()
+        except _LoopExit:
+            pass
+        else:
+            raise AssertionError("scheduler loop exited without sentinel (branch not reached?)")
+    return sleeps, logs
+
+
+def test_scheduler_far_branch_executes():
+    sleeps, _logs = _drive_scheduler_one_pass(3600)
+    assert sleeps and sleeps[0] == 30  # capped cadence: min(30, remaining)
+
+
+def test_scheduler_approaching_branch_executes():
+    # 90s before trigger: the branch that crashed the live daemon on 16-Dec.
+    sleeps, logs = _drive_scheduler_one_pass(90)
+    assert sleeps and sleeps[0] == 10
+    assert any("APPROACHING" in str(a) for a in logs)
+
+
+def test_scheduler_final_branch_executes():
+    sleeps, logs = _drive_scheduler_one_pass(30)
+    assert sleeps and sleeps[0] == 5
+    assert any("HEARTBEAT" in str(a) for a in logs)
+
+
+def test_no_format_timedelta_float_args():
+    """Static sibling scan: no format_timedelta(...) call site may pass a
+    .total_seconds() (float) expression directly."""
+    import ast
+    src = Path("mobile_desktop_runner.py").read_text(encoding="utf-8", errors="replace")
+    tree = ast.parse(src)
+    bad = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "format_timedelta":
+            for a in n.args:
+                if isinstance(a, ast.Call) and isinstance(a.func, ast.Attribute) and a.func.attr == "total_seconds":
+                    bad.append(n.lineno)
+    assert bad == [], f"format_timedelta(float) at lines {bad}"

@@ -4312,6 +4312,8 @@ def format_timedelta(td) -> str:
         total_seconds = int(td.total_seconds()) if hasattr(td, "total_seconds") else int(float(td))
     except (TypeError, ValueError, OverflowError):
         return "N/A"
+    if total_seconds != total_seconds or abs(total_seconds) > 10**9:  # NaN / absurd guard
+        return "N/A"
     days, remainder = divmod(total_seconds, 86400)
     hours, remainder = divmod(remainder, 3600)
     minutes, seconds = divmod(remainder, 60)
