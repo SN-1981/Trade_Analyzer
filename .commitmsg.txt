@@ -1,19 +1,15 @@
-chore(sweep): dead imports, SA-10 clock completion, doc sync, SA-18 coverage
+docs: SA-05/V-01/V-31 history purge executed; ENH-19 flipped on
 
-Docs: README 25->32 runnable intervals/day + 189->295 tests + placeholder
-emails; LLD module map gains ist_clock/state_io/priority-layer/view-model/
-directive-presenter + 60m catch-up bound; HLD drops deleted
-execute_0845pm_analysis.py.
+filter-repo passes (operator-approved, mirror backup taken first):
+removed portfolio_backup_20261120_080916.db from all history and
+replaced personal addresses in env_config_template history with
+you@example.com. All 8 branches force-pushed (main + 7 enh/*).
+Verified in a fresh clone: 0 db-path commits, 0 personal-address
+occurrences. Residual: commit-author hotmail identity (not rewritten
+by default; optional --email-callback follow-up, operator's call).
 
-Code (each verified dead by probe + grep): unused imports removed in 17
-modules. ~65 aware datetime.now(IST_OFFSET) sites + 6 host-local
-date.today() sites routed through now_ist() across 10 modules (SA-10
-completion; production-identical, tests deterministic). Fixed 7
-now_ist=now_ist() self-shadowing locals in portfolio_manager; migrated
-test_125 from patch(kite_mcp_server.datetime) to ist_clock.override_now
-(was wall-clock flaky). structured_logging deliberately excluded.
+Also removes .commitmsg.txt (accidentally included by the sweep's
+git add -A). ENH-19 flipped locally (.env is gitignored, not in this
+commit): SUTRANA_PRIORITY_LAYER=0 -> 1, effective next launch.
 
-SA-18: coverage.py full-suite = 295 passed, TOTAL 72%. Weakest:
-config_drift/prometheus 0%, kite_mcp_server 53%, runner 59%.
-
-Tests: full suite 295 passed (plain + under coverage). Docs: TODO 11.17.
+Tests: targeted gates 64 passed post-purge. Docs: TODO 11.18.

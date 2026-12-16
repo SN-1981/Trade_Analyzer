@@ -1074,3 +1074,24 @@ Operator direction: skip SA-17 (CA validation stays parked); complete the rest +
 
 Verification: full suite **295 passed** (plain + under coverage); targeted gates green throughout. Sweep committed before the SA-05/V-01/V-31 history purge (§11.18).
 
+
+### 11.18 SA-05/V-01/V-31 history purge executed + ENH-19 flip (16-Dec-2026)
+
+Operator-approved (`Do it now`). Safety: mirror clone + file copies in `backups/pre_sweep_20261216_101329/` (pre-purge mirror taken **before** the sweep commit, plus `verify_clone` fresh clone after). `.env` values were read into a throwaway `replacements.txt` only — never committed, deleted after; this entry intentionally contains no addresses.
+
+**Pass 1 — path removal:** `git filter-repo --invert-paths --path portfolio_backup_20261120_080916.db --force` — 330 commits rewritten. (First attempt hung on filter-repo's "continuation of previous run" prompt behind a PowerShell pipeline; resolved by answering `y` on stdin with output to file. Local checkpoint refs `refs/cline/checkpoints/*` + `refs/agents/*` were also rewritten by filter-repo since it processes all refs; they are local-only and were never pushed.)
+
+**Pass 2 — text replacement:** `git filter-repo --replace-text replacements.txt --force` with `TARGET_EMAIL==>you@example.com` and `MAIL_SENDER==>you@example.com` — 329 commits rewritten.
+
+**Force-push:** `git push --force --all origin` — `main` (`b760a61→aa308e0`) + all 7 `enh/*` branches force-updated. `origin` re-added (filter-repo removes it).
+
+**Verification (Phase-1 "done when" criteria):**
+- Local: `git log --all --oneline -- portfolio_backup_20261120_080916.db` → **0 commits**; both personal addresses → **0 occurrences** in full rewritten history.
+- Fresh clone from GitHub: db-path → **0 commits**; both `.env` addresses → **absent** (`False`); remaining `gmail.com` substrings are `smtp.gmail.com` host defaults + generic placeholders (`your_email@…` style), not personal data.
+- **Known residual:** commit *author* identity still carries a personal hotmail address (filter-repo does not rewrite authors by default). Optional follow-up: `--email-callback` pass — another full rewrite; operator's call, low value (author address is visible in any public repo's commit metadata and is already the GitHub account identity).
+- GitHub may retain unreachable objects until GC/support purge — request a sensitive-data purge via GitHub Support for completeness (operator action; assume anything previously public was copied).
+
+**ENH-19 flip:** `.env` `SUTRANA_PRIORITY_LAYER=0 → 1` (local only, `.env` is gitignored). Priority layer now VM-backed (§11.15) and harvest-unified (§11.14/11.13). Takes effect on next daemon launch; rollback = set `0` + restart. Watch the first live report's size vs the <102 KB email target (§11.5 note: ON ≈ 163 KB body on the 11-Dec sample — attachments carry full reports regardless).
+
+Verification: targeted gates post-purge **64 passed**; full suite was green pre-purge in this same tree (295, §11.17) and the rewrite changed only history metadata/blobs already verified clean. `.commitmsg.txt` (accidentally committed by the sweep's `git add -A`) removed in this commit.
+
