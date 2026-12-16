@@ -59,6 +59,10 @@ class StructuredLogger:
         file_handler = logging.FileHandler(log_path, encoding="utf-8")
         file_handler.setFormatter(JsonFormatter())
         self.logger.addHandler(file_handler)
+        # FIX (2026-12-16): was never set, so EVERY _log() call added another
+        # FileHandler -- after N calls each record was written N times
+        # (observed 37,948 lines for 2,993 unique on 15-Dec).
+        self._file_handler_added = True
     
     def _log(self, level: int, category: str, message: str, **kwargs):
         """Internal log method with correlation ID."""
@@ -88,6 +92,11 @@ class StructuredLogger:
     
     def critical(self, category: str, message: str, **kwargs):
         self._log(logging.CRITICAL, category, message, **kwargs)
+
+    def debug(self, category: str, message: str, **kwargs):
+        """Debug level (added 2026-12-16: health_watchdog called this and
+        would crash -- StructuredLogger previously had no .debug)."""
+        self._log(logging.DEBUG, category, message, **kwargs)
     
     def log(self, level: int, category: str, message: str, **kwargs):
         self._log(level, category, message, **kwargs)

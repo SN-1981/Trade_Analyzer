@@ -79,14 +79,21 @@ class HealthWatchdog:
         self._failures += 1
         logger.warning("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG not ready " f"({self._failures}/{self.fail_threshold}) " f"checks={health['checks']} circuits={health['circuits']}")
         if self._failures >= self.fail_threshold:
-            # SA-19: alert ONCE per sustained episode. With auto-restart off the
-            # old code re-logged ERROR every tick forever (log spam + ambiguous
-            # silence); subsequent ticks stay at the WARN above.
-            if getattr(self, "_alerted_episode", False) and not _env_true("ENABLE_AUTO_RESTART"):
-                logger.info("HEALTH_WATCHDOG", "HEALTH_WATCHDOG still unready; episode already alerted (suppressed)")
+            # SA-19: alert ONCE per sustained episode, in BOTH modes. The
+            # enabled branch previously re-entered _act() every tick, logging
+            # the contradictory DISABLED -> execv -> suppressed triplet seen
+            # on 15-Dec; cooldown retries are now spaced by the cooldown
+            # itself (_act checks _last_restart), and once the cooldown
+            # expires a fresh episode alert is allowed again.
+            if getattr(self, "_alerted_episode", False):
+                now = time.time()
+                if not _env_true("ENABLE_AUTO_RESTART") or (now - self._last_restart < self.cooldown):
+                    logger.info("HEALTH_WATCHDOG", "HEALTH_WATCHDOG still unready; episode already alerted (suppressed)")
+                else:
+                    self._act(health)
             else:
-                self._act(health)
                 self._alerted_episode = True
+                self._act(health)
         return health
     def _act(self, health: Dict):
         if not _env_true("ENABLE_AUTO_RESTART"):

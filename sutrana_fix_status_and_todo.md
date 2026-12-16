@@ -1043,3 +1043,16 @@ Safety: `backups/pre_sa15_20261215_215937/` (priority layer + renderer); no runn
 
 Verification: `tests/test_sa15.py` **6 passed** (VM build/gates/garbage-safety, VM-driven render without markdown tables, markdown fallback, thin-KPI compatibility); `tests/test_hygiene.py` **6 passed**; priority/render/one-minute suites **38 passed** combined gate; full suite **285 passed** (273 baseline + 12). Takes effect on next launch (priority layer is staged OFF in `.env` until the operator flips ENH-19).
 
+
+### 11.16 Bounded critical catch-up + log-handler leak + watchdog alert-once (16-Dec-2026)
+
+Operator question: why did the daemon started at 22:19 on 15-Dec fire the 20:45 (08:45 PM) overnight analysis at 22:22? **By design (V-62), but unbounded** — and the investigation found two more defects. Safety: `backups/pre_catchup_20261216_071727/`; no runner lock; no DB touched.
+
+**1. Critical catch-up had no lateness bound.** `run_scheduler_loop()` startup catch-up fired every elapsed `CRITICAL_TAGS` milestone (`04:30 PM`, `08:45 PM`) not in the persisted executed-set — regardless of how late. The 04:30 PM had a 16:31 gate, but it only `continue`d without marking executed, so the main `now >= trigger` latch fired it seconds later anyway (gate was a no-op). Fix: `CRITICAL_CATCHUP_GRACE_MINUTES = 60` with `_critical_catchup_still_valid(trigger_hm, now_minutes)` — a critical slot may catch up only within 60m of its trigger; beyond that it is **marked executed and persisted** (`CATCHUP SKIPPED … marked done for today`) so neither startup nor the latch can fire it. The same bound is enforced on the post-suspend resume path via `_critical_trigger_elapsed` (previously critical tags were exempt from stale-skip forever). Fail-soft: unparseable clock/trigger → legacy behaviour (valid), never silently drop the overnight run on a bad clock. 15-Dec replay: daemon at 22:19 → 20:45 slot is 94m past trigger → skipped + persisted, no 22:22 run/email/push.
+
+**2. Telemetry duplication root cause (~12×).** `logs/2026/12/20261215/telemetry_20261215.log` held 37,948 lines for 2,993 unique records. Cause: `StructuredLogger._setup_file_handler()` never set `_file_handler_added = True`, so **every** `_log()` call appended another `FileHandler` to the `sutrana` logger — after N calls each record was written N times (quadratic). Fix: set the flag after adding the handler. Also added the missing `StructuredLogger.debug()` (health_watchdog line 40 called it — latent crash; `state_io.py:42` uses stdlib logging and was fine).
+
+**3. Watchdog contradictory triplet.** 15-Dec log showed `auto-restart DISABLED` → `restarting via os.execv` → `restart suppressed (cooldown)` back-to-back. Cause: SA-19 alert-once only applied when auto-restart was *disabled*; enabled mode re-entered `_act()` every tick. Fix (`health_watchdog.tick`): alert once per episode in both modes; suppressed ticks log one INFO line; a fresh alert is allowed only after the restart cooldown expires. `test_health_watchdog` SA-19 tests still pass unchanged.
+
+Verification: `tests/test_catchup_bounds.py` **10 passed** (grace boundaries incl. the exact 97m incident, elapsed helper, source pins, handler-once, `debug()` existence, watchdog alert-once both modes + cooldown re-alert); watchdog suite **8 passed**; full suite **295 passed** (285 baseline + 10). Takes effect on next launch.
+

@@ -164,6 +164,39 @@ CRITICAL_TAGS = {
     "08:45 PM",   # overnight macro / next-day forecast
 }
 
+# 2026-12-16 bounded catch-up (15-Dec 22:22 incident): critical milestones
+# may catch up only within CRITICAL_CATCHUP_GRACE_MINUTES after their
+# trigger. Previously 08:45 PM fired however late it was (daemon started
+# 22:19 -> overnight run + ACTION email at 22:22) and the 04:30 PM 16:31
+# gate never persisted its skip, so the now>=trigger latch fired it anyway.
+# Beyond the grace window the slot is marked executed (skipped for the
+# day); the next day's runs use fresh data regardless.
+CRITICAL_CATCHUP_GRACE_MINUTES = 60
+
+
+def _critical_catchup_still_valid(trigger_hm, now_minutes) -> bool:
+    """True if a critical milestone triggered at trigger_hm (24h "HH:MM")
+    may still run at now_minutes (minutes since midnight).
+
+    Lateness is measured from the trigger; future triggers are trivially
+    valid. Fail-soft: unparseable input returns True (legacy behaviour)
+    so a malformed clock can never silently drop the overnight run."""
+    try:
+        t_h, t_m = int(str(trigger_hm).split(":")[0]), int(str(trigger_hm).split(":")[1])
+        return (int(now_minutes) - (t_h * 60 + t_m)) <= CRITICAL_CATCHUP_GRACE_MINUTES
+    except (TypeError, ValueError, IndexError):
+        return True
+
+
+def _critical_trigger_elapsed(trigger_hm, now_ist) -> bool:
+    """True if the 24h "HH:MM" trigger time has passed by now_ist.
+    Fail-soft False on unparseable input (never skip on a bad clock)."""
+    try:
+        t_h, t_m = int(str(trigger_hm).split(":")[0]), int(str(trigger_hm).split(":")[1])
+        return (now_ist.hour * 60 + now_ist.minute) > (t_h * 60 + t_m)
+    except (TypeError, ValueError, IndexError, AttributeError):
+        return False
+
 
 def is_trading_day(dt=None) -> bool:
     """Return True if dt (default: now IST) is a trading day (Mon-Fri, not a known holiday)."""
@@ -4427,7 +4460,11 @@ def run_scheduler_loop():
                     if executed_today:
                         log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
 
-                # V-62: catch up missed critical milestones on startup
+                # V-62: catch up missed critical milestones on startup.
+                # 2026-12-16: bounded by CRITICAL_CATCHUP_GRACE_MINUTES -- a
+                # daemon started 97m late (15-Dec 22:22) must NOT fire the
+                # 20:45 overnight run; the slot is marked executed instead
+                # so the now>=trigger latch below cannot fire it either.
                 now = get_ist_now()
                 today_date = now.date()
                 now_minutes = now.hour * 60 + now.minute
@@ -4442,9 +4479,16 @@ def run_scheduler_loop():
                             t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                             trigger_minutes = t_h * 60 + t_m
 
-                            # 04:30 PM gate: after 16:31 IST, skip the 04:30 PM run
-                            if tag == "04:30 PM" and now_minutes > 16 * 60 + 31:
-                                log_telemetry("CATCHUP SKIPPED", f"04:30 PM missed (now {now_minutes//60:02d}:{now_minutes%60:02d} > 16:31); will wait for 08:45 PM")
+                            if trigger_minutes < now_minutes and not _critical_catchup_still_valid(trigger_hm, now_minutes):
+                                executed_today.add(tag)
+                                save_executed_milestones(today_str, executed_today)
+                                log_telemetry(
+                                    "CATCHUP SKIPPED",
+                                    f"{tag} missed by >{CRITICAL_CATCHUP_GRACE_MINUTES}m "
+                                    f"(now {now_minutes//60:02d}:{now_minutes%60:02d}); "
+                                    "marked done for today -- next critical slot / tomorrow instead",
+                                    level="WARN",
+                                )
                                 continue
 
                             if trigger_minutes < now_minutes:
@@ -4467,6 +4511,8 @@ def run_scheduler_loop():
         # Resume/staleness guard (2026-12-11): if the loop was suspended or
         # otherwise stalled, skip stale non-critical slices instead of
         # bursting through them hours late (critical tags still run).
+        # 2026-12-16: critical tags past their catch-up grace are skipped
+        # too (same bound as startup), persisted so the latch cannot fire.
         if trading_day:
             _stale_skips = _stale_noncritical_slices_to_skip(now_ist, executed_today)
             if _stale_skips:
@@ -4479,6 +4525,24 @@ def run_scheduler_loop():
                     f"Skipped {len(_stale_skips)} stale non-critical slice(s) elapsed "
                     f">{_STALE_SLICE_GRACE_MINUTES}m ago: {', '.join(_stale_skips)}. "
                     "Resuming at next timely trigger (critical milestones still run).",
+                    level="WARN",
+                )
+            _crit_skips = [
+                tag for trigger_hm, _idx, tag in MASTER_TIMETABLE
+                if tag in CRITICAL_TAGS and tag not in executed_today
+                and _critical_trigger_elapsed(trigger_hm, now_ist)
+                and not _critical_catchup_still_valid(trigger_hm, now_ist.hour * 60 + now_ist.minute)
+            ]
+            if _crit_skips:
+                executed_today.update(_crit_skips)
+                save_executed_milestones(today_str, executed_today)
+                approaching_event_logged = None
+                bridge_refreshed_for = None
+                log_telemetry(
+                    "CATCHUP SKIPPED",
+                    f"Critical milestone(s) past catch-up grace "
+                    f"(>{CRITICAL_CATCHUP_GRACE_MINUTES}m): {', '.join(_crit_skips)}; "
+                    "marked done for today.",
                     level="WARN",
                 )
 
