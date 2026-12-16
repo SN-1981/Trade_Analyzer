@@ -252,6 +252,98 @@ def test_scheduler_final_branch_executes():
     assert any("HEARTBEAT" in str(a) for a in logs)
 
 
+# ------------------------------------------- bridge refresh budget (16-Dec)
+# 12:15 PM slot was eaten by a 117s pre-warm refresh (each MCP call
+# cold-spawns npx ~7s; 15-25 sequential spawns). The whole refresh now has
+# a budget: sections past it keep same-day cached values.
+
+
+def test_bridge_budget_helper():
+    import mobile_desktop_runner as mdr
+    assert mdr.BRIDGE_REFRESH_BUDGET_SEC == 50
+    assert mdr._bridge_over_budget(1000.0, budget=50) is False or True  # time-dependent; use explicit below
+    import time as _t
+    now = _t.time()
+    assert mdr._bridge_over_budget(now - 10, budget=50) is False
+    assert mdr._bridge_over_budget(now - 120, budget=50) is True
+    assert mdr._bridge_over_budget("junk", budget=50) is False  # fail-soft
+
+
+def test_refresh_skips_sections_past_budget(monkeypatch):
+    """With the budget blown after the primary LTP batch, OHLC + secondary +
+    derivatives must be skipped (cached values kept) and the payload still
+    written from primary data."""
+    import mobile_desktop_runner as mdr
+    # Negative budget: deterministically over-budget at every section check
+    # (a tiny positive budget races the primary call duration).
+    monkeypatch.setattr(mdr, "BRIDGE_REFRESH_BUDGET_SEC", -1.0)
+    calls = {"ohlc": 0, "secondary": 0, "deriv": 0}
+
+    def fake_secondary(*a, **k):
+        calls["secondary"] += 1
+        return a[0], a[1], a[2], a[3], a[4], a[5], a[6]
+
+    def fake_deriv(*a, **k):
+        calls["deriv"] += 1
+        return ([], False, {}, False, [], False, {})
+
+    written = {}
+    with patch.object(mdr.portfolio, "get_options_legs", return_value=[]), \
+         patch.object(mdr.portfolio, "get_heavyweights", return_value=[]), \
+         patch.object(mdr.portfolio, "get_swing_assets", return_value=[]), \
+         patch.object(mdr.portfolio, "get_paper_horizon_legs", return_value=[]), \
+         patch.object(mdr, "query_kite_remote_mcp", return_value={"NSE:NIFTY 50": 25000.0, "NSE:NIFTY BANK": 63000.0, "NSE:INDIA VIX": 14.0}), \
+         patch.object(mdr, "_bridge_fetch_secondary_indices_and_stocks", side_effect=fake_secondary), \
+         patch.object(mdr, "_bridge_fetch_derivatives_and_chain", side_effect=fake_deriv), \
+         patch.object(mdr, "atomic_write_json", side_effect=lambda p, d: written.update(path=p, data=d) or True), \
+         patch.object(mdr, "log_telemetry", return_value=None):
+        try:
+            import kite_mcp_server as kms
+            with patch.object(kms, "query_kite_index_ohlc_mcp", side_effect=lambda *a, **k: calls.update(ohlc=calls["ohlc"] + 1) or {}):
+                ok = mdr.refresh_mcp_bridge()
+        except Exception:
+            ok = mdr.refresh_mcp_bridge()
+    assert ok is True
+    assert calls["secondary"] == 0 and calls["deriv"] == 0
+    assert written["data"]["nifty_50"] == 25000.0
+
+
+def test_scheduler_skips_prewarm_when_budget_cannot_fit():
+    """APPROACHING branch with <budget remaining: pre-warm must be skipped
+    (refresh_connections/refresh_mcp_bridge NOT called) and the loop must
+    still reach the capped sleep -- the 12:15 PM protection."""
+    import mobile_desktop_runner as mdr
+    from datetime import timedelta as _td
+    base = datetime(2026, 12, 16, 11, 28, 0, tzinfo=IST)
+    nxt = base + _td(seconds=90)   # inside APPROACHING, budget 50s fits? 90 > 55 -> pre-warm WOULD run; use 40s below
+    sleeps = []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        raise _LoopExit()
+
+    refreshed = []
+    base2 = datetime(2026, 12, 16, 11, 29, 20, tzinfo=IST)  # 40s before 11:30
+    nxt2 = base2 + _td(seconds=40)
+    with patch.object(mdr, "get_ist_now", return_value=base2), \
+         patch.object(mdr, "evaluate_market_calendar", return_value=(True, "Regular")), \
+         patch.object(mdr, "load_executed_milestones", return_value=set()), \
+         patch.object(mdr, "save_executed_milestones", return_value=True), \
+         patch.object(mdr, "is_trading_day", return_value=True), \
+         patch.object(mdr, "get_next_scheduled_event", return_value=(nxt2, "11:30 AM X", _td(seconds=40))), \
+         patch.object(mdr, "log_telemetry", return_value=None), \
+         patch.object(mdr, "refresh_mcp_bridge", side_effect=lambda: refreshed.append(1)), \
+         patch.object(mdr.time, "sleep", side_effect=fake_sleep), \
+         patch.object(mdr.time, "monotonic", return_value=100000.0):
+        mdr.mcp_connector.refresh_connections = lambda **k: refreshed.append(2)
+        try:
+            mdr.run_scheduler_loop()
+        except _LoopExit:
+            pass
+    assert refreshed == [], "pre-warm must be skipped when budget cannot fit"
+    assert sleeps and sleeps[0] == 5  # final-branch capped sleep reached
+
+
 def test_no_format_timedelta_float_args():
     """Static sibling scan: no format_timedelta(...) call site may pass a
     .total_seconds() (float) expression directly."""

@@ -509,6 +509,25 @@ def _bridge_fetch_derivatives_and_chain(
     return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv, bn_chain_rows, fresh_bn_chain, index_futs
 
 
+# 2026-12-16 bridge-refresh budget: each MCP call cold-spawns `npx
+# mcp-remote` (~7s measured) and a full refresh makes 15-25 sequential
+# spawns (117-128s observed at 12:11/12:33). The scheduler pre-warm starts
+# at T-120s, so an unbounded refresh guarantees missed triggers (12:15 PM
+# slot eaten entirely by pre-warm). Sections past the budget keep their
+# same-day cached values (payload assembly already falls back per-section).
+BRIDGE_REFRESH_BUDGET_SEC = float(os.getenv("SUTRANA_BRIDGE_REFRESH_BUDGET_SEC", "50") or 50)
+
+
+def _bridge_over_budget(t0: float, budget: float = None) -> bool:
+    """True if the bridge refresh has consumed its time budget."""
+    b = BRIDGE_REFRESH_BUDGET_SEC if budget is None else budget
+    try:
+        return (time.time() - t0) > b
+    except (TypeError, OverflowError):
+        return False
+
+
+
 def refresh_mcp_bridge() -> bool:
     """
     Phase D6 / Enhancement: Pre-fetches live Nifty 50, Bank Nifty, all active equities,
@@ -543,8 +562,17 @@ def refresh_mcp_bridge() -> bool:
         # 1. Resolve active instruments from portfolio database
         active_legs = portfolio.get_options_legs()
         opt_sym_map = {}
+        _leg_resolve_cutoff = False
         for leg in active_legs:
             inst_id = leg.get("instrument_id")
+            if not inst_id and _bridge_over_budget(t0, BRIDGE_REFRESH_BUDGET_SEC * 0.5):
+                # Each unresolved leg costs a full chain fetch (~7s spawn);
+                # past half-budget stop resolving (leg falls to BSM marking
+                # downstream) so the core LTP batch still fits the window.
+                if not _leg_resolve_cutoff:
+                    _leg_resolve_cutoff = True
+                    log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget half-spent ({round(time.time() - t0, 1)}s); skipping remaining leg symbol resolution.", level="WARN")
+                continue
             if not inst_id:
                 u = leg.get("underlying", "NIFTY")
                 exp = leg.get("expiry_date")
@@ -591,7 +619,9 @@ def refresh_mcp_bridge() -> bool:
         india_vix = float(_raw_kite_vix) if _raw_kite_vix is not None and float(_raw_kite_vix) > 0 else None
         nifty_ohlc = None
         bnifty_ohlc = None
-        if remote_quotes:
+        if remote_quotes and _bridge_over_budget(t0):
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping Kite OHLC fetch, keeping cached sections.", level="WARN")
+        if remote_quotes and not _bridge_over_budget(t0):
             try:
                 from kite_mcp_server import query_kite_index_ohlc_mcp
                 _k_ohlc = query_kite_index_ohlc_mcp(["NSE:NIFTY 50", "NSE:NIFTY BANK"], timeout=12)
@@ -626,12 +656,16 @@ def refresh_mcp_bridge() -> bool:
                     "source": "KITE_REMOTE_MCP"
                 }
 
-        # 3-4. Secondary NSE & BSM fallbacks
-        nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix = _bridge_fetch_secondary_indices_and_stocks(
-            nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty,
-            stock_tickers, stocks_ltp, stocks_ltp_fresh, remote_quotes,
-            opt_sym_map, options_data, india_vix=india_vix,
-        )
+        # 3-4. Secondary NSE & BSM fallbacks -- skipped past budget when the
+        # primary already delivered spots (cached sections fill the rest).
+        if _bridge_over_budget(t0) and nifty is not None and bnifty is not None:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s); skipping secondary NSE/BSM fetch.", level="WARN")
+        else:
+            nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix = _bridge_fetch_secondary_indices_and_stocks(
+                nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty,
+                stock_tickers, stocks_ltp, stocks_ltp_fresh, remote_quotes,
+                opt_sym_map, options_data, india_vix=india_vix,
+            )
 
         used_stale_fallback = False
         if nifty is None or bnifty is None:
@@ -650,8 +684,8 @@ def refresh_mcp_bridge() -> bool:
         # consumed >45s (slow MCP morning), skip the long-tail derivatives
         # sweep and keep same-day cached sections instead of blocking the
         # milestone (observed 81s end-to-end on Sat 12-Dec).
-        if time.time() - t0 > 45:
-            log_telemetry("MCP_BRIDGE_REFRESH", f"Soft deadline exceeded ({round(time.time() - t0, 1)}s); skipping derivatives sweep, keeping same-day cached sections.", level="WARN")
+        if _bridge_over_budget(t0):
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping derivatives sweep, keeping same-day cached sections.", level="WARN")
             _deriv_res = (
                 existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else [],
                 False,
@@ -4634,12 +4668,20 @@ def run_scheduler_loop():
 
         elif seconds_until_next >= 60:
             # 60-120 seconds away: APPROACHING window
-            # 1. Fire MCP bridge & connection refresh ONCE per upcoming event (on a trading day)
+            # 1. Fire MCP bridge & connection refresh ONCE per upcoming event (on a trading day).
+            # 2026-12-16: only pre-warm if the refresh budget can fit before
+            # the trigger -- a 117s refresh starting at T-120s consumed the
+            # 12:15 slot entirely (the latch runs after this branch). Past
+            # the point of fit, skip straight to the capped countdown; the
+            # in-interval ingest uses the bridge as-is (JIT freshness rule).
             if is_trading_day and bridge_refreshed_for != next_dt:
                 bridge_refreshed_for = next_dt
-                log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
-                mcp_connector.refresh_connections(logger=log_telemetry)
-                refresh_mcp_bridge()
+                if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
+                    log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
+                    mcp_connector.refresh_connections(logger=log_telemetry)
+                    refresh_mcp_bridge()
+                else:
+                    log_telemetry("MCP_BRIDGE", f"Skipping pre-warm for {next_desc}: only {int(seconds_until_next)}s to trigger (budget {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); countdown continues.", level="WARN")
 
             # 2. Print single APPROACHING heartbeat ONCE per upcoming event.
             # V-68: recompute the countdown AFTER the (possibly ~90s) pre-warm —

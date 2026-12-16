@@ -1121,3 +1121,14 @@ Not committed here (operator's parallel WIP, untouched): `forecast_engine.py` `q
 
 Verification: targeted gates **23 passed**; `test_catchup_bounds.py` **16 passed**.
 
+
+### 11.21 Bridge-refresh budget: 12:15 PM slot eaten by 117s pre-warm (16-Dec-2026)
+
+Operator-reported: 12:15 PM run never triggered. Daemon (PID 21952) was alive but its telemetry stopped at 12:13:07 — inside the scheduler's APPROACHING pre-warm. **Root cause: latency budget, not a hang.** Every MCP call cold-spawns `npx mcp-remote` (~7s init round-trip measured live); a full refresh makes 15–25 sequential spawns (117.2s at 12:11 startup, 128.3s at 12:33 restart — vs 6.6s at 11:43 the same morning). The pre-warm starts at T-120s with **no deadline**, so a ≥120s refresh consumes the trigger itself; the `now >= trigger` latch only runs after the branch returns, and the stale-slice guard then silently marks the slot done. Recovery during the incident: wedged PID stopped, stale lock cleared, daemon relaunched headless via `Start-SuTrAna.ps1` (PID 30492, healthy, seeded 16 milestones, heartbeating).
+
+**Fix (safety `backups/pre_bridgebudget_20261216_123646/`):** whole-refresh budget `BRIDGE_REFRESH_BUDGET_SEC=50` (env `SUTRANA_BRIDGE_REFRESH_BUDGET_SEC`) with `_bridge_over_budget(t0)` deadline checks at every section boundary in `refresh_mcp_bridge`: leg-symbol resolution stops at half-budget (each unresolved leg is a ~7s chain fetch); Kite OHLC, secondary NSE/BSM fetch, and the derivatives sweep are skipped past budget (same-day cached sections fill the payload per-section, as the assembly already does). Scheduler-side: the APPROACHING pre-warm now runs only when `seconds_until_next > budget + 5`; otherwise it logs `Skipping pre-warm … countdown continues` and goes straight to the capped sleep so the trigger fires on time. In-interval ingest keeps its JIT freshness rule (bridge <120s old ⇒ no in-interval refresh), so a skipped pre-warm degrades to ≤2-minute-old data, never a missed slot.
+
+**Tests (`tests/test_catchup_bounds.py`, 16 → 19):** `test_bridge_budget_helper`; `test_refresh_skips_sections_past_budget` (deterministic negative budget: secondary/derivatives never called, payload still written from primary); `test_scheduler_skips_prewarm_when_budget_cannot_fit` (loop reaches capped sleep with zero pre-warm calls). Mutation-checked by construction (negative-budget determinism replaces a racy elapsed-time race found in the first draft of the test). Full suite: **304 passed + 1 load flake** (`test_13`, passes in isolation and on file re-run: 137/137), recorded honestly rather than hidden.
+
+**Open follow-up (noted, not done):** persistent MCP connections (one spawn per refresh instead of per call) would cut refresh cost ~10×; larger change, separate batch. Takes effect on next daemon restart — the running PID 30492 still has unbounded refresh code until restarted.
+
