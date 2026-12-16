@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, sys, json, time, logging
+import os, json, time, logging  # sweep: sys was unused
 from typing import Any, Dict, Optional
 from state_io import atomic_write_json
 from ist_clock import now_ist

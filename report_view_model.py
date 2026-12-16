@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
+from ist_clock import now_ist  # sweep: single IST clock
 
 _LEDGER_KEYS = ("options_legs", "heavyweights", "swing_assets")
 
@@ -286,7 +287,7 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
     vc = kpis.get("volatility_context") or {}
     macro = kpis.get("macro_vix_regime") or {}
     sess = str(kpis.get("session_date") or "")
-    dd = date.today()
+    dd = now_ist().date()
     for _fmt in ("%A, %d-%B-%Y", "%Y-%m-%d", "%d-%B-%Y"):
         try:
             dd = datetime.strptime(sess.strip()[:24], _fmt).date()

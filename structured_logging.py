@@ -7,9 +7,8 @@ import json
 import logging
 import sys
 import uuid
-import threading
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional  # sweep: threading/Dict/Any were unused
 from contextvars import ContextVar
 from functools import wraps
 

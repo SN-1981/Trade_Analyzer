@@ -8,8 +8,7 @@ import threading
 from functools import wraps
 from typing import Dict, Optional
 from dataclasses import dataclass, field
-
-from structured_logging import _logger as logger
+# sweep: structured_logging logger import removed (never referenced here)
 
 
 @dataclass

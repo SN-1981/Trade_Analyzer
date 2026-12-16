@@ -19,14 +19,13 @@ Features:
 """
 
 import os
-import sys
 import json
-import time
-import logging
+import logging  # sweep: sys and time were unused
 from datetime import datetime, date, timedelta
 
 _logger = logging.getLogger("sutrana.rollover")
 from typing import Dict, Any, List, Optional, Tuple
+from ist_clock import now_ist  # sweep: single IST clock
 
 class RolloverTransitionAnalyzer:
     """
@@ -45,7 +44,7 @@ class RolloverTransitionAnalyzer:
         - M2: Next-Month expiry (36 - 65 days, ~1-2 months)
         - M3: Far-Month expiry (66 - 110 days, ~2-3 months)
         """
-        today = ref_date or date.today()
+        today = ref_date or now_ist().date()
         sorted_expiries = []
         for exp_str in expiry_dates:
             try:
@@ -114,7 +113,7 @@ class RolloverTransitionAnalyzer:
                 "rollover_stance": "NO_DATA",
             }
         spot_price = float(spot_price)
-        today = date.today()
+        today = now_ist().date()
         # Dynamic baseline expiries if options_term_expiries.json is absent
         known_expiries = [
             (today + timedelta(days=2)).strftime("%Y-%m-%d"),   # W0: Current Weekly

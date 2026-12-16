@@ -64,34 +64,30 @@ import urllib.error
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
-from datetime import datetime, timezone, timedelta, date
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 from llm_market_analyst import LLMMarketAnalyst
 import http.server
 import http.cookiejar
-import socketserver
 import threading
-import functools
 
 # Import core engine, HTML renderer, and Multi-MCP connector
+# (sweep 2026-12-16: dead imports removed -- FullSpectrumTradingEngine,
+# structured_logger aliases, correlation helpers, rate-limiter and
+# resource-monitor classes were imported but never referenced here;
+# new_correlation_context is still used.)
 from trading_automation_engine import (
-    FullSpectrumTradingEngine,
     CanonicalReportAssembler,
     dispatch_native_alert
 )
 
 # P2/P3: Structured logging, config validation, rate limiting
 from structured_logging import (
-    _logger as structured_logger,
     log_telemetry as structured_log_telemetry,
-    set_correlation_id,
-    get_correlation_id,
     new_correlation_context,
-    correlation_id_var,
 )
 from config_validator import validate_config, ConfigValidationError
-from rate_limiter import RateLimiter, MCPRateLimiter
-from resource_monitor import ResourceMonitor, stop_resource_monitoring
+from resource_monitor import stop_resource_monitoring
 
 # DB path constant (mirrors portfolio_manager.py)
 DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
@@ -99,7 +95,6 @@ from report_html_renderer import convert_report_markdown_to_html, convert_file
 from kite_mcp_server import (
     connector as mcp_connector, 
     get_spot_indices_impl, 
-    get_strangle_chain_impl,
     query_kite_remote_mcp,
     build_option_symbol,
     read_mcp_bridge_data,

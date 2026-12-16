@@ -1056,3 +1056,21 @@ Operator question: why did the daemon started at 22:19 on 15-Dec fire the 20:45 
 
 Verification: `tests/test_catchup_bounds.py` **10 passed** (grace boundaries incl. the exact 97m incident, elapsed helper, source pins, handler-once, `debug()` existence, watchdog alert-once both modes + cooldown re-alert); watchdog suite **8 passed**; full suite **295 passed** (285 baseline + 10). Takes effect on next launch.
 
+
+### 11.17 Code-health sweep + doc sync + SA-18 coverage (16-Dec-2026)
+
+Operator direction: skip SA-17 (CA validation stays parked); complete the rest + sweep; verify docs kept pace with the last 48h of commits. Safety: `backups/pre_sweep_20261216_101329/` (+ pre-purge mirror clone inside it); no runner lock; DB untouched (read-only git ops only).
+
+**Doc-drift audit (README/LLD/HLD were 12-Dec, pre-dating all SA batches):**
+- `README.md`: interval count corrected **25 → 32 runnable/day** (41 timetable rows − 9 non-runnable legacy evening slots; idx 0–30 + 40); test inventory **189 → 295 tests / 16 files**; `.env` example now uses `you@example.com` placeholders (was `*_gmail.com`).
+- `docs/STRATEGY_AND_LLD.md`: module map gained `ist_clock.py` (SA-10), `state_io.py` (SA-16), `report_priority_layer.py` + `report_view_model.py` (ENH-19/SA-15), `directive_presenter.py` (SA-02); runner row documents 32/day + 60m catch-up bound (§11.16); `structured_logging` row notes the handler-once fix; `health_watchdog` row notes alert-once-both-modes.
+- `docs/ARCHITECTURE_HLD.md`: deleted `execute_0845pm_analysis.py` removed from the orchestration row (file was deleted in Phase 6).
+
+**Sweep findings (stdlib AST probe + per-site grep verification before any edit):**
+- Zero bare `except:` anywhere (confirmed). Dead imports removed in **17 modules** (each verified: single import-line hit, zero other references) — notably runner's `FullSpectrumTradingEngine`/correlation aliases/`RateLimiter`/`socketserver`/`functools`, and `kite_mcp_server`'s unused `CircuitBreaker`/`MCP_CIRCUIT`/`with_circuit_breaker`/`DEFAULT_MCP_LIMITER`. Longest functions remain provider cascades (`_run_phase_render_and_dispatch` 377, `assemble_report` 317) — accepted, unchanged behaviour.
+- **SA-10 completion:** ~65 aware-`datetime.now(IST_OFFSET)` sites (deliberately left by SA-10) + 6 host-local `date.today()` sites now route through `now_ist()` / `now_ist().date()` across 10 modules. Production behaviour identical (same IST wall clock); tests become deterministic. `structured_logging.py` deliberately excluded (self-contained; imported by everything). Caught by the suite: 7 `now_ist = now_ist()` self-assignments in `portfolio_manager` (local shadowed the imported function) → renamed locals to `_now_ist`; `test_125` migrated from `patch("kite_mcp_server.datetime")` to `ist_clock.override_now` (the old patch stopped biting once the module reads via `now_ist()` — the test was wall-clock flaky). Also fixed: `test_sa10::test_kite_status_summary_uses_clock` was failing at the current wall-clock hour for the same reason; it passes now at any hour.
+
+**SA-18 coverage (proper measurement):** `coverage.py` 7.18 via temp `--target` install (not a project dependency; scratch removed after). Full suite under coverage: **295 passed**, TOTAL **72%** (12,192 stmts, 3,364 missed). Weakest: `config_drift.py` 0% + `prometheus_metrics.py` 0% (started only in `main()`; no test imports them), `config_validator.py` 28%, `resource_monitor.py` 38%, `kite_mcp_server.py` **53%**, `mobile_desktop_runner.py` **59%** (register's 38%/54% were pre-SA-suite; both improved, still lowest — follow-up: targeted tests for config_drift/prometheus pure helpers). Strongest: `directive_presenter`/`trade_classifier` 100%, `adaptive_thresholds_engine` 95%, `report_view_model` 93%, `cost_and_tax_model`/`state_io` 92%.
+
+Verification: full suite **295 passed** (plain + under coverage); targeted gates green throughout. Sweep committed before the SA-05/V-01/V-31 history purge (§11.18).
+

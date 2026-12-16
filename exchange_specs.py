@@ -26,6 +26,7 @@ from __future__ import annotations
 from calendar import monthrange
 from datetime import date, timedelta
 from typing import Iterable, List, Optional, Set, Union
+from ist_clock import now_ist  # sweep: single IST clock
 
 DateLike = Union[date, str]
 
@@ -80,7 +81,7 @@ def lot_size(underlying: str, expiry: DateLike) -> int:
 
 def current_lot_size(underlying: str = "NIFTY", as_of: Optional[DateLike] = None) -> int:
     """Lot size for the next monthly contract as of `as_of` (default: today). Use for defaults."""
-    ref = _d(as_of) if as_of else date.today()
+    ref = _d(as_of) if as_of else now_ist().date()
     return lot_size(underlying, next_expiry(underlying, max(ref, SUPPORTED_FROM), "monthly"))
 
 

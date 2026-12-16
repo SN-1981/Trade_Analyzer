@@ -1,0 +1,19 @@
+chore(sweep): dead imports, SA-10 clock completion, doc sync, SA-18 coverage
+
+Docs: README 25->32 runnable intervals/day + 189->295 tests + placeholder
+emails; LLD module map gains ist_clock/state_io/priority-layer/view-model/
+directive-presenter + 60m catch-up bound; HLD drops deleted
+execute_0845pm_analysis.py.
+
+Code (each verified dead by probe + grep): unused imports removed in 17
+modules. ~65 aware datetime.now(IST_OFFSET) sites + 6 host-local
+date.today() sites routed through now_ist() across 10 modules (SA-10
+completion; production-identical, tests deterministic). Fixed 7
+now_ist=now_ist() self-shadowing locals in portfolio_manager; migrated
+test_125 from patch(kite_mcp_server.datetime) to ist_clock.override_now
+(was wall-clock flaky). structured_logging deliberately excluded.
+
+SA-18: coverage.py full-suite = 295 passed, TOTAL 72%. Weakest:
+config_drift/prometheus 0%, kite_mcp_server 53%, runner 59%.
+
+Tests: full suite 295 passed (plain + under coverage). Docs: TODO 11.17.

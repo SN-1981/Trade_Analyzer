@@ -13,6 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 import os
 from typing import Any, Dict, List, Optional, Union
+from ist_clock import now_ist  # sweep: single IST clock
 
 STT_EFFECTIVE_2026 = date(2026, 4, 1)
 
@@ -25,7 +26,7 @@ def _to_date(val: Optional[Union[date, str]]) -> date:
             return datetime.strptime(val[:10], "%Y-%m-%d").date()
         except ValueError:
             pass
-    return date.today()
+    return now_ist().date()
 
 
 @dataclass

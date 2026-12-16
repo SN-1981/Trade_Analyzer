@@ -15,7 +15,7 @@ Features:
 """
 
 import math
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional  # sweep: Tuple was unused
 
 
 class DerivativesEngine:

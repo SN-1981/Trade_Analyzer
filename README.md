@@ -1,7 +1,7 @@
 # SuTrAna — Sunil's Trade Analyzer (Version 19)
 ## Autonomous Nifty & Bank Nifty Trading Desk Automation Protocol
 
-SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic trading desk monitor engineered for NSE Nifty 50 and Bank Nifty index derivatives and equity portfolios. Operating strictly in **read-only mode**, SuTrAna ingests real-time exchange ticks, maintains a persistent SQLite asset ledger, executes 25 scheduled operational intervals each trading day, computes statutory tax liabilities, and renders multi-format audit reports (.md, .html, .json) with AI market synthesis.
+SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic trading desk monitor engineered for NSE Nifty 50 and Bank Nifty index derivatives and equity portfolios. Operating strictly in **read-only mode**, SuTrAna ingests real-time exchange ticks, maintains a persistent SQLite asset ledger, executes 32 scheduled operational intervals each trading day (timetable idx 0–30 intraday + idx 40 overnight; 9 legacy evening slots are non-runnable), computes statutory tax liabilities, and renders multi-format audit reports (.md, .html, .json) with AI market synthesis.
 
 ---
 
@@ -23,7 +23,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
        ┌────────────────────────────────────────────────────────────────────────┐
        │             CONTINUOUS SCHEDULER (`mobile_desktop_runner.py`)          │
        │    • Dynamic Monthly NSE Holiday Calendar Refresh (holidays_YYYY.json)  │
-       │    • 25 Daily Operational Milestones (09:02 AM Pre-Open to 08:45 PM)    │
+       │    • 32 Daily Operational Milestones (09:02 AM Pre-Open to 08:45 PM; idx 0–30 + 40)    │
        │    • Mid-Day Launch Startup Seeding (Zero catch-up burst replay)       │
        │    • Pre-Interval MCP Bridge & Connection Pre-fetch (60–120s window)   │
        │    • Staged Heartbeat: Idle (30s), Approaching (10s), Final (5s tick)  │
@@ -211,7 +211,7 @@ SuTrAna (Sunil's Trade Analyzer) is an institutional-grade, deterministic tradin
 
 ---
 
-## 3. Operational Master Timetable (25 Daily Intervals)
+## 3. Operational Master Timetable (32 Daily Intervals)
 
 | # | Trigger (IST) | Operational Milestone Description | Email Trigger |
 | :-: | :-: | :--- | :-: |
@@ -256,9 +256,9 @@ pip install -r requirements.txt
 ### 2. Environment Configuration
 Create or configure your `.env` file in the root workspace:
 ```ini
-# --- Target Recipient & Mail Credentials ---
-TARGET_EMAIL=your_target_email@gmail.com
-MAIL_SENDER=your_email@gmail.com
+# --- Target Recipient & Mail Credentials (copy from env_config_template.txt) ---
+TARGET_EMAIL=you@example.com
+MAIL_SENDER=you@example.com
 MAIL_PASSWORD=your_app_password
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=465
@@ -298,7 +298,7 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an isolated, deterministic unit test suite (**189/189 tests passing** across `tests/test_sutrana.py`, `tests/test_one_minute_report.py`, `tests/test_render_report.py`, `tests/test_settlement_safety.py`, and `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
+SuTrAna includes an isolated, deterministic unit test suite (**295/295 tests passing** across 16 files in `tests/` — `test_sutrana.py` plus `test_sa01_sa02` … `test_catchup_bounds` SA-batch suites, `test_one_minute_report.py`, `test_render_report.py`, `test_settlement_safety.py`, `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
 
 ```powershell
 python -m pytest tests/ -q

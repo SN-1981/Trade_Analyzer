@@ -23,6 +23,7 @@ Features:
 import math
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
+from ist_clock import now_ist  # sweep: single IST clock
 
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 
@@ -1045,7 +1046,7 @@ class ForecastEngine:
         fb = feedback or {}
         fb_dirs = {str(d.get("leg", "")).upper(): d for d in (fb.get("options_directives") or []) if d.get("leg")}
         fb_esc = set((fb.get("self_healing") or {}).get("escalated_legs") or [])
-        as_of_lbl = str(fwd_analysis.get("as_of") or as_of or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M"))
+        as_of_lbl = str(fwd_analysis.get("as_of") or as_of or now_ist().strftime("%Y-%m-%d %H:%M"))
 
         def _desk_overlay(exp_key: str, created_hint: str = "") -> Tuple[str, str]:
             a_legs = legs_by_exp.get(exp_key, [])

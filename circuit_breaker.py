@@ -6,7 +6,7 @@ Prevents cascade failures when external services are slow/unavailable.
 import time
 import threading
 from enum import Enum
-from typing import Callable, Any, Optional
+from typing import Callable, Any  # sweep: Optional was unused
 from dataclasses import dataclass, field
 from functools import wraps
 import logging

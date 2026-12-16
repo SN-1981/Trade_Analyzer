@@ -5,7 +5,7 @@ Validates required environment variables, types, and ranges at startup.
 """
 import os
 import re
-from typing import Dict, Any, List, Tuple, Optional
+from typing import Dict, Any, List, Tuple  # sweep: Optional was unused
 from dataclasses import dataclass
 from enum import Enum
 

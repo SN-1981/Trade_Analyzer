@@ -16,8 +16,7 @@ import sys
 import html
 import logging
 from typing import Optional, Dict, Any, Tuple, List
-from datetime import datetime
-from trade_classifier import classify_risk
+from trade_classifier import classify_risk  # sweep: datetime was unused (now_ist used)
 from ist_clock import now_ist
 
 try:  # ENH-19: one-minute priority layer. Stdlib-only; render_priority_layer never raises.

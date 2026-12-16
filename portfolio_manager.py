@@ -13,8 +13,7 @@ Features:
 """
 
 import os
-import sys
-import json
+import json  # sweep: sys was unused
 from state_io import atomic_write_json
 import shutil
 import sqlite3
@@ -41,7 +40,7 @@ IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 
 def _get_holidays_set(year: Optional[int] = None) -> set:
     """Loads NSE holidays set dynamically from holidays_YYYY.json (falling back to holidays_2026.json)."""
-    target_year = year or datetime.now(IST_OFFSET).year
+    target_year = year or now_ist().year
     script_dir = os.path.dirname(os.path.abspath(__file__))
     cal_path = os.path.join(script_dir, f"holidays_{target_year}.json")
     if not os.path.exists(cal_path):
@@ -56,7 +55,7 @@ def _get_holidays_set(year: Optional[int] = None) -> set:
 def count_trading_days(start_dt: date, end_dt: Optional[date] = None) -> int:
     """Calculates active trading days between start_dt and end_dt in IST, excluding weekends and NSE holidays."""
     if end_dt is None:
-        end_dt = datetime.now(IST_OFFSET).date()
+        end_dt = now_ist().date()
     if start_dt > end_dt:
         return 0
     holidays = _get_holidays_set()
@@ -78,7 +77,7 @@ def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: Option
     (Thursday) is no longer an NSE expiry day.
     """
     from exchange_specs import next_expiry, normalize_underlying
-    cur = as_of or datetime.now(IST_OFFSET).date()
+    cur = as_of or now_ist().date()
     und = normalize_underlying(underlying)
     kind = "weekly" if und == "NIFTY" else "monthly"
     return next_expiry(und, cur, kind, _get_holidays_set(cur.year)).strftime("%Y-%m-%d")
@@ -888,8 +887,8 @@ class PortfolioManager:
             # Seed initial adaptive thresholds if empty
             cur.execute("SELECT COUNT(*) as cnt FROM adaptive_thresholds")
             if cur.fetchone()["cnt"] == 0:
-                today_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
-                now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+                today_str = now_ist().strftime("%Y-%m-%d")
+                now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
                 cur.execute("""
                 INSERT OR IGNORE INTO adaptive_thresholds
                 (trading_date, regime_type, vix_level, vol_multiplier, entry_threshold, accumulate_threshold, hold_min, hold_max, trim_threshold, exit_threshold, calibration_reason, created_at, vix_source)
@@ -916,7 +915,7 @@ class PortfolioManager:
         """Stores interval-level derivatives snapshot with Basis, CoC, PCR, GEX, and Skew."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
             cur.execute("""
             INSERT INTO derivatives_snapshot (
                 trading_date, interval_id, timestamp_str,
@@ -925,7 +924,7 @@ class PortfolioManager:
                 pcr_oi, pcr_vol, max_pain_strike, iv_skew_25d, net_gex, roll_pace_pct, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                snapshot.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                snapshot.get("trading_date", now_ist().strftime("%Y-%m-%d")),
                 snapshot.get("interval_id", 0),
                 snapshot.get("timestamp_str", "—"),
                 float(snapshot.get("nifty_spot", 0.0)),
@@ -956,7 +955,7 @@ class PortfolioManager:
         """Retrieves the most recent derivatives snapshot for today or specified trading date."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            t_date = trading_date or now_ist().strftime("%Y-%m-%d")
             cur.execute("""
             SELECT * FROM derivatives_snapshot 
             WHERE trading_date = ? 
@@ -1095,8 +1094,8 @@ class PortfolioManager:
         """Stores a directional/gap forecast into forecast_ledger with status PENDING."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
-            fcst_id = forecast.get("forecast_id", f"FCST_{datetime.now(IST_OFFSET).strftime('%Y%m%d_%H%M%S')}")
+            now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+            fcst_id = forecast.get("forecast_id", f"FCST_{now_ist().strftime('%Y%m%d_%H%M%S')}")
             cur.execute("""
             INSERT OR REPLACE INTO forecast_ledger (
                 forecast_id, generation_date, generation_interval,
@@ -1106,9 +1105,9 @@ class PortfolioManager:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 fcst_id,
-                forecast.get("generation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                forecast.get("generation_date", now_ist().strftime("%Y-%m-%d")),
                 forecast.get("generation_interval", 25),
-                forecast.get("target_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                forecast.get("target_date", now_ist().strftime("%Y-%m-%d")),
                 forecast.get("target_interval", 0),
                 forecast.get("forecast_type", "OVERNIGHT_GAP"),
                 float(forecast.get("predicted_gap_pts", 0.0)),
@@ -1195,8 +1194,8 @@ class PortfolioManager:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 fcst_id,
-                eval_data.get("evaluation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
-                eval_data.get("evaluation_time", datetime.now(IST_OFFSET).strftime("%I:%M %p")),
+                eval_data.get("evaluation_date", now_ist().strftime("%Y-%m-%d")),
+                eval_data.get("evaluation_time", now_ist().strftime("%I:%M %p")),
                 float(eval_data.get("realized_spot", 0.0)),
                 float(eval_data.get("realized_gap_pts", 0.0)),
                 float(eval_data.get("absolute_error_pts", 0.0)),
@@ -1214,13 +1213,13 @@ class PortfolioManager:
                 cur.execute("SELECT COUNT(*) as total, AVG(directional_hit) as dir_hit, AVG(amplitude_accuracy_pct) as amp_acc, AVG(composite_success_score) as css FROM forecast_evaluation")
                 stats = cur.fetchone()
                 if stats and stats["total"]:
-                    t_date = eval_data.get("evaluation_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))
+                    t_date = eval_data.get("evaluation_date", now_ist().strftime("%Y-%m-%d"))
                     tot = stats["total"]
                     dir_acc = round((stats["dir_hit"] or 1.0) * 100.0, 2)
                     amp_acc = round(stats["amp_acc"] or 90.0, 2)
                     css = round(stats["css"] or 90.0, 2)
                     bias_off = float(eval_data.get("new_bias_offset", 0.0))
-                    now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+                    now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
                     cur.execute("""
                     INSERT OR REPLACE INTO forecast_rolling_metrics (
                         trading_date, total_forecasts,
@@ -1244,7 +1243,7 @@ class PortfolioManager:
         """Retrieves cached rolling 7d/30d forecast accuracy metrics, with dynamic fallback if cache row missing."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            t_date = trading_date or now_ist().strftime("%Y-%m-%d")
             cur.execute("SELECT * FROM forecast_rolling_metrics WHERE trading_date <= ? ORDER BY trading_date DESC LIMIT 1", (t_date,))
             row = cur.fetchone()
             if row:
@@ -1289,7 +1288,7 @@ class PortfolioManager:
         """Bulk inserts or replaces stock action decisions for current interval."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
             for d in decisions:
                 cur.execute("""
                 INSERT INTO stock_decision_matrix (
@@ -1298,7 +1297,7 @@ class PortfolioManager:
                     floor_score, cushion_pct, rationale, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    d.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                    d.get("trading_date", now_ist().strftime("%Y-%m-%d")),
                     d.get("interval_id", 0),
                     d["ticker"],
                     d.get("asset_type", "SWING"),
@@ -1328,7 +1327,7 @@ class PortfolioManager:
         """Retrieves the latest stock decisions for a given trading date and interval."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            t_date = trading_date or now_ist().strftime("%Y-%m-%d")
             if interval_id is not None:
                 cur.execute("""
                 SELECT * FROM stock_decision_matrix 
@@ -1352,7 +1351,7 @@ class PortfolioManager:
         """Stores daily calibrated Fibonacci-Volatility thresholds."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
             cur.execute("""
             INSERT OR REPLACE INTO adaptive_thresholds (
                 trading_date, regime_type, vix_level, vol_multiplier,
@@ -1360,7 +1359,7 @@ class PortfolioManager:
                 trim_threshold, exit_threshold, calibration_reason, created_at, vix_source
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                thresh_data.get("trading_date", datetime.now(IST_OFFSET).strftime("%Y-%m-%d")),
+                thresh_data.get("trading_date", now_ist().strftime("%Y-%m-%d")),
                 thresh_data.get("regime_type", "NORMAL_VOL"),
                 float(thresh_data.get("vix_level") or 0.0),
                 float(thresh_data.get("vol_multiplier", 1.0)),
@@ -1386,7 +1385,7 @@ class PortfolioManager:
         """Retrieves the active calibrated thresholds for today or falls back to standard Fibonacci anchors."""
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
-            t_date = trading_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            t_date = trading_date or now_ist().strftime("%Y-%m-%d")
             cur.execute("""
             SELECT * FROM adaptive_thresholds 
             WHERE trading_date <= ? 
@@ -1458,8 +1457,8 @@ class PortfolioManager:
             return True, "LOSS_MINIMIZATION_BYPASS"
         u_clean = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         opt_clean = str(option_type).upper().strip()
-        now_ist = datetime.now(IST_OFFSET)
-        today_s = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        _now_ist = now_ist()
+        today_s = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
         with self._get_connection() as c:
             c.row_factory = sqlite3.Row
             rows = c.execute(
@@ -1478,7 +1477,7 @@ class PortfolioManager:
             try:
                 last_dt = datetime.strptime(str(rows[0]["closed_at"])[:19], "%Y-%m-%d %H:%M:%S")
                 last_dt = last_dt.replace(tzinfo=IST_OFFSET)
-                mins_since = (now_ist - last_dt).total_seconds() / 60.0
+                mins_since = (_now_ist - last_dt).total_seconds() / 60.0
                 if mins_since < cooldown_minutes:
                     return False, f"COOLDOWN ({mins_since:.0f}m < {cooldown_minutes}m)"
             except (ValueError, TypeError) as _e:
@@ -1569,7 +1568,7 @@ class PortfolioManager:
         3. Enforces strict OTM sanity guard so CE strike > spot and PE strike < spot.
         4. Persists rebalanced legs with NSE statutory charges into portfolio.db.
         """
-        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         # Resolve canonical contracts dynamically from live broker option chain
         try:
@@ -1599,7 +1598,7 @@ class PortfolioManager:
         c_nce = c_npe = c_bnce = c_bnpe = None
 
         try:
-            dte_days = max(1, (datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
+            dte_days = max(1, (datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d").date() - now_ist().date()).days)
         except Exception:
             dte_days = 4
         import math as _math
@@ -1658,7 +1657,7 @@ class PortfolioManager:
                 from options_greeks import OptionGreeksEngine
                 _u_infer = "BANKNIFTY" if "BANK" in str(inst or "").upper() else "NIFTY"
                 exp_s = str(c_info.get("expiry") or get_dynamic_expiry_date(underlying=_u_infer))[:10]
-                days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - datetime.now(IST_OFFSET).date()).days)
+                days = max(0.5, (datetime.strptime(exp_s, "%Y-%m-%d").date() - now_ist().date()).days)
                 bs_fair = max(1.0, round(OptionGreeksEngine.black_scholes_price(u_spot, c_info["strike"], days/365.0, 0.07, 0.14, opt_t), 2))
             except Exception:
                 bs_fair = None
@@ -1717,7 +1716,7 @@ class PortfolioManager:
                 dict(r) for r in cur.fetchall()
                 if (str(r["underlying"]).upper(), str(r["option_type"]).upper()) in resolved_pairs
             ]
-            session_d = datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+            session_d = now_ist().strftime("%Y-%m-%d")
             for leg in active_legs:
                 l_name = leg.get("name", "")
                 u_lying = leg.get("underlying", "NIFTY")
@@ -1789,7 +1788,7 @@ class PortfolioManager:
         expiry_date: str = ""
     ) -> int:
         """Explicitly logs a closed option trade into options_realized_trades with NSE charges & F&O tax."""
-        now_str = closed_at or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = closed_at or now_ist().strftime("%Y-%m-%d %H:%M:%S")
         session_d = now_str[:10]
 
         def _run(c: sqlite3.Connection):
@@ -1819,7 +1818,7 @@ class PortfolioManager:
         15-Dec-2026) are excluded from every aggregate by default; the row itself
         stays in the table for audit.
         """
-        target_date = session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d")
+        target_date = session_date or now_ist().strftime("%Y-%m-%d")
         def _run(c: sqlite3.Connection):
             cur = c.cursor()
             if since_timestamp:
@@ -1857,7 +1856,7 @@ class PortfolioManager:
             if own_conn:
                 c.close()
 
-        target_date = (session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))[:10]
+        target_date = (session_date or now_ist().strftime("%Y-%m-%d"))[:10]
         month_prefix = target_date[:7]
         session_rows = [t for t in all_rows if str(t.get("session_date") or "")[:10] == target_date]
         mtd_rows = [t for t in all_rows if str(t.get("session_date") or "")[:7] == month_prefix]
@@ -1891,7 +1890,7 @@ class PortfolioManager:
         rolls Put wing up within 150-200 pts of spot (Nifty) or 400-600 pts (Bank Nifty)
         to lock in realized profits and harvest fresh credit.
         """
-        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
         session_d = now_str[:10]
         step = 100 if "BANK" in underlying.upper() else 50
         offset = 500 if "BANK" in underlying.upper() else 175
@@ -2056,7 +2055,7 @@ class PortfolioManager:
                                  status: str = "FINAL", conn: Optional[sqlite3.Connection] = None) -> None:
         """ENH-17: stores the exchange-published final settlement price for an expiry date (status FINAL)."""
         und = normalize_underlying(underlying)
-        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
         sql = ("INSERT INTO expiry_settlement (expiry_date, underlying, price, source, status, recorded_at) "
                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(expiry_date, underlying) DO UPDATE SET "
                "price=excluded.price, source=excluded.source, status=excluded.status, recorded_at=excluded.recorded_at")
@@ -2090,9 +2089,9 @@ class PortfolioManager:
         `is_post_close=False` on the expiry day is the terminal square-off: closes at the current market premium,
         and only when the feed is healthy. Booking is irreversible, so uncertainty means "pending", never a guess.
         """
-        now_ist = datetime.now(IST_OFFSET)
-        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
-        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        _now_ist = now_ist()
+        now_str = _now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
         self.last_settlement_pending = []
         pub_prices: Dict[str, float] = {}
         for k, v in (settlement_prices or {}).items():
@@ -2268,7 +2267,7 @@ class PortfolioManager:
         if not current_spot or current_spot <= 0:
             return []
         today_s = str(current_date)[:10]
-        now_s = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_s = now_ist().strftime("%Y-%m-%d %H:%M:%S")
         evaluated: List[Dict[str, Any]] = []
         with self._get_connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -2407,9 +2406,9 @@ class PortfolioManager:
         records realized P&L + STCG into swing_realized_trades and REMOVED_EXIT in trade_history,
         so exited stocks appear in today's Realized Swing Exits ledger and drop out of tomorrow's active table.
         """
-        now_ist = datetime.now(IST_OFFSET)
-        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
-        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        _now_ist = now_ist()
+        now_str = _now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
 
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             c.row_factory = sqlite3.Row
@@ -2439,9 +2438,9 @@ class PortfolioManager:
         - If action_directive == 'HOLD' (Strong Hold Runner), keeps the position open
           and ratchets safe_floor to max(safe_floor, 97% of current_spot) to lock gains.
         """
-        now_ist = datetime.now(IST_OFFSET)
-        now_str = now_ist.strftime("%Y-%m-%d %H:%M:%S")
-        today_str = (session_date or now_ist.strftime("%Y-%m-%d"))[:10]
+        _now_ist = now_ist()
+        now_str = _now_ist.strftime("%Y-%m-%d %H:%M:%S")
+        today_str = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
 
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             c.row_factory = sqlite3.Row
@@ -2479,7 +2478,7 @@ class PortfolioManager:
 
     def get_realized_swing_trades(self, session_date: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns realized swing exits for the given session date (or today IST)."""
-        target_d = (session_date or datetime.now(IST_OFFSET).strftime("%Y-%m-%d"))[:10]
+        target_d = (session_date or now_ist().strftime("%Y-%m-%d"))[:10]
         with self._get_connection() as conn:
             conn.row_factory = sqlite3.Row
             return [dict(r) for r in conn.execute(
@@ -2528,7 +2527,7 @@ class PortfolioManager:
         Determines current market phase based on IST time and exchange_specs.session_times.
         Returns tuple: (phase_name: str, should_show_active: bool)
         """
-        now = now_dt or datetime.now(IST_OFFSET)
+        now = now_dt or now_ist()
         if now.weekday() in (5, 6):
             return ("CLOSED_WEEKEND", False)
 
@@ -2568,7 +2567,7 @@ class PortfolioManager:
             rows = [dict(r) for r in cursor.fetchall()]
 
         phase_name, should_show_active = self._get_market_phase()
-        now_ist = datetime.now(IST_OFFSET)
+        _now_ist = now_ist()
         for d in rows:
             d["market_phase"] = phase_name
             if should_show_active and d["action"] in ("CLOSED_SETTLED",) and d["status"] in ("SETTLED",):
@@ -2578,7 +2577,7 @@ class PortfolioManager:
                 if updated_at_str:
                     try:
                         updated_dt = datetime.strptime(updated_at_str, "%Y-%m-%d %H:%M:%S")
-                        age_days = (now_ist.replace(tzinfo=None) - updated_dt).days
+                        age_days = (_now_ist.replace(tzinfo=None) - updated_dt).days
                         if age_days > 7:
                             possibly_expired = True
                     except ValueError:
@@ -2608,7 +2607,7 @@ class PortfolioManager:
         """Registers a new stock trigger into SQLite with timestamp and audit log."""
         ticker = ticker.upper().strip()
         asset_type = asset_type.upper().strip()
-        callout_date = callout_date or date.today().strftime("%Y-%m-%d")
+        callout_date = callout_date or now_ist().date().strftime("%Y-%m-%d")
         now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._get_connection() as conn:
@@ -2800,7 +2799,7 @@ class PortfolioManager:
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
         h_tag = str(horizon_tag).upper().strip()
         exp_s = str(expiry_date)[:10]
-        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_str or now_ist().strftime("%Y-%m-%d %H:%M:%S")
         from exchange_specs import current_lot_size
         lot_sz = current_lot_size(u_norm)
         u_label = "Bank Nifty" if u_norm == "BANKNIFTY" else "Nifty"
@@ -2841,7 +2840,7 @@ class PortfolioManager:
         except Exception:
             _harvest_decay_pct = 50.0
         q_map = quotes_by_inst or {}
-        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_str or now_ist().strftime("%Y-%m-%d %H:%M:%S")
         today_s = ts[:10]
         closed_events: List[Dict[str, Any]] = []
         with self._get_connection() as conn:
@@ -2931,7 +2930,7 @@ class PortfolioManager:
         """
         h_tag = str(horizon_tag).upper().strip()
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
-        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_str or now_ist().strftime("%Y-%m-%d %H:%M:%S")
         today_d = ts[:10]
         DAILY_CAP = 0.03
         with self._get_connection() as conn:
@@ -3055,7 +3054,7 @@ class PortfolioManager:
         try:
             base_d = datetime.strptime(str(current_expiry or "")[:10], "%Y-%m-%d").date()
         except ValueError:
-            base_d = datetime.now(IST_OFFSET).date()
+            base_d = now_ist().date()
         probe = base_d + timedelta(days=2)
         return next_expiry(und, probe, kind, _get_holidays_set(probe.year)).strftime("%Y-%m-%d")
 
@@ -3078,7 +3077,7 @@ class PortfolioManager:
         """
         h_tag = str(horizon_tag).upper().strip()
         u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
-        ts = now_str or datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_str or now_ist().strftime("%Y-%m-%d %H:%M:%S")
         q_map = live_quote_map or {}
         sp_map = spread_map or {}
         u_label = "Bank Nifty" if u_norm == "BANKNIFTY" else "Nifty"
@@ -3181,7 +3180,7 @@ class PortfolioManager:
         t_date = str(row.get("trading_date") or "").strip()[:10]
         if not t_date:
             raise ValueError("record_daily_market_snapshot requires trading_date")
-        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
         def _num_or_none(val: Any) -> Optional[float]:
             if val in (None, "", "N/A", "NO_DATA"):
@@ -3302,9 +3301,9 @@ class PortfolioManager:
 
     def record_iv_snapshot(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
         """Persists an intraday or EOD IV term-structure/skew snapshot."""
-        now_ist = datetime.now(IST_OFFSET)
-        t_date = str(row.get("trading_date") or now_ist.strftime("%Y-%m-%d"))[:10]
-        ts = str(row.get("timestamp") or now_ist.strftime("%Y-%m-%d %H:%M:%S"))
+        _now_ist = now_ist()
+        t_date = str(row.get("trading_date") or _now_ist.strftime("%Y-%m-%d"))[:10]
+        ts = str(row.get("timestamp") or _now_ist.strftime("%Y-%m-%d %H:%M:%S"))
         und = normalize_underlying(str(row.get("underlying") or "NIFTY"))
         htag = str(row.get("horizon_tag") or "W0")
         exp = str(row.get("expiry_date") or "")[:10]
@@ -3476,9 +3475,9 @@ class PortfolioManager:
 
     def record_chain_summary(self, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> None:
         """Persists per-expiry option chain summary (PCR, max pain, walls, net GEX)."""
-        now_ist = datetime.now(IST_OFFSET)
-        t_date = str(row.get("trading_date") or now_ist.strftime("%Y-%m-%d"))[:10]
-        ts = str(row.get("timestamp") or now_ist.strftime("%Y-%m-%d %H:%M:%S"))
+        _now_ist = now_ist()
+        t_date = str(row.get("trading_date") or _now_ist.strftime("%Y-%m-%d"))[:10]
+        ts = str(row.get("timestamp") or _now_ist.strftime("%Y-%m-%d %H:%M:%S"))
         und = normalize_underlying(str(row.get("underlying") or "NIFTY"))
         htag = str(row.get("horizon_tag") or "W0")
         exp = str(row.get("expiry_date") or "")[:10]
@@ -3572,7 +3571,7 @@ class PortfolioManager:
             garman_klass_20d = round(math.sqrt(max(0.0, sum(gk_terms) / len(gk_terms))) * math.sqrt(252.0) * 100.0, 2) if len(gk_terms) >= 10 else None
 
             t_dt = str(rows[-1]["trading_date"])[:10]
-            now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
             out = {
                 "trading_date": t_dt,
                 "underlying": und,
@@ -3647,7 +3646,7 @@ class PortfolioManager:
         conn: Optional[sqlite3.Connection] = None,
     ) -> int:
         """ENH-16 WP-H: Persists replayable decision inputs, model versions, and suggested actions."""
-        now_str = datetime.now(IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
         in_j = json.dumps(inputs_dict or {}, default=str)
         act_j = json.dumps(actions_list or [], default=str)
 

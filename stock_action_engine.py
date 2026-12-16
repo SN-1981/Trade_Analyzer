@@ -21,7 +21,7 @@ Features:
 """
 
 from typing import Dict, Any, List, Optional, Tuple
-from adaptive_thresholds_engine import adaptive_threshold_engine, AdaptiveThresholdEngine
+from adaptive_thresholds_engine import AdaptiveThresholdEngine  # sweep: adaptive_threshold_engine singleton was unused here
 from trade_classifier import classify_risk
 
 from directive_presenter import HARVEST_TARGET_PROGRESS_PCT

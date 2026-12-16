@@ -31,6 +31,7 @@ import os
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
+from ist_clock import now_ist  # sweep: single IST clock
 
 _log = logging.getLogger("sutrana.priority_layer")
 
@@ -137,9 +138,9 @@ def parse_report(md: str, extra_text: str = "", title: str = "", session_date: s
     ds = session_date or (rg(r"Trading Session(?: Date)?:? ?(\w+, [\w-]+)") or ("",))[0]
     dm = re.search(r"\d\d-[A-Za-z]+-\d{4}", ds)
     try:
-        dd = datetime.strptime(dm.group(), "%d-%B-%Y").date() if dm else date.today()
+        dd = datetime.strptime(dm.group(), "%d-%B-%Y").date() if dm else now_ist().date()
     except ValueError:
-        dd = date.today()
+        dd = now_ist().date()
     tm = D["time"]
     D["date"], D["dd"], D["day"] = ds, dd.strftime("%d-%b"), dd
     D["mn"] = (int(tm[:2]) % 12 + (12 if "PM" in tm else 0)) * 60 + int(tm[3:5])

@@ -27,7 +27,7 @@ index options (Nifty 50 and Bank Nifty):
 import math
 import os
 from exchange_specs import current_lot_size
-from datetime import datetime, date
+from datetime import datetime  # sweep: date class was unused
 from typing import Dict, Any, List, Optional, Tuple
 from ist_clock import now_ist
 
@@ -372,7 +372,7 @@ class OptionGreeksEngine:
         from datetime import timezone, timedelta
         _ist = timezone(timedelta(hours=5, minutes=30))
         if now_dt is None:
-            now = datetime.now(_ist)
+            now = now_ist()
         elif now_dt.tzinfo is not None:
             now = now_dt.astimezone(_ist)
         else:

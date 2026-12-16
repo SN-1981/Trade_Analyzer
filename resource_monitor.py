@@ -8,10 +8,9 @@ import psutil
 import threading
 import time
 from typing import Dict, Any, Optional, Callable, List
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from threading import Thread
-import logging
-from structured_logging import _logger as logger
+from structured_logging import _logger as logger  # sweep: field/logging were unused
 @dataclass
 class ResourceThresholds:
     """Thresholds for resource alerts."""

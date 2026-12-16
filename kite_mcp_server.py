@@ -22,10 +22,10 @@ from typing import Dict, Any, List, Optional, Callable, Tuple
 import urllib.request
 import urllib.error
 import http.cookiejar
-from circuit_breaker import CircuitBreaker, CircuitOpenError, MCP_CIRCUIT, NSE_CIRCUIT, KITE_CIRCUIT, with_circuit_breaker
+from circuit_breaker import CircuitOpenError, NSE_CIRCUIT, KITE_CIRCUIT  # sweep: CircuitBreaker/MCP_CIRCUIT/with_circuit_breaker were unused here
 
 # P2/P3: Rate limiting for MCP calls
-from rate_limiter import MCPRateLimiter, DEFAULT_MCP_LIMITER
+from rate_limiter import MCPRateLimiter  # sweep: DEFAULT_MCP_LIMITER was unused here
 from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.mcp")
@@ -306,13 +306,13 @@ def resolve_dynamic_option_contract(
         from portfolio_manager import get_dynamic_expiry_date
         dyn_exp = expiry or get_dynamic_expiry_date(underlying=u_clean)
     except Exception:
-        dyn_exp = expiry or (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=5)).strftime("%Y-%m-%d")
+        dyn_exp = expiry or (now_ist() + timedelta(days=5)).strftime("%Y-%m-%d")
         
     try:
         exp_dt = datetime.strptime(str(dyn_exp)[:10], "%Y-%m-%d").date()
         exp_str = _kite_expiry_token(exp_dt)  # V-67: weekly -> YYDdd, monthly -> YYMMM
     except Exception:
-        now_dt = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        now_dt = now_ist().date()
         exp_str = _kite_expiry_token(now_dt)
         
     strike_int = int(round(float(target_strike)))
@@ -1083,7 +1083,7 @@ def fetch_index_futures_quotes(timeout: int = 8) -> Dict[str, Any]:
     ENH-13: Fetches live near-month NIFTY and BANKNIFTY futures LTP and OI
     via Kite Remote MCP `mode='quote'`, avoiding +35 / +110 hardcoded fallbacks.
     """
-    today_d = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    today_d = now_ist().date()
 
     _kite_rate_limiter.acquire("kite_index_futures", timeout=5.0)
 
@@ -1133,7 +1133,7 @@ def fetch_forward_horizon_chains(
     if not meta or not meta.get("expiries"):
         return {}
 
-    today_d = ref_date or datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    today_d = ref_date or now_ist().date()
     if u_norm == "BANKNIFTY":
         targets: List[Tuple[str, int, int]] = [
             ("M1_MONTHLY", 5, 40),
@@ -1182,7 +1182,7 @@ def fetch_stock_futures_derivatives(
         return {}
 
     meta = fetch_option_chain_mcp("NIFTY", limit=5, timeout=max(timeout, 12))
-    today_d = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    today_d = now_ist().date()
     exp_date_str = None
     if meta and meta.get("expiries"):
         # Pick nearest monthly expiry (last Tuesday/Thursday of the month, or ~20-40 DTE)
@@ -1429,7 +1429,7 @@ class MultiMCPConnector:
                 elif file_age <= 300:
                     # Protocol (2026-12-11): a fresh file outside live hours is
                     # still prior-close tape, never "Live Streamed Feed".
-                    _now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+                    _now_ist = now_ist()
                     _in_live = (9 * 60 + 15) <= (_now_ist.hour * 60 + _now_ist.minute) < (15 * 60 + 45)
                     nse1_status = (
                         "Active (Live Streamed Feed)" if _in_live

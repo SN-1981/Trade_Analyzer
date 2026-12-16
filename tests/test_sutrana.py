@@ -4514,25 +4514,32 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             # Outside live hours -> should NOT have Live Streamed Feed
             self.assertNotIn("Live Streamed Feed", summary)
         
-        # Case 2: Explicitly test outside live hours (pre-open)
-        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
-             patch("os.path.getmtime", return_value=time.time()), \
-             patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")), \
-             patch("kite_mcp_server.datetime") as mock_dt:
-            mock_dt.now.return_value = datetime(2026, 12, 11, 7, 15, tzinfo=ist)
-            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
-            summary = kms.connector.get_status_summary()
+        # Case 2: Explicitly test outside live hours (pre-open).
+        # Sweep (2026-12-16): migrated to ist_clock.override_now -- the old
+        # patch("kite_mcp_server.datetime") no longer bites because the module
+        # reads the clock via now_ist() (SA-10 completion), which made this
+        # test wall-clock-dependent.
+        from ist_clock import override_now as _ovr, clear_override as _clr
+        _ovr(datetime(2026, 12, 11, 7, 15, tzinfo=ist))
+        try:
+            with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
+                 patch("os.path.getmtime", return_value=time.time()), \
+                 patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")):
+                summary = kms.connector.get_status_summary()
             self.assertNotIn("Live Streamed Feed", summary)
-        
+        finally:
+            _clr()
+
         # Case 3: During live hours (midday) -> should have Live Streamed Feed
-        with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
-             patch("os.path.getmtime", return_value=time.time()), \
-             patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")), \
-             patch("kite_mcp_server.datetime") as mock_dt:
-            mock_dt.now.return_value = datetime(2026, 12, 11, 11, 0, tzinfo=ist)
-            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
-            summary = kms.connector.get_status_summary()
+        _ovr(datetime(2026, 12, 11, 11, 0, tzinfo=ist))
+        try:
+            with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
+                 patch("os.path.getmtime", return_value=time.time()), \
+                 patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")):
+                summary = kms.connector.get_status_summary()
             self.assertIn("Live Streamed Feed", summary)
+        finally:
+            _clr()
 
     def test_126_llm_single_log_line_and_sparse_heartbeat(self):
         """Protocol (2026-12-11): (a) LLM _log with an injected logger emits

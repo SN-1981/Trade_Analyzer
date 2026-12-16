@@ -196,7 +196,7 @@ class UnifiedMarketPipeline:
         Runs before any intraday loop executes. If holiday detected, halts execution.
         """
         if target_date is None:
-            target_date = date.today()
+            target_date = now_ist().date()
 
         status, reason = self.provider.check_market_status(target_date)
         print(f"\n[PRE-SESSION SANITY CHECK] Date: {target_date.strftime('%Y-%m-%d')} | Status: {status.value}")
