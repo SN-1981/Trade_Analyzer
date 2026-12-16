@@ -58,6 +58,34 @@ def test_scheduler_source_bounds_catchup_and_persists_skip():
     assert "16 * 60 + 31" not in src         # old ineffective gate gone
 
 
+def test_fmt_timedelta_accepts_float_seconds():
+    """16-Dec 11:28 crash: V-68's APPROACHING branch passed float seconds to
+    format_timedelta (timedelta API) -> AttributeError killed the daemon.
+    The formatter must accept timedelta AND float seconds, never raise."""
+    import mobile_desktop_runner as mdr
+    from datetime import timedelta
+    f = mdr.format_timedelta
+    assert f(timedelta(seconds=90)) == "1m 30s"
+    assert f(90.0) == "1m 30s"              # the crashing input shape
+    assert f(90) == "1m 30s"
+    assert f(timedelta(days=1, hours=2, minutes=3, seconds=4)) == "1d 2h 3m 04s"
+    assert f(0) == "0m 00s"
+    assert f("junk") == "N/A"               # fail-soft: label never kills loop
+    assert f(None) == "N/A"
+
+
+def test_scheduler_heartbeat_paths_pass_timedelta():
+    """Source pin complementing the behavioural test above: both recomputed
+    countdowns must be timedelta-typed at the format_timedelta call sites
+    (sleep helper converts via .total_seconds())."""
+    import mobile_desktop_runner as mdr
+    src = inspect.getsource(mdr.run_scheduler_loop)
+    assert "_remaining_after = (next_dt - _now_after_prewarm) if next_dt else" in src
+    assert "_remaining_now = max(timedelta(0), (next_dt - get_ist_now()))" in src
+    assert "_remaining_after.total_seconds()" in src
+    assert "_remaining_now.total_seconds()" in src
+
+
 def test_stale_helper_still_excludes_critical():
     import mobile_desktop_runner as mdr
     skipped = mdr._stale_noncritical_slices_to_skip(datetime(2026, 12, 15, 22, 19, tzinfo=IST), set())

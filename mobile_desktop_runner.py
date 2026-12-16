@@ -4300,9 +4300,18 @@ def get_next_scheduled_event(now_ist: datetime):
                 return cand_dt, desc, delta
     return None, None, None
 
-def format_timedelta(td: timedelta) -> str:
-    """Formats timedelta into human readable format: Xh Ym Zs."""
-    total_seconds = int(td.total_seconds())
+def format_timedelta(td) -> str:
+    """Formats timedelta into human readable format: Xh Ym Zs.
+
+    Accepts a timedelta OR a float of seconds (defensive: V-68's recomputed
+    APPROACHING countdown was passed as float seconds, crashing the loop at
+    11:28 on 16-Dec -- see test_fmt_timedelta_accepts_float_seconds).
+    Unparseable input renders "N/A" (scheduler must never die on a label).
+    """
+    try:
+        total_seconds = int(td.total_seconds()) if hasattr(td, "total_seconds") else int(float(td))
+    except (TypeError, ValueError, OverflowError):
+        return "N/A"
     days, remainder = divmod(total_seconds, 86400)
     hours, remainder = divmod(remainder, 3600)
     minutes, seconds = divmod(remainder, 60)
@@ -4635,22 +4644,24 @@ def run_scheduler_loop():
             # the loop-top delta is stale by the refresh duration (15-Dec 13:15
             # logged "in 1m 36s" at 13:14:58, i.e. 2s before the trigger).
             _now_after_prewarm = get_ist_now()
-            _remaining_after = (next_dt - _now_after_prewarm).total_seconds() if next_dt else seconds_until_next
+            # timedelta (not float seconds): format_timedelta expects a duration;
+            # the sleep helper takes the float view via .total_seconds().
+            _remaining_after = (next_dt - _now_after_prewarm) if next_dt else timedelta(seconds=seconds_until_next)
             if approaching_event_logged != next_dt:
                 approaching_event_logged = next_dt
                 heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {format_timedelta(_remaining_after)})"
                 log_telemetry("HEARTBEAT", heartbeat_msg)
 
-            time.sleep(_scheduler_sleep_seconds(_remaining_after, 10))
+            time.sleep(_scheduler_sleep_seconds(_remaining_after.total_seconds(), 10))
 
         else:
             # Under 60 seconds away: print countdown heartbeat every 5 seconds.
             # V-68: cap the sleep at the trigger so the latch pass lands on the
             # trigger minute instead of up to 5s past it.
-            _remaining_now = max(0.0, (next_dt - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
+            _remaining_now = max(timedelta(0), (next_dt - get_ist_now())) if next_dt else timedelta(seconds=seconds_until_next)
             heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {format_timedelta(_remaining_now)})"
             log_telemetry("HEARTBEAT", heartbeat_msg)
-            time.sleep(_scheduler_sleep_seconds(_remaining_now, 5))
+            time.sleep(_scheduler_sleep_seconds(_remaining_now.total_seconds(), 5))
 
 def _is_pid_running(pid: int) -> bool:
     """Return True if a process with `pid` is currently alive."""

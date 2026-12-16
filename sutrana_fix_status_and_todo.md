@@ -1095,3 +1095,10 @@ Operator-approved (`Do it now`). Safety: mirror clone + file copies in `backups/
 
 Verification: targeted gates post-purge **64 passed**; full suite was green pre-purge in this same tree (295, §11.17) and the rewrite changed only history metadata/blobs already verified clean. `.commitmsg.txt` (accidentally committed by the sweep's `git add -A`) removed in this commit.
 
+
+### 11.19 Daemon crash fixed: format_timedelta float/timedelta mismatch (16-Dec-2026)
+
+Operator-reported live crash at 11:28 IST: after the startup MCP bridge refresh (114s latency), `run_scheduler_loop` died in the 60–120s APPROACHING branch — `AttributeError: 'float' object has no attribute 'total_seconds'` at `format_timedelta(_remaining_after)`. **Root cause (V-68, pre-existing since the sleep-capping change):** `_remaining_after` was computed via `.total_seconds()` (float) but passed to `format_timedelta(td: timedelta)`; the <60s branch had the identical latent bug. **Why the sweep missed it:** `test_134` (V-68) *source-pins* `format_timedelta(_remaining_after)` and unit-tests `_scheduler_sleep_seconds`, but nothing executed `format_timedelta` with a float — and no test called `format_timedelta` at all. Lesson recorded: source pins prove presence, not types; heartbeat/label formatting helpers need behavioural tests.
+
+Fix (safety `backups/pre_fmtfix_20261216_113348/`): (1) both recomputed countdowns are now real `timedelta`s (`_remaining_after`, `_remaining_now`); sleep calls convert via `.total_seconds()`; (2) `format_timedelta` hardened — accepts timedelta **or** float seconds, returns `"N/A"` on unparseable input (scheduler must never die on a heartbeat label). Regression tests in `tests/test_catchup_bounds.py`: `test_fmt_timedelta_accepts_float_seconds` (behavioural: timedelta/float/int/garbage) + `test_scheduler_heartbeat_paths_pass_timedelta` (source pin on the typed assignments). Full suite **297 passed** (295 + 2). Takes effect on next launch — restart the daemon to pick it up.
+
