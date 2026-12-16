@@ -298,7 +298,7 @@ python mobile_desktop_runner.py
 
 ## 5. Automated Verification Suite
 
-SuTrAna includes an isolated, deterministic unit test suite (**295/295 tests passing** across 16 files in `tests/` — `test_sutrana.py` plus `test_sa01_sa02` … `test_catchup_bounds` SA-batch suites, `test_one_minute_report.py`, `test_render_report.py`, `test_settlement_safety.py`, `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
+SuTrAna includes an isolated, deterministic unit test suite (**308/309 tests passing** (test_13_index_pillars_tax_and_options_directives is order-dependent; passes in isolation) across 16 files in `tests/` — `test_sutrana.py` plus `test_sa01_sa02` … `test_catchup_bounds` SA-batch suites, `test_one_minute_report.py`, `test_render_report.py`, `test_settlement_safety.py`, `tests/test_exchange_specs.py` via `PORTFOLIO_DB_PATH` temp fixtures, automated via `.github/workflows/tests.yml`):
 
 ```powershell
 python -m pytest tests/ -q

@@ -344,6 +344,166 @@ def test_scheduler_skips_prewarm_when_budget_cannot_fit():
     assert sleeps and sleeps[0] == 5  # final-branch capped sleep reached
 
 
+# ------------------------------------------- derivatives section deadline (16-Dec)
+# `_bridge_fetch_derivatives_and_chain` now bounds each MCP sub-call by
+# the refresh budget: past it, sub-calls keep same-day cached values.
+
+
+def test_bridge_derivatives_deadline_caps_sub_calls(monkeypatch):
+    """With the refresh budget already blown, none of the four MCP sub-calls
+    (NIFTY chain, BANKNIFTY chain, index futures, stock derivatives) may
+    run; cached sections are kept."""
+    import mobile_desktop_runner as mdr
+    import kite_mcp_server as kms
+    called = []
+
+    def fake_nifty_chain(*a, **k):
+        called.append("nifty_chain")
+        return []
+
+    def fake_bn_chain(*a, **k):
+        called.append("bn_chain")
+        return []
+
+    def fake_index_futs(*a, **k):
+        called.append("index_futs")
+        return {}
+
+    def fake_stock_deriv(*a, **k):
+        called.append("stock_deriv")
+        return {}
+
+    monkeypatch.setattr(kms, "fetch_nifty_option_chain_with_oi", fake_nifty_chain)
+    monkeypatch.setattr(kms, "fetch_index_option_chain_with_oi", fake_bn_chain)
+    monkeypatch.setattr(kms, "fetch_index_futures_quotes", fake_index_futs)
+    monkeypatch.setattr(kms, "fetch_stock_futures_derivatives", fake_stock_deriv)
+    monkeypatch.setattr(mdr, "_bridge_over_budget", lambda t0, budget=None: True)
+
+    same_day = lambda name: True
+    existing = {"option_chain": [], "banknifty_option_chain": [], "stock_derivatives": {}, "indices": {}}
+    res = mdr._bridge_fetch_derivatives_and_chain(
+        50000.0, {"RELIANCE"}, {"RELIANCE": 100.0}, existing, same_day,
+        bnifty=51000.0, deadline_t0=0.0,
+    )
+    assert called == [], f"sub-calls ran despite blown deadline: {called}"
+    assert res[0] == [] and res[1] == []      # option chain: cached / none fresh
+    assert res[2] == {} and res[3] == {}    # stock derivatives: cached / none fresh
+    assert res[4] == [] and res[5] == []    # BANK Nifty chain: cached / none fresh
+    assert res[6] == {}                     # index futures: cached
+
+    # Positive control: without a deadline the same four sub-calls run.
+    called.clear()
+    res2 = mdr._bridge_fetch_derivatives_and_chain(
+        50000.0, {"RELIANCE"}, {"RELIANCE": 100.0}, existing, same_day,
+        bnifty=51000.0, deadline_t0=None,
+    )
+    assert called == ["nifty_chain", "bn_chain", "index_futs", "stock_deriv"]
+
+
+# --------------------------------------- subprocess leak fix (16-Dec PM)
+# py-spy on the wedged daemon (9548) showed MainThread stuck in
+# Thread.start() -> fetch_stock_futures_derivatives -> fetch_option_chain_mcp,
+# with 5 orphaned cmd.exe children: workers blocked in readline() past
+# join-timeout never ran their finally-cleanup, leaking subprocesses until
+# thread creation itself stalled. Caller now kills on join-timeout.
+
+
+class _FakeProc:
+    """Popen stand-in whose stdout.readline blocks until terminated."""
+
+    def __init__(self):
+        import threading as _th
+        self._dead = _th.Event()
+        self.stdin = self
+        self.stdout = self
+        self.killed = False
+        self.terminated = False
+
+    def write(self, s):
+        pass
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self._dead.set()
+
+    def readline(self):
+        self._dead.wait(30)
+        return ""
+
+    def poll(self):
+        return 0 if self._dead.is_set() else None
+
+    def terminate(self):
+        self.terminated = True
+        self._dead.set()
+
+    def kill(self):
+        self.killed = True
+        self._dead.set()
+
+    def wait(self, timeout=None):
+        self._dead.wait(timeout or 3)
+        return 0
+
+
+def test_kill_proc_box_failsoft():
+    import kite_mcp_server as kms
+    kms._kill_proc_box([None], "x")            # no proc: no raise
+    kms._kill_proc_box([], "x")                # empty box: no raise
+    p = _FakeProc()
+    p._dead.set()                              # already exited
+    kms._kill_proc_box([p], "x")               # poll() not None: no-op
+    assert p.terminated is False
+    p2 = _FakeProc()
+    kms._kill_proc_box([p2], "x")              # live proc: terminated
+    assert p2.terminated is True
+
+
+def test_mcp_worker_timeout_kills_subprocess(monkeypatch):
+    """A worker wedged in readline() must not leak its subprocess: on
+    join-timeout the caller terminates it (the 16-Dec wedge shape)."""
+    import kite_mcp_server as kms
+    proc = _FakeProc()
+    seen = {}
+
+    def fake_popen(cmd, **kw):
+        seen["cmd"] = cmd
+        return proc
+
+    import subprocess as _sp
+    import shutil as _sh
+    monkeypatch.setattr(_sp, "Popen", fake_popen)
+    monkeypatch.setattr(_sh, "which", lambda x: "npx")
+    import time as _t
+    t0 = _t.time()
+    out = kms._call_remote_mcp_tool("https://example.invalid/mcp", "tool", {}, timeout=1)
+    elapsed = _t.time() - t0
+    assert out is None
+    assert elapsed < 10, f"call took {elapsed:.1f}s despite 1s timeout"
+    assert proc.terminated is True, "timed-out worker subprocess was leaked (never terminated)"
+
+
+def test_stock_derivatives_enrichment_deadline_cap(monkeypatch):
+    """Per-ticker chain enrichment must stop once the deadline passes
+    (the py-spy wedge site: fetch_stock_futures_derivatives:1249)."""
+    import kite_mcp_server as kms
+    monkeypatch.setattr(kms, "_query_kite_remote_mcp_raw",
+                        lambda *a, **k: {"NFO:RELIANCE26DECFUT": {"last_price": 1400.0, "oi": 100.0}})
+    def _chain(*a, **k):
+        # First call = expiry discovery (allowed); per-ticker enrichment
+        # calls must be capped by the deadline before reaching here.
+        if a and str(a[0]).upper() == "NIFTY":
+            return {"expiries": ["2026-12-29"]}
+        raise AssertionError("enrichment must be capped")
+    monkeypatch.setattr(kms, "fetch_option_chain_mcp", _chain)
+    import time as _t
+    out = kms.fetch_stock_futures_derivatives(
+        ["RELIANCE"], {"RELIANCE": 1390.0}, timeout=3, deadline_t0=_t.time() - 100)
+    assert "RELIANCE" in out and "stock_pcr" not in out["RELIANCE"]
+
+
 def test_no_format_timedelta_float_args():
     """Static sibling scan: no format_timedelta(...) call site may pass a
     .total_seconds() (float) expression directly."""

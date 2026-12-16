@@ -93,6 +93,42 @@ def read_mcp_bridge_data(max_age_sec: Optional[int] = 300) -> Optional[Dict[str,
 
 _CHAIN_CACHE: Dict[str, Dict[str, Any]] = {}
 
+def _kill_proc_box(proc_box, label: str = "") -> None:
+    """Terminate/kill the subprocess in a shared box (2026-12-16 leak fix).
+
+    Called by the *calling* thread after a worker join-timeout: the worker
+    may be blocked forever in stdout.readline() and never reach its own
+    finally-cleanup, leaking cmd.exe/node processes until Thread.start()
+    itself stalls under resource pressure (observed live 16-Dec). Killing
+    from here closes the pipe, readline() returns EOF, worker exits.
+    Fail-soft: never raises.
+    """
+    import subprocess as _sp
+    proc = proc_box[0] if proc_box else None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except (AttributeError, OSError):
+        return
+    try:
+        proc.terminate()
+    except (OSError, AttributeError):
+        pass
+    try:
+        proc.wait(timeout=3)
+        return
+    except _sp.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+        proc.wait(timeout=3)
+    except (OSError, AttributeError, _sp.TimeoutExpired):
+        pass
+    _logger.debug("killed timed-out MCP subprocess (%s)", label)
+
+
 def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = None, limit: int = 150, timeout: int = 5) -> Optional[Dict[str, Any]]:
     """
     Fetches the live canonical option chain directly from Kite Remote MCP.
@@ -123,6 +159,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
         return None
 
     chain_box = [None]
+    _proc_box = [None]  # 2026-12-16: shared so the caller can kill on join-timeout
 
     _kite_rate_limiter.acquire("kite_option_chain", timeout=5.0)
 
@@ -138,6 +175,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                 text=True,
                 shell=False
             )
+            _proc_box[0] = proc
 
             init_req = {
                 "jsonrpc": "2.0",
@@ -220,6 +258,12 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     t = threading.Thread(target=_chain_worker, daemon=True)
     t.start()
     t.join(timeout=min(timeout, 15))
+    # 2026-12-16 leak fix: worker stuck in readline() past join-timeout
+    # never reaches its finally cleanup -> leaked cmd.exe/node pile up
+    # (5 orphans observed; Thread.start then stalls). Kill from here:
+    # closing the pipe makes readline() return EOF and the worker exit.
+    if t.is_alive():
+        _kill_proc_box(_proc_box, "option_chain")
 
     _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": chain_box[0]}
     return chain_box[0]
@@ -352,6 +396,7 @@ def _call_remote_mcp_tool(
         return None
 
     result_box: List[Optional[Dict[str, Any]]] = [None]
+    _proc_box = [None]  # 2026-12-16 leak fix: caller-side kill on join-timeout
 
     def _worker():
         proc = None
@@ -365,6 +410,7 @@ def _call_remote_mcp_tool(
                 text=True,
                 shell=False
             )
+            _proc_box[0] = proc
             init_req = {
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -419,6 +465,8 @@ def _call_remote_mcp_tool(
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
     t.join(timeout=timeout)
+    if t.is_alive():
+        _kill_proc_box(_proc_box, client_name)
     return result_box[0]
 
 
@@ -835,6 +883,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
         return {}
 
     result_box: Dict[str, Any] = {}
+    _proc_box = [None]  # 2026-12-16 leak fix: caller-side kill on join-timeout
 
     def _worker():
         proc = None
@@ -848,6 +897,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
                 text=True,
                 shell=False
             )
+            _proc_box[0] = proc
 
             init_req = {
                 "jsonrpc": "2.0",
@@ -922,6 +972,8 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
     t.join(timeout=min(timeout, 15))
+    if t.is_alive():
+        _kill_proc_box(_proc_box, "kite_raw")
     return result_box
 
 
@@ -1171,7 +1223,8 @@ def fetch_forward_horizon_chains(
 def fetch_stock_futures_derivatives(
     tickers: List[str],
     spot_map: Dict[str, float],
-    timeout: int = 12
+    timeout: int = 12,
+    deadline_t0: Optional[float] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Batch-fetches live NFO near-month Futures quotes (LTP, OI, oi_day_low) for F&O-listed stocks
@@ -1244,8 +1297,14 @@ def fetch_stock_futures_derivatives(
             "fut_oi_delta": round(fut_oi - oi_low, 2),
             "day_change_pct": day_chg_pct,
         }
-        # Optional non-blocking per-stock Options OI (PCR + Put/Call Wall) when available
+        # Optional non-blocking per-stock Options OI (PCR + Put/Call Wall) when available.
+        # 2026-12-16: each fetch cold-spawns npx (~7s); unbounded per-ticker
+        # enrichment once wedged the daemon (Thread.start stall under leaked
+        # subprocess pressure). Cap by deadline + attempt count.
         try:
+            if deadline_t0 is not None and (time.time() - deadline_t0) > 45:
+                out[t] = entry
+                continue
             opt_ch = fetch_option_chain_mcp(t, expiry=exp_date_str, limit=5, timeout=3)
             s_map = opt_ch.get("strike_map") if isinstance(opt_ch, dict) else None
             if s_map:

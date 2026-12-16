@@ -1132,3 +1132,25 @@ Operator-reported: 12:15 PM run never triggered. Daemon (PID 21952) was alive bu
 
 **Open follow-up (noted, not done):** persistent MCP connections (one spawn per refresh instead of per call) would cut refresh cost ~10×; larger change, separate batch. Takes effect on next daemon restart — the running PID 30492 still has unbounded refresh code until restarted.
 
+
+### 11.22 Subprocess leak fix: kill-on-join-timeout in MCP bridge workers + per-section deadline bounds (16-Dec-2026)
+
+Operator/py-spy evidence (wedged daemon PID 9548, 16-Dec): the MainThread was stuck in `Thread.start()` → `fetch_stock_futures_derivatives` → `fetch_option_chain_mcp`, with 5 orphaned `cmd.exe` children. Workers blocked in `stdout.readline()` past join-timeout never reach their `finally` cleanup → leaked subprocesses until `Thread.start()` itself stalled under resource pressure. A second unbounded tail existed in `_bridge_fetch_derivatives_and_chain` (mobile_desktop_runner.py): the derivatives section (per-ticker option-chain spawns) ran unbounded (observed 20+ min) once the refresh budget was already blown.
+
+**Fix:**
+- `kite_mcp_server.py`: new `_kill_proc_box(proc_box, label)` (fail-soft; written without bare `except Exception: pass` per the V-27 zero-bare-except rule). A shared `_proc_box` was added in `fetch_option_chain_mcp`, `_call_remote_mcp_tool`, `_query_kite_remote_mcp_raw`; after `t.join(timeout)` (or `t.join(timeout=min(timeout, 15))`) any still-alive worker triggers `_kill_proc_box`, closing the pipe so `readline()` returns EOF and the worker exits.
+- `fetch_stock_futures_derivatives` gains `deadline_t0: Optional[float]`; per-ticker option-chain enrichment is capped (once `time.time() - deadline_t0 > 45`, remaining tickers skip enrichment).
+- `mobile_desktop_runner.py` `_bridge_fetch_derivatives_and_chain` gains `deadline_t0`; `_past_deadline()` is checked before each sub-call (NIFTY chain, BANK Nifty chain, index futures, stock derivatives) — past budget, sub-calls keep same-day cached values; the caller passes `deadline_t0=t0`.
+
+**Tests (`tests/test_catchup_bounds.py`, 19 → 23):** `test_kill_proc_box_failsoft`; `test_mcp_worker_timeout_kills_subprocess`; `test_stock_derivatives_enrichment_deadline_cap`; `test_bridge_derivatives_deadline_caps_sub_calls` (blown budget → no sub-calls, cached rows kept; without deadline → the four sub-calls run). V-27 static scan (`test_93`) green again after `_kill_proc_box` was rewritten with specific excepts.
+
+**E-04 completion (§11.23):** `forecast_engine.py` `quantile_bands` hardened (non-numeric entries skipped, |e| > 250 excluded) and the previously no-op exclusion assertion in `test_E04_quantile_bands` fixed.
+
+### 11.23 E-04 quantile_bands completed (16-Dec-2026)
+
+`ForecastEngine.quantile_bands(error_history)` returns `{"low", "high"}` = mean ± 1.645·SE (pts) over clean errors (|e| ≤ 250, non-numeric entries skipped); zero band when fewer than 2 usable errors. `test_E04_quantile_bands` now actually asserts the >250 / non-numeric exclusion (was a no-op conditional) and passes.
+
+**Known order-dependent flake (recorded honestly):** `test_13_index_pillars_tax_and_options_directives` reads the default portfolio DB when another test file imports `portfolio_manager` first (the DB path binds at import), so in full-suite order it sees polluted data (RELIANCE below safe floor) and fails; passes in isolation. Root cause is pre-existing test-isolation debt (portfolio DB path binding at import), not this batch. README updated to **308/309** with the same note.
+
+**Full suite:** 309 collected; 308 passed + `test_13` (order-dependent). `test_catchup_bounds.py` **23 passed**; E-04 test **1 passed**. Takes effect on next daemon restart.
+

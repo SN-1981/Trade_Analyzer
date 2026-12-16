@@ -441,11 +441,23 @@ def _bridge_fetch_derivatives_and_chain(
     existing_data: Dict[str, Any],
     same_day_fn,
     bnifty: Optional[float] = None,
+    deadline_t0: Optional[float] = None,
 ) -> tuple:
-    """V-28 / ENH-13: Fetches live NIFTY & BANKNIFTY option chain OI matrices, index futures, and stock F&O derivatives."""
+    """V-28 / ENH-13: Fetches live NIFTY & BANKNIFTY option chain OI matrices, index futures, and stock F&O derivatives.
+
+    2026-12-16: deadline_t0 (refresh start, time.time()) bounds the whole
+    section -- checked before each sub-call; past budget the remaining
+    sub-calls keep same-day cached values instead of running unbounded
+    (this section once consumed 20+ minutes via per-ticker chain spawns).
+    """
+    def _past_deadline() -> bool:
+        return deadline_t0 is not None and _bridge_over_budget(deadline_t0)
+
     option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
     fresh_chain = []
     try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before NIFTY chain")
         from kite_mcp_server import fetch_nifty_option_chain_with_oi
         fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
         if fresh_chain:
@@ -463,7 +475,7 @@ def _bridge_fetch_derivatives_and_chain(
 
     bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
     fresh_bn_chain = []
-    if bnifty and float(bnifty) > 0:
+    if bnifty and float(bnifty) > 0 and not _past_deadline():
         try:
             from kite_mcp_server import fetch_index_option_chain_with_oi
             fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
@@ -485,6 +497,8 @@ def _bridge_fetch_derivatives_and_chain(
         if same_day_fn("indices") and _fk in existing_data:
             index_futs[_fk] = existing_data[_fk]
     try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before index futures")
         from kite_mcp_server import fetch_index_futures_quotes
         fresh_futs = fetch_index_futures_quotes(timeout=8)
         if fresh_futs:
@@ -495,8 +509,10 @@ def _bridge_fetch_derivatives_and_chain(
     stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
     fresh_sderiv = {}
     try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before stock derivatives")
         from kite_mcp_server import fetch_stock_futures_derivatives
-        fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10)
+        fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10, deadline_t0=deadline_t0)
         if fresh_sderiv:
             prev_sd = stock_deriv_map or {}
             for t_sym, sd_row in fresh_sderiv.items():
@@ -697,7 +713,7 @@ def refresh_mcp_bridge() -> bool:
             )
         else:
             _deriv_res = _bridge_fetch_derivatives_and_chain(
-                nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty,
+                nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty, deadline_t0=t0,
             )
         option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _deriv_res[:4]
         bn_chain_rows = _deriv_res[4] if len(_deriv_res) > 4 else []
