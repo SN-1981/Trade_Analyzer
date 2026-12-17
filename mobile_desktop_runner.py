@@ -4481,247 +4481,265 @@ def run_scheduler_loop():
     bridge_refreshed_for = None       # tracks which next_dt we've already refreshed the MCP bridge for
 
     while True:
-        now_ist = get_ist_now()
-        current_date_str = now_ist.strftime("%Y-%m-%d")
-        current_time_str = now_ist.strftime("%H:%M")
-        today_str = current_date_str  # V-62: keeps state-file key in sync with the current IST day
+        try:
+            now_ist = get_ist_now()
+            current_date_str = now_ist.strftime("%Y-%m-%d")
+            current_time_str = now_ist.strftime("%H:%M")
+            today_str = current_date_str  # V-62: keeps state-file key in sync with the current IST day
 
-        # Day rollover reset / Initial process startup
-        if current_date_str != last_day_checked:
-            is_initial_start = (last_day_checked is None)
-            last_day_checked = current_date_str
-            approaching_event_logged = None
-            bridge_refreshed_for = None
-            is_trade_day, reason = evaluate_market_calendar(now_ist)
-            log_telemetry("CALENDAR_RESET", f"Date: {current_date_str} ({now_ist.strftime('%A')}) | Market Status: {reason}")
+            # Day rollover reset / Initial process startup
+            if current_date_str != last_day_checked:
+                is_initial_start = (last_day_checked is None)
+                last_day_checked = current_date_str
+                approaching_event_logged = None
+                bridge_refreshed_for = None
+                is_trade_day, reason = evaluate_market_calendar(now_ist)
+                log_telemetry("CALENDAR_RESET", f"Date: {current_date_str} ({now_ist.strftime('%A')}) | Market Status: {reason}")
 
-            now_m = now_ist.hour * 60 + now_ist.minute
-            # Intraday slices only run before 4:30 PM IST;
-            # after that the day's interval schedule is done.
-            if is_initial_start:
-                # Load persisted executed milestones from state file
-                executed_today = load_executed_milestones(today_str)
+                now_m = now_ist.hour * 60 + now_ist.minute
+                # Intraday slices only run before 4:30 PM IST;
+                # after that the day's interval schedule is done.
+                if is_initial_start:
+                    # Load persisted executed milestones from state file
+                    executed_today = load_executed_milestones(today_str)
 
-                # Seed with milestones that have already elapsed today (more than 2 min ago)
-                # so mid-day launches don't burst-replay the entire morning's intervals.
-                # Intraday slices only run before 4:30 PM IST; skip seeding after that.
-                if now_m <= 16 * 60 + 30:
-                    for trigger_hm, idx, tag in MASTER_TIMETABLE:
-                        if not is_runnable_milestone(tag):
-                            continue
-                        t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
-                        trigger_minutes = t_h * 60 + t_m
-                        if trigger_minutes < now_m - 2:
-                            executed_today.add(tag)
-                    if executed_today:
-                        log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
-
-                # V-62: catch up missed critical milestones on startup.
-                # 2026-12-16: bounded by CRITICAL_CATCHUP_GRACE_MINUTES -- a
-                # daemon started 97m late (15-Dec 22:22) must NOT fire the
-                # 20:45 overnight run; the slot is marked executed instead
-                # so the now>=trigger latch below cannot fire it either.
-                now = get_ist_now()
-                today_date = now.date()
-                now_minutes = now.hour * 60 + now.minute
-
-                # Weekend gate: only run catch-up on trading days
-                if not is_trading_day(now):
-                    log_telemetry("CATCHUP SKIPPED", f"Today ({today_date}) is not a trading day; skipping catch-up")
-                else:
-                    current_time = now.strftime("%I:%M %p")
-                    for trigger_hm, idx, tag in MASTER_TIMETABLE:
-                        if tag in CRITICAL_TAGS and tag not in executed_today:
+                    # Seed with milestones that have already elapsed today (more than 2 min ago)
+                    # so mid-day launches don't burst-replay the entire morning's intervals.
+                    # Intraday slices only run before 4:30 PM IST; skip seeding after that.
+                    if now_m <= 16 * 60 + 30:
+                        for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                            if not is_runnable_milestone(tag):
+                                continue
                             t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
                             trigger_minutes = t_h * 60 + t_m
-
-                            if trigger_minutes < now_minutes and not _critical_catchup_still_valid(trigger_hm, now_minutes):
+                            if trigger_minutes < now_m - 2:
                                 executed_today.add(tag)
-                                save_executed_milestones(today_str, executed_today)
-                                log_telemetry(
-                                    "CATCHUP SKIPPED",
-                                    f"{tag} missed by >{CRITICAL_CATCHUP_GRACE_MINUTES}m "
-                                    f"(now {now_minutes//60:02d}:{now_minutes%60:02d}); "
-                                    "marked done for today -- next critical slot / tomorrow instead",
-                                    level="WARN",
-                                )
-                                continue
+                        if executed_today:
+                            log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
 
-                            if trigger_minutes < now_minutes:
-                                log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
-                                try:
-                                    run_interval(idx, tag)
+                    # V-62: catch up missed critical milestones on startup.
+                    # 2026-12-16: bounded by CRITICAL_CATCHUP_GRACE_MINUTES -- a
+                    # daemon started 97m late (15-Dec 22:22) must NOT fire the
+                    # 20:45 overnight run; the slot is marked executed instead
+                    # so the now>=trigger latch below cannot fire it either.
+                    now = get_ist_now()
+                    today_date = now.date()
+                    now_minutes = now.hour * 60 + now.minute
+
+                    # Weekend gate: only run catch-up on trading days
+                    if not is_trading_day(now):
+                        log_telemetry("CATCHUP SKIPPED", f"Today ({today_date}) is not a trading day; skipping catch-up")
+                    else:
+                        current_time = now.strftime("%I:%M %p")
+                        for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                            if tag in CRITICAL_TAGS and tag not in executed_today:
+                                t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                                trigger_minutes = t_h * 60 + t_m
+
+                                if trigger_minutes < now_minutes and not _critical_catchup_still_valid(trigger_hm, now_minutes):
                                     executed_today.add(tag)
                                     save_executed_milestones(today_str, executed_today)
-                                    log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
-                                except Exception as exc:
-                                    log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
-                                    # Mark as attempted to avoid infinite retry
-                                    executed_today.add(tag)
-                                    save_executed_milestones(today_str, executed_today)
-            else:
-                executed_today.clear()
+                                    log_telemetry(
+                                        "CATCHUP SKIPPED",
+                                        f"{tag} missed by >{CRITICAL_CATCHUP_GRACE_MINUTES}m "
+                                        f"(now {now_minutes//60:02d}:{now_minutes%60:02d}); "
+                                        "marked done for today -- next critical slot / tomorrow instead",
+                                        level="WARN",
+                                    )
+                                    continue
 
-        trading_day, session_desc = evaluate_market_calendar(now_ist)
-
-        # Resume/staleness guard (2026-12-11): if the loop was suspended or
-        # otherwise stalled, skip stale non-critical slices instead of
-        # bursting through them hours late (critical tags still run).
-        # 2026-12-16: critical tags past their catch-up grace are skipped
-        # too (same bound as startup), persisted so the latch cannot fire.
-        if trading_day:
-            _stale_skips = _stale_noncritical_slices_to_skip(now_ist, executed_today)
-            if _stale_skips:
-                executed_today.update(_stale_skips)
-                save_executed_milestones(today_str, executed_today)
-                approaching_event_logged = None
-                bridge_refreshed_for = None
-                log_telemetry(
-                    "RESUME_SKIP",
-                    f"Skipped {len(_stale_skips)} stale non-critical slice(s) elapsed "
-                    f">{_STALE_SLICE_GRACE_MINUTES}m ago: {', '.join(_stale_skips)}. "
-                    "Resuming at next timely trigger (critical milestones still run).",
-                    level="WARN",
-                )
-            _crit_skips = [
-                tag for trigger_hm, _idx, tag in MASTER_TIMETABLE
-                if tag in CRITICAL_TAGS and tag not in executed_today
-                and _critical_trigger_elapsed(trigger_hm, now_ist)
-                and not _critical_catchup_still_valid(trigger_hm, now_ist.hour * 60 + now_ist.minute)
-            ]
-            if _crit_skips:
-                executed_today.update(_crit_skips)
-                save_executed_milestones(today_str, executed_today)
-                approaching_event_logged = None
-                bridge_refreshed_for = None
-                log_telemetry(
-                    "CATCHUP SKIPPED",
-                    f"Critical milestone(s) past catch-up grace "
-                    f"(>{CRITICAL_CATCHUP_GRACE_MINUTES}m): {', '.join(_crit_skips)}; "
-                    "marked done for today.",
-                    level="WARN",
-                )
-
-        # H1: Trigger on now >= scheduled time (not exact-minute == match) to avoid missed ticks.
-        # Comparison uses total minutes since midnight so a brief sleep overrun never skips a run.
-        now_minutes = now_ist.hour * 60 + now_ist.minute
-        if trading_day:
-            for trigger_hm, idx, tag in MASTER_TIMETABLE:
-                t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
-                trigger_minutes = t_h * 60 + t_m
-                if (now_minutes >= trigger_minutes and tag not in executed_today) and is_runnable_milestone(tag):
-                    log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
-                    try:
-                        run_interval(idx, tag)
-                        executed_today.add(tag)
-                        save_executed_milestones(today_str, executed_today)
-                        consecutive_failures = 0
-                        last_alert_level = "SUCCESS"
-                        log_telemetry(f"INTERVAL OK", f"{tag} completed successfully")
-                    except Exception as exc:
-                        consecutive_failures += 1
-                        last_alert_level = "WARN" if consecutive_failures >= 2 else "INFO"
-                        log_telemetry(f"RUN FAILED [{last_alert_level}]", f"interval {tag}: {exc}")
-                        # Still mark as attempted so we don't keep retrying the same failed interval
-                        executed_today.add(tag)
-                        save_executed_milestones(today_str, executed_today)
-                        if consecutive_failures >= 2:
-                            dispatch_native_alert(
-                                f"TRADING RUN FAILED ({consecutive_failures}x): {tag} at {current_time_str} — {exc}",
-                                title="SuTrAna Runner Alert",
-                            )
-                    n_dt, n_desc, n_delta = get_next_scheduled_event(get_ist_now())
-                    if n_delta:
-                        log_telemetry("NEXT_SCHEDULED", f"Next Interval: {n_desc} in {format_timedelta(n_delta)}")
-
-        # Calculate time until next scheduled event
-        now_ist = get_ist_now()
-        next_dt, next_desc, next_delta = get_next_scheduled_event(now_ist)
-        delta_str = format_timedelta(next_delta) if next_delta else "N/A"
-        seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
-
-        _now_min = now_ist.hour * 60 + now_ist.minute
-        if not is_trading_day:
-            status_tag = "CLOSED_STANDBY"
-        elif _now_min < 9 * 60 + 2:
-            status_tag = "PRE_OPEN"
-        elif _now_min <= 16 * 60 + 30:
-            status_tag = "OPEN_REGULAR"
-        elif _now_min < 20 * 60 + 45:
-            status_tag = "POST_CLOSE"
-        else:
-            status_tag = "AFTER_HOURS"
-
-        if seconds_until_next > 120:
-            # More than 120 seconds away: sleep 30 seconds. Sparse heartbeat
-            # every ~15 min (protocol 2026-12-11): a long pre-open/overnight
-            # wait must stay distinguishable from a hang (the 07:17->12:38
-            # suspend was invisible). <60s/<120s branches heartbeat as before.
-            _now_mono = time.monotonic()
-            if _now_mono - _last_sparse_hb >= 900:
-                _last_sparse_hb = _now_mono
-                log_telemetry(
-                    "HEARTBEAT",
-                    f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {delta_str})",
-                )
-            # Periodic stale-data refresh: if mcp_live_feed.json is older than
-            # 90 minutes during a trading day, re-refresh proactively so the
-            # forecast engine never starts from an overnight-stale snapshot.
-            # Intraday-hours only: after 04:30 PM the 08:45 PM pre-warm (~20:43)
-            # is the refresh point; evening proactive refreshes are wasted MCP calls.
-            if is_trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
-                try:
-                    bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
-                    if bridge_data is None:
-                        log_telemetry("MCP_BRIDGE", "mcp_live_feed.json stale (>90 min) — proactive background refresh...", level="INFO")
-                        refresh_mcp_bridge()
-                except (OSError, json.JSONDecodeError, ValueError) as _e:
-                    _logger.debug("stale bridge check skipped: %s", _e)
-            # V-68: a proactive refresh above can consume most of the remaining
-            # window; recompute and never sleep past the trigger boundary.
-            _remaining_now = max(0.0, (get_next_scheduled_event(get_ist_now())[0] - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
-            time.sleep(_scheduler_sleep_seconds(_remaining_now, 30))
-
-        elif seconds_until_next >= 60:
-            # 60-120 seconds away: APPROACHING window
-            # 1. Fire MCP bridge & connection refresh ONCE per upcoming event (on a trading day).
-            # 2026-12-16: only pre-warm if the refresh budget can fit before
-            # the trigger -- a 117s refresh starting at T-120s consumed the
-            # 12:15 slot entirely (the latch runs after this branch). Past
-            # the point of fit, skip straight to the capped countdown; the
-            # in-interval ingest uses the bridge as-is (JIT freshness rule).
-            if is_trading_day and bridge_refreshed_for != next_dt:
-                bridge_refreshed_for = next_dt
-                if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
-                    log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
-                    mcp_connector.refresh_connections(logger=log_telemetry)
-                    refresh_mcp_bridge()
+                                if trigger_minutes < now_minutes:
+                                    log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
+                                    try:
+                                        run_interval(idx, tag)
+                                        executed_today.add(tag)
+                                        save_executed_milestones(today_str, executed_today)
+                                        log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
+                                    except Exception as exc:
+                                        log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
+                                        # Mark as attempted to avoid infinite retry
+                                        executed_today.add(tag)
+                                        save_executed_milestones(today_str, executed_today)
                 else:
-                    log_telemetry("MCP_BRIDGE", f"Skipping pre-warm for {next_desc}: only {int(seconds_until_next)}s to trigger (budget {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); countdown continues.", level="WARN")
+                    executed_today.clear()
 
-            # 2. Print single APPROACHING heartbeat ONCE per upcoming event.
-            # V-68: recompute the countdown AFTER the (possibly ~90s) pre-warm —
-            # the loop-top delta is stale by the refresh duration (15-Dec 13:15
-            # logged "in 1m 36s" at 13:14:58, i.e. 2s before the trigger).
-            _now_after_prewarm = get_ist_now()
-            # timedelta (not float seconds): format_timedelta expects a duration;
-            # the sleep helper takes the float view via .total_seconds().
-            _remaining_after = (next_dt - _now_after_prewarm) if next_dt else timedelta(seconds=seconds_until_next)
-            if approaching_event_logged != next_dt:
-                approaching_event_logged = next_dt
-                heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {format_timedelta(_remaining_after)})"
+            trading_day, session_desc = evaluate_market_calendar(now_ist)
+
+            # Resume/staleness guard (2026-12-11): if the loop was suspended or
+            # otherwise stalled, skip stale non-critical slices instead of
+            # bursting through them hours late (critical tags still run).
+            # 2026-12-16: critical tags past their catch-up grace are skipped
+            # too (same bound as startup), persisted so the latch cannot fire.
+            if trading_day:
+                _stale_skips = _stale_noncritical_slices_to_skip(now_ist, executed_today)
+                if _stale_skips:
+                    executed_today.update(_stale_skips)
+                    save_executed_milestones(today_str, executed_today)
+                    approaching_event_logged = None
+                    bridge_refreshed_for = None
+                    log_telemetry(
+                        "RESUME_SKIP",
+                        f"Skipped {len(_stale_skips)} stale non-critical slice(s) elapsed "
+                        f">{_STALE_SLICE_GRACE_MINUTES}m ago: {', '.join(_stale_skips)}. "
+                        "Resuming at next timely trigger (critical milestones still run).",
+                        level="WARN",
+                    )
+                _crit_skips = [
+                    tag for trigger_hm, _idx, tag in MASTER_TIMETABLE
+                    if tag in CRITICAL_TAGS and tag not in executed_today
+                    and _critical_trigger_elapsed(trigger_hm, now_ist)
+                    and not _critical_catchup_still_valid(trigger_hm, now_ist.hour * 60 + now_ist.minute)
+                ]
+                if _crit_skips:
+                    executed_today.update(_crit_skips)
+                    save_executed_milestones(today_str, executed_today)
+                    approaching_event_logged = None
+                    bridge_refreshed_for = None
+                    log_telemetry(
+                        "CATCHUP SKIPPED",
+                        f"Critical milestone(s) past catch-up grace "
+                        f"(>{CRITICAL_CATCHUP_GRACE_MINUTES}m): {', '.join(_crit_skips)}; "
+                        "marked done for today.",
+                        level="WARN",
+                    )
+
+            # H1: Trigger on now >= scheduled time (not exact-minute == match) to avoid missed ticks.
+            # Comparison uses total minutes since midnight so a brief sleep overrun never skips a run.
+            now_minutes = now_ist.hour * 60 + now_ist.minute
+            if trading_day:
+                for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                    t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                    trigger_minutes = t_h * 60 + t_m
+                    if (now_minutes >= trigger_minutes and tag not in executed_today) and is_runnable_milestone(tag):
+                        log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
+                        try:
+                            run_interval(idx, tag)
+                            executed_today.add(tag)
+                            save_executed_milestones(today_str, executed_today)
+                            consecutive_failures = 0
+                            last_alert_level = "SUCCESS"
+                            log_telemetry(f"INTERVAL OK", f"{tag} completed successfully")
+                        except Exception as exc:
+                            consecutive_failures += 1
+                            last_alert_level = "WARN" if consecutive_failures >= 2 else "INFO"
+                            log_telemetry(f"RUN FAILED [{last_alert_level}]", f"interval {tag}: {exc}")
+                            # Still mark as attempted so we don't keep retrying the same failed interval
+                            executed_today.add(tag)
+                            save_executed_milestones(today_str, executed_today)
+                            if consecutive_failures >= 2:
+                                dispatch_native_alert(
+                                    f"TRADING RUN FAILED ({consecutive_failures}x): {tag} at {current_time_str} — {exc}",
+                                    title="SuTrAna Runner Alert",
+                                )
+                        n_dt, n_desc, n_delta = get_next_scheduled_event(get_ist_now())
+                        if n_delta:
+                            log_telemetry("NEXT_SCHEDULED", f"Next Interval: {n_desc} in {format_timedelta(n_delta)}")
+
+            # Calculate time until next scheduled event
+            now_ist = get_ist_now()
+            next_dt, next_desc, next_delta = get_next_scheduled_event(now_ist)
+            delta_str = format_timedelta(next_delta) if next_delta else "N/A"
+            seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
+
+            _now_min = now_ist.hour * 60 + now_ist.minute
+            if not is_trading_day:
+                status_tag = "CLOSED_STANDBY"
+            elif _now_min < 9 * 60 + 2:
+                status_tag = "PRE_OPEN"
+            elif _now_min <= 16 * 60 + 30:
+                status_tag = "OPEN_REGULAR"
+            elif _now_min < 20 * 60 + 45:
+                status_tag = "POST_CLOSE"
+            else:
+                status_tag = "AFTER_HOURS"
+
+            if seconds_until_next > 120:
+                # More than 120 seconds away: sleep 30 seconds. Sparse heartbeat
+                # every ~15 min (protocol 2026-12-11): a long pre-open/overnight
+                # wait must stay distinguishable from a hang (the 07:17->12:38
+                # suspend was invisible). <60s/<120s branches heartbeat as before.
+                _now_mono = time.monotonic()
+                if _now_mono - _last_sparse_hb >= 900:
+                    _last_sparse_hb = _now_mono
+                    log_telemetry(
+                        "HEARTBEAT",
+                        f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {delta_str})",
+                    )
+                # Periodic stale-data refresh: if mcp_live_feed.json is older than
+                # 90 minutes during a trading day, re-refresh proactively so the
+                # forecast engine never starts from an overnight-stale snapshot.
+                # Intraday-hours only: after 04:30 PM the 08:45 PM pre-warm (~20:43)
+                # is the refresh point; evening proactive refreshes are wasted MCP calls.
+                if is_trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
+                    try:
+                        bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
+                        if bridge_data is None:
+                            log_telemetry("MCP_BRIDGE", "mcp_live_feed.json stale (>90 min) — proactive background refresh...", level="INFO")
+                            refresh_mcp_bridge()
+                    except (OSError, json.JSONDecodeError, ValueError) as _e:
+                        _logger.debug("stale bridge check skipped: %s", _e)
+                # V-68: a proactive refresh above can consume most of the remaining
+                # window; recompute and never sleep past the trigger boundary.
+                _remaining_now = max(0.0, (get_next_scheduled_event(get_ist_now())[0] - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
+                time.sleep(_scheduler_sleep_seconds(_remaining_now, 30))
+
+            elif seconds_until_next >= 60:
+                # 60-120 seconds away: APPROACHING window
+                # 1. Fire MCP bridge & connection refresh ONCE per upcoming event (on a trading day).
+                # 2026-12-16: only pre-warm if the refresh budget can fit before
+                # the trigger -- a 117s refresh starting at T-120s consumed the
+                # 12:15 slot entirely (the latch runs after this branch). Past
+                # the point of fit, skip straight to the capped countdown; the
+                # in-interval ingest uses the bridge as-is (JIT freshness rule).
+                if is_trading_day and bridge_refreshed_for != next_dt:
+                    bridge_refreshed_for = next_dt
+                    if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
+                        log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
+                        mcp_connector.refresh_connections(logger=log_telemetry)
+                        refresh_mcp_bridge()
+                    else:
+                        log_telemetry("MCP_BRIDGE", f"Skipping pre-warm for {next_desc}: only {int(seconds_until_next)}s to trigger (budget {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); countdown continues.", level="WARN")
+
+                # 2. Print single APPROACHING heartbeat ONCE per upcoming event.
+                # V-68: recompute the countdown AFTER the (possibly ~90s) pre-warm —
+                # the loop-top delta is stale by the refresh duration (15-Dec 13:15
+                # logged "in 1m 36s" at 13:14:58, i.e. 2s before the trigger).
+                _now_after_prewarm = get_ist_now()
+                # timedelta (not float seconds): format_timedelta expects a duration;
+                # the sleep helper takes the float view via .total_seconds().
+                _remaining_after = (next_dt - _now_after_prewarm) if next_dt else timedelta(seconds=seconds_until_next)
+                if approaching_event_logged != next_dt:
+                    approaching_event_logged = next_dt
+                    heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {format_timedelta(_remaining_after)})"
+                    log_telemetry("HEARTBEAT", heartbeat_msg)
+
+                time.sleep(_scheduler_sleep_seconds(_remaining_after.total_seconds(), 10))
+
+            else:
+                # Under 60 seconds away: print countdown heartbeat every 5 seconds.
+                # V-68: cap the sleep at the trigger so the latch pass lands on the
+                # trigger minute instead of up to 5s past it.
+                _remaining_now = max(timedelta(0), (next_dt - get_ist_now())) if next_dt else timedelta(seconds=seconds_until_next)
+                heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {format_timedelta(_remaining_now)})"
                 log_telemetry("HEARTBEAT", heartbeat_msg)
+                time.sleep(_scheduler_sleep_seconds(_remaining_now.total_seconds(), 5))
+        except Exception as exc:
+            # Scheduler loop crash guard: log full traceback, back off, and continue.
+            # Never let an unhandled exception kill the daemon.
+            import traceback
+            log_telemetry(
+                "SCHEDULER_LOOP_ERROR",
+                f"Unhandled exception in scheduler loop: {exc}\n{traceback.format_exc()}",
+                level="ERROR"
+            )
+            consecutive_failures += 1
+            if consecutive_failures >= 3:
+                dispatch_native_alert(
+                    f"SCHEDULER LOOP ERROR ({consecutive_failures}x): {exc}",
+                    title="SuTrAna Runner Alert"
+                )
+            time.sleep(5)  # brief backoff before retrying
 
-            time.sleep(_scheduler_sleep_seconds(_remaining_after.total_seconds(), 10))
-
-        else:
-            # Under 60 seconds away: print countdown heartbeat every 5 seconds.
-            # V-68: cap the sleep at the trigger so the latch pass lands on the
-            # trigger minute instead of up to 5s past it.
-            _remaining_now = max(timedelta(0), (next_dt - get_ist_now())) if next_dt else timedelta(seconds=seconds_until_next)
-            heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {format_timedelta(_remaining_now)})"
-            log_telemetry("HEARTBEAT", heartbeat_msg)
-            time.sleep(_scheduler_sleep_seconds(_remaining_now.total_seconds(), 5))
 
 def _is_pid_running(pid: int) -> bool:
     """Return True if a process with `pid` is currently alive."""
