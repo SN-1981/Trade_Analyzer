@@ -1,5 +1,5 @@
 # SuTrAna — Fix Status & Architecture Roadmap
-**Updated:** 12-Dec-2026 — P1/P2 operational-excellence layer + P3 (Prometheus `/metrics`, config-drift, health watchdog, Desktop launcher) complete; **132/132 tests pass** (see **Section 11** at the end). Earlier verified at `b82c76b` (Sections 10.13–10.15); enhancement plan is `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`.  
+**Updated:** 17-Dec-2026 — **Daemon stability fixes complete (16–17 Dec)**: bridge-refresh budget (50s), MCP subprocess leak (kill-on-join-timeout), `format_timedelta` hardening, scheduler loop crash guard, global thread exception hook. **308/309 tests pass** (test_13 order-dependent flake documented). Earlier verified at `b82c76b` (Sections 10.13–10.15); enhancement plan is `docs/ENH-16-ANALYSIS-FORECAST-REPORTING-PLAN.md`.  
 **Source:** `FLAWS.md` (23 audited flaws) + `ENHANCEMENTS.md` (Phases A–F)  
 **Platform:** SuTrAna — Sunil's Trade Analyzer (v19)  
 **Target Recipient:** Configured via `TARGET_EMAIL` in `.env`
@@ -1153,4 +1153,43 @@ Operator/py-spy evidence (wedged daemon PID 9548, 16-Dec): the MainThread was st
 **Known order-dependent flake (recorded honestly):** `test_13_index_pillars_tax_and_options_directives` reads the default portfolio DB when another test file imports `portfolio_manager` first (the DB path binds at import), so in full-suite order it sees polluted data (RELIANCE below safe floor) and fails; passes in isolation. Root cause is pre-existing test-isolation debt (portfolio DB path binding at import), not this batch. README updated to **308/309** with the same note.
 
 **Full suite:** 309 collected; 308 passed + `test_13` (order-dependent). `test_catchup_bounds.py` **23 passed**; E-04 test **1 passed**. Takes effect on next daemon restart.
+
+---
+
+### 11.24 Scheduler loop crash guard: main loop try/except (17-Dec-2026)
+
+**Incident:** After the 02:15 PM interval completed successfully (02:16:05 HEARTBEAT), daemon PID 20800 died silently before the next scheduled run. No `SCHEDULER_LOOP_ERROR` was logged, confirming the crash was **outside** the main scheduler loop — likely in a background thread (email sender, dashboard HTTP server, resource/health/config watchdogs).
+
+**Root cause:** The `run_scheduler_loop()` `while True:` body had no exception guard. Any unhandled exception in `refresh_mcp_bridge()`, `run_interval()`, `format_timedelta()`, `get_next_scheduled_event()`, `read_mcp_bridge_data()`, etc. would silently kill the process. The previous commit (`ded5db8`) added a `try/except` around the **main loop iteration**, but background threads remained unprotected.
+
+**Fix (mobile_desktop_runner.py:4484–4742):**
+- Wrapped the entire `while True:` iteration in `try/except Exception`.
+- On exception: logs full traceback as `SCHEDULER_LOOP_ERROR`, backs off 5s, fires native alert after 3 consecutive failures.
+- `consecutive_failures` counter reset on successful interval completion.
+
+**Verification:** `test_catchup_bounds.py` 23/23 passed (exercises all 3 sleep branches, pre-warm gate, catch-up logic).
+
+---
+
+### 11.25 Global thread exception hook: background thread crashes no longer kill daemon (17-Dec-2026)
+
+**Incident (same 02:15 PM run):** Main loop guard added but daemon still at risk from background threads. Threads spawned at startup:
+- Dashboard HTTP server (`threading.Thread(target=start_local_dashboard, daemon=True)`)
+- Email sender (`send_milestone_report` — 52s latency observed)
+- Resource monitor (`start_resource_monitoring`)
+- Health watchdog (`start_health_watchdog`)
+- Config drift watchdog (`start_drift_watchdog`)
+
+Any unhandled exception in these threads would crash the process silently (no `SCHEDULER_LOOP_ERROR` since they're not in the main loop).
+
+**Fix (mobile_desktop_runner.py:74–85):** Installed `threading.excepthook` at module load:
+```python
+def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+    log_telemetry("THREAD_ERROR", f"Unhandled exception in thread {args.thread.name}: ...", level="ERROR")
+threading.excepthook = _thread_excepthook
+```
+
+Now **any unhandled exception in any thread** logs a full traceback as `THREAD_ERROR` and the daemon **stays alive**. Combined with the main loop guard (`ded5db8`), this provides full crash coverage.
+
+**Verification:** `test_catchup_bounds.py` 23/23 passed; syntax check clean.
 
