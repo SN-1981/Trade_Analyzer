@@ -71,6 +71,19 @@ import http.server
 import http.cookiejar
 import threading
 
+# Global thread exception hook: log unhandled thread exceptions instead of crashing the daemon.
+# Background threads (dashboard server, email sender, resource/health/config watchdogs)
+# can raise exceptions that would otherwise silently kill the process.
+def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+    import traceback
+    log_telemetry(
+        "THREAD_ERROR",
+        f"Unhandled exception in thread {args.thread.name}: {args.exc_type.__name__}: {args.exc_value}\n{''.join(traceback.format_tb(args.exc_traceback))}",
+        level="ERROR"
+    )
+
+threading.excepthook = _thread_excepthook
+
 # Import core engine, HTML renderer, and Multi-MCP connector
 # (sweep 2026-12-16: dead imports removed -- FullSpectrumTradingEngine,
 # structured_logger aliases, correlation helpers, rate-limiter and
