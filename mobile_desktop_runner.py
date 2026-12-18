@@ -67,6 +67,7 @@ from email.mime.application import MIMEApplication
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from llm_market_analyst import LLMMarketAnalyst
+from report_html_renderer import fit_email_body  # SA-28 / P3: email body size budget
 import http.server
 import http.cookiejar
 import threading
@@ -171,6 +172,21 @@ CRITICAL_TAGS = {
     "04:30 PM",   # post-market settlement
     "08:45 PM",   # overnight macro / next-day forecast
 }
+
+# --- SA-28: first-failure alert tags (09:20 AM, 03:30 PM, 04:30 PM, 08:45 PM)
+# These milestones alert on the FIRST failure (not just after threshold)
+FIRST_FAILURE_ALERT_TAGS = {"09:20 AM", "03:30 PM", "04:30 PM", "08:45 PM"}
+
+
+def _should_alert_failure(tag: str, consecutive_failures: int) -> bool:
+    """True when a failed interval must raise a native alert.
+    
+    Alerts on:
+    - First failure for FIRST_FAILURE_ALERT_TAGS (09:20, 03:30, 04:30, 08:45)
+    - Any failure for CRITICAL_TAGS (04:30 PM, 08:45 PM)
+    - Second+ consecutive failure for any other tag
+    """
+    return consecutive_failures >= 2 or tag in CRITICAL_TAGS or tag in FIRST_FAILURE_ALERT_TAGS
 
 # 2026-12-16 bounded catch-up (15-Dec 22:22 incident): critical milestones
 # may catch up only within CRITICAL_CATCHUP_GRACE_MINUTES after their
@@ -1762,6 +1778,16 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
             html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
     elif _alert_text:
         html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
+
+    # SA-28 / P3: Apply email body size budget (fit_email_body keeps priority layer + footer, drops trailing <details>)
+    _body_before = len(html_body.encode("utf-8"))
+    html_body = fit_email_body(html_body)
+    if len(html_body.encode("utf-8")) < _body_before:
+        log_telemetry(
+            "EMAIL_BODY_TRIMMED",
+            f"HTML body {_body_before} -> {len(html_body.encode('utf-8'))} bytes (mail-client clip budget); full report remains attached.",
+            level="INFO",
+        )
 
     alt = MIMEMultipart("alternative")
     alt.attach(MIMEText(md_text, "plain", "utf-8"))
