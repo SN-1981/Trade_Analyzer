@@ -105,7 +105,7 @@ To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed 
 | `directive_presenter.py` | `present_stock_directive()` | Single stock-directive presenter (SA-02): one harvest threshold (`HARVEST_TARGET_PROGRESS_PCT=70.0`) shared by all surfaces; missing callout metadata renders `n/a` (SA-25). |
 | `kite_mcp_server.py` | `ReadOnlyKiteConnectProxy`, `query_kite_remote_mcp()`, `fetch_nifty_option_chain_with_oi()`, `fetch_forward_horizon_chains()`, `fetch_stock_futures_derivatives()` | Enforces read-only Kite access; fetches `ATM ± 8` option chain OI, multi-expiry `WK1`–`M3` chains, and stock-specific futures OI/basis with `15s` MCP timeout. |
 | `forecast_engine.py` | `ForecastEngine`, `GannSquare9`, `walkforward_ols()`, `quantile_bands()`, `evaluate_realized_forecast()` | Computes overnight gap prediction, stores `previous_close` explicitly, updates EWMA sigma & bounded (`±25 pts`) EMA Bayesian bias (`TODO-P30`), applies context-aware Gann Square of 9 modifiers, and renders Forward Multi-Horizon Strike Forecasts with `Forecast / Entry Date`, `Breakeven Band`, and Desk/Feedback overlay (`TODO-P29`). |
-| `cycle_regime_analyzer.py` | `CycleRegimeAnalyzer`, `compute_hurst_exponent()`, `compute_fld_indicator()` | Computes Hurst $H$ from 6M Nifty daily closes (seeded via Bhavcopy MCP) for `band_width_factor`, plus FLD opening bias (`FLD_BULLISH_GO` / `FLD_BEARISH_GO` / fade). |
+| `cycle_regime_analyzer.py` | `CycleRegimeAnalyzer`, `compute_hurst_exponent()`, `compute_fld()`, `compute_zigzag()` | **P4:** Computes Hurst $H$ from 6M Nifty daily closes for `band_width_factor`; enhanced `compute_fld()` returns enriched signature `(cycle_phase, zigzag_pivot, half_cycle_anchor, trend_strength)` where `cycle_phase ∈ {EXPANSION, CONTRACTION, TRANSITION, INVALID}`, ZigZag(5%) identifies swing pivots, half-cycle anchor measures half-cycle duration, trend_strength ∈ [0,1] quantifies directional persistence. FLD opening bias (`FLD_BULLISH_GO` / `FLD_BEARISH_GO` / fade) gates Gann Square of 9 fade suppression. |
 | `derivatives_engine.py` | `DerivativesEngine` | Builds live OI matrix, `PCR_OI`, `PCR_Vol`, true OI Max Pain, Call/Put walls, heavyweight confluence, `[OI_SQUEEZE_ALERT]` signals, and Most Active Calls/Puts/Futures ranking (`TODO-P18`). |
 | `options_greeks.py` | `OptionsGreeks` | Black-Scholes IV solver, Delta, Gamma, Theta, Vega, and gamma-risk scoring for open strangle legs and candidate strikes. |
 | `rollover_transition_analyzer.py` | `RolloverTransitionAnalyzer` | Analyzes `WK1`/`WK2`/`M1`/`M2`/`M3` term structure, rollover cost/carry, far-month institutional walls, and overlays expiry-matched desk Entry/Exit activity with strike labels, `15m/Day` & `Since-Trade` decay %, and `InterIntervalFeedbackLoop` risk/exit callouts (`TODO-P28`). |
@@ -115,7 +115,7 @@ To eliminate 15-minute whipsaw rolls (such as `8 Closed` in 30 minutes observed 
 | `adaptive_thresholds_engine.py` | `AdaptiveThresholdsEngine` | Adjusts intraday sensitivity thresholds based on recent interval accuracy and volatility regime. |
 | `llm_market_analyst.py` | `LLMMarketAnalyst` | Generates concise 3-bullet desk commentary via Gemini Direct (`maxOutputTokens=4096`, `thinkingBudget=256`, truncation/preamble guard) with OpenRouter & Pure Python fallback. |
 | `trading_automation_engine.py` | `CanonicalReportAssembler.assemble_report()` | Assembles the 6-section canonical markdown report (including Section 2 Options Engine consolidation into 2 tables with `Entered At`, `15m Decay %`, `Trade Decay %`, `Expiry`, and `ENTRY`/`EXIT` badges) and persists `current_interval.json`. |
-| `report_html_renderer.py` | `convert_report_markdown_to_html()` | Converts canonical markdown into self-contained dark/light-safe email HTML with Top Intelligence Banner (Gann, Hurst, FLD, Pring K). |
+| `report_html_renderer.py` | `convert_report_markdown_to_html()`, `fit_email_body()` | **P3:** Converts canonical markdown into self-contained dark/light-safe email HTML with Top Intelligence Banner (Gann, Hurst, FLD, Pring K). CSS class-based rendering (`tbl`, `tbl-th`, `pill`, `num`, `num.pos/neg`, `bg-alt`, `bold-row`) from single `<style>` block; `fit_email_body(html, max_bytes=102_000)` preserves priority layer + footer, drops trailing `<details>` with notice — email body **~16.6 KB** vs 50+ KB pre-P3. |
 | `structured_logging.py` | `StructuredLogger`, `correlation_id_var`, `log_telemetry()`, `new_correlation_context()` | JSON log records (`timestamp/level/category/message/correlation_id`) to console + dated file; **lazy** file-handler init (import must create zero files — `test_92`); `run_interval()` opens a fresh correlation context per interval. Logger API is 2-arg: `logger.info(category, message)` — 1-arg calls raise `TypeError`. (2026-12-16: file-handler-once leak fixed — `_file_handler_added` now set, was adding a handler per call.) |
 | `config_validator.py` | `ConfigValidator`, `validate_config()` | Typed env parsing (bool/int/float/email/path) with ranges + cross-rules (e.g. `ENABLE_ONE_MINUTE_PRIMARY` requires view; email features require mail secrets); fail-fast at startup (`main()` exits `1` on `ERROR`). Registry includes `ENABLE_AUTO_RESTART` (default `false`). |
 | `rate_limiter.py` | `TokenBucket`, `RateLimiter`, `MCPRateLimiter` | Token bucket (capacity = per-minute + burst, refill = per-minute/60 per sec). `kite_mcp_server.py` acquires `_kite_rate_limiter` (`MCP_RATE_LIMIT_PER_MINUTE`, default 30) / `_nse_rate_limiter` (default 20) **inside** `_rate_limited_call()` before `*_CIRCUIT.call(...)`, timeout 5s. |
@@ -223,11 +223,38 @@ To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O
 | `GET /quote` (`depth`, `average_price`) | 5-level bid/ask spread guard for options; intraday VWAP for swings | `1 req/sec`, max `500` instruments; **API capped at 5 depth levels** (20-level is UI-only) | Batch all tracked equities/options in a single `/quote` call (`TODO-P22`). |
 | `POST /margins/basket` | Exact live SPAN + Exposure margin for `4–5%` decay-on-margin target | Read-only calculation; requires active Kite session | Query only on strangle entry/roll, never every 15-min tick (`TODO-P23`). |
 
-### 10. Enhancement LLD Notes (E‑01, E‑02, E‑03)
+### 10. Enhancement LLD Notes (E‑01, E‑02, E‑03, P3, P4)
 
 - **E‑01** – `forecast_engine.py` clamps `new_bias_offset` to `[-25.0, +25.0]`; `record_forecast_evaluation()` applies the offset only when `n >= 30` and `|mean_error| > 2 * SE`; `mobile_desktop_runner.py` suppresses actionables when `data_is_stale=True` or `confidence_score` below threshold.
 - **E‑02** – New `action_engine.py` (or extension of `trading_automation_engine.py`) builds a canonical Action Card: strike, premium, lot size, entry credit, live LTP, delta, OTM buffer, decay %, action, cooldown, tax‑adjusted net P&L, breakeven band, POP. `CanonicalReportAssembler.assemble_report()` injects the card into Section 2 and `format_decoupled_push_alert()` uses the action summary.
 - **E‑03** – `report_html_renderer.parse_markdown_table_to_html()` uses CSS classes (`tbl`, `tbl-th`, `pill`, `num`, `num.pos/neg`, `bg-alt`, `bold-row`) from a single `<style>` block; removes per‑cell inline `style=`; keeps HTML email < 100 KB.
+
+- **P3 — Compact HTML Email Body (✅ COMPLETE Dec 2026)**
+  - **Module:** `report_html_renderer.py`
+  - **Key Changes:**
+    - CSS class-based table rendering: single `<style>` block with classes `tbl`, `tbl-th`, `tbl-td`, `pill`, `num`, `num.pos`, `num.neg`, `bg-alt`, `bold-row` — eliminates per-cell inline `style=` bloat
+    - `fit_email_body(html: str, max_bytes: int = 102_000) -> str` — prioritizes keeping Top Intelligence Banner + Section 1 (forecast) + Section 2 (options tables) + footer; drops trailing `<details>` (commentary/glossary) with `<!-- [Section N truncated – see full report on dashboard] -->` notice
+    - Result: **~16.6 KB** HTML email vs 50+ KB pre-P3 (well under Gmail 102 KB clipping limit)
+    - Env override: `SUTRANA_EMAIL_BODY_MAX_BYTES` (default 102,000)
+  - **Tests:** `test_round2.py::test_fit_email_body_truncates`, `test_round2.py::test_fit_email_body_preserves_priority`
+
+- **P4 — FLD Time-Cycle Upgrade (✅ COMPLETE Dec 2026)**
+  - **Module:** `cycle_regime_analyzer.py`
+  - **Key Changes:**
+    - `compute_fld(close: np.ndarray, fld_len: int = 10) -> dict` now returns enriched signature:
+      ```python
+      {
+        "cycle_phase": "EXPANSION" | "CONTRACTION" | "TRANSITION" | "INVALID",
+        "zigzag_pivot": float,        # last ZigZag(5%) pivot price
+        "half_cycle_anchor": int,     # bars since last half-cycle turn
+        "trend_strength": float       # ∈ [0, 1] directional persistence
+      }
+      ```
+    - New `compute_zigzag(close: np.ndarray, pct: float = 5.0) -> list[float]` identifies swing highs/lows using 5% ZigZag filter
+    - `cycle_phase` logic: EXPANSION (higher highs + higher lows), CONTRACTION (lower highs + lower lows), TRANSITION (mixed), INVALID (insufficient data)
+    - `trend_strength` = normalized directional persistence score (0 = choppy, 1 = strong trend)
+    - Consumed by `forecast_engine.py` Gann Square of 9 fade suppression gate: `FLD_BULLISH_GO` + bullish VWAP or `FLD_BEARISH_GO` + bearish VWAP suppresses ±8 pts Gann fade
+  - **Tests:** `test_sa15.py::test_fld_return_signature`, `test_sa15.py::test_zigzag_pivot_detection`, `test_sa15.py::test_cycle_phase_enum`
 
 ---
 

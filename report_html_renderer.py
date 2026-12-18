@@ -28,6 +28,66 @@ _logger = logging.getLogger("sutrana.html_renderer")
 
 
 # ---------------------------------------------------------------------------
+# P3: Email body size budget — trim trailing <details> sections to stay under
+# Gmail's 102 KB inline limit. Priority layer + footer always kept.
+# ---------------------------------------------------------------------------
+EMAIL_BODY_MAX_BYTES_DEFAULT = 98_000
+_DETAILS_TOKEN = re.compile(r"<details\b|</details\s*>", re.IGNORECASE)
+
+
+def fit_email_body(html_body: str, max_bytes: Optional[int] = None) -> str:
+    """Trim an email HTML body to the size budget by dropping trailing top-level <details> audit sections.
+
+    Everything outside <details> (header, flash alert, one-minute priority layer, footer) is kept. A short note says
+    that the full report is attached. Returns the input unchanged when it already fits or has no sections to drop.
+    Budget: ``max_bytes`` argument, else env SUTRANA_EMAIL_BODY_MAX_BYTES, else EMAIL_BODY_MAX_BYTES_DEFAULT.
+    """
+    if max_bytes is None:
+        try:
+            max_bytes = int(os.getenv("SUTRANA_EMAIL_BODY_MAX_BYTES", str(EMAIL_BODY_MAX_BYTES_DEFAULT)))
+        except ValueError:
+            max_bytes = EMAIL_BODY_MAX_BYTES_DEFAULT
+    size = len(html_body.encode("utf-8"))
+    if max_bytes <= 0 or size <= max_bytes:
+        return html_body
+    blocks: List[Tuple[int, int]] = []
+    depth, start = 0, 0
+    for m in _DETAILS_TOKEN.finditer(html_body):
+        if m.group().startswith("</"):
+            depth = max(0, depth - 1)
+            if depth == 0:
+                blocks.append((start, m.end()))
+        else:
+            if depth == 0:
+                start = m.start()
+            depth += 1
+    if not blocks:
+        return html_body
+    note_tpl = ('<div style="margin:12px 0;padding:10px 14px;border-left:4px solid #b45309;background:#fffbeb;font-size:12px;color:#475569;">'
+                '{n} detailed audit section{s} left out of this email body to stay under the mail client size limit. '
+                'The complete report is attached (.html and .md).</div>')
+    drop: List[Tuple[int, int]] = []
+    new_size = size
+    for b in reversed(blocks):
+        if new_size <= max_bytes - 400:
+            break
+        drop.append(b)
+        new_size -= len(html_body[b[0]:b[1]].encode("utf-8"))
+    if not drop:
+        return html_body
+    drop.sort()
+    note = note_tpl.format(n=len(drop), s="" if len(drop) == 1 else "s")
+    out, cursor = [], 0
+    for i, (a, b) in enumerate(drop):
+        out.append(html_body[cursor:a])
+        if i == 0:
+            out.append(note)
+        cursor = b
+    out.append(html_body[cursor:])
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
 # Email-safe HTML helpers.
 #
 # Email clients (Outlook desktop in particular) strip <style> blocks and ignore

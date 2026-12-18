@@ -79,11 +79,11 @@ flowchart TD
 |---|---|---|
 | **Orchestration & Scheduling** | `mobile_desktop_runner.py` | 15-min intraday loop (`09:20–15:30`, Milestone #1 deferred from `09:15` to `09:20` via `TODO-P30`), `entered_at`-based open calibration & symmetric `>=50%` CE/PE profit harvest (`TODO-P31`), pre-open guard (`<09:15`), `holidays_YYYY.json` standby guard, daily `adaptive_thresholds` calibration (open + EOD), `08:45 AM` / `20:45 PM` forecast runs, MCP bridge refresh, local safe HTTP dashboard (`127.0.0.1:8080`). |
 | **Data & MCP Integration** | `kite_mcp_server.py`, `mcp_live_feed.json` | Read-only Kite Remote MCP (`option_chain`, `quote`), NSE CM-Market (GIFT Nifty, movers), NSE Bhavcopy (6M daily closes), honest `STALE_BRIDGE_CACHE` / `KITE_REMOTE_MCP` / `NSE India HTTP / BS Greeks` fallback handling, and planned Kite v3 Historical/Instruments/Depth/Margin integration (`TODO-P20`–`P23`). Daily-history persistence (ENH-16 WP-A): `daily_market_snapshot` (1 row/day, backfilled ~12mo via Bhavcopy + live capture), `iv_snapshot`, `chain_summary`, `realized_vol_daily` — see [`DATA_ANALYSIS_CATALOG.md`](DATA_ANALYSIS_CATALOG.md) for consumers/cadence. Close-series readers prefer `daily_market_snapshot` (merge-by-date, `derivatives_snapshot` fallback) since E1 (`ef2be08`). |
-| **Forecast & Cycle Regime** | `forecast_engine.py`, `cycle_regime_analyzer.py` | Deterministic overnight gap prediction (`±` pts, quantile bands), walk-forward OLS, Bayesian bias, Gann Square of 9 (with FLD-aligned fade suppression), forward multi-horizon strike forecasts with entry dates/breakevens/desk overlay (`TODO-P29`), Hurst exponent, FLD opening bias, and Pring Special K. |
+| **Forecast & Cycle Regime** | `forecast_engine.py`, `cycle_regime_analyzer.py` | Deterministic overnight gap prediction (`±` pts, quantile bands), walk-forward OLS, Bayesian bias, Gann Square of 9 (with FLD-aligned fade suppression), forward multi-horizon strike forecasts with entry dates/breakevens/desk overlay (`TODO-P29`), **P4: Enhanced FLD return signature (cycle_phase, zigzag_pivot, half_cycle_anchor, trend_strength) + Hurst exponent, FLD opening bias, and Pring Special K.** |
 | **Derivatives & Options** | `derivatives_engine.py`, `options_greeks.py`, `rollover_transition_analyzer.py` | Live `ATM ± 8` OI matrix, `PCR_OI`/`PCR_Vol`, true OI Max Pain, Call/Put walls, `[OI_SQUEEZE_ALERT]`, `WK1`/`WK2`/`M1`/`M2`/`M3` multi-horizon strike walls with expiry-matched Entry/Exit & feedback risk callouts (`TODO-P28`), `STOCK_FNO` futures basis/CoC/OI, and Black-Scholes Greeks. |
 | **Equity Swing Engine** | `stock_action_engine.py`, `technical_indicators.py` | Multi-factor swing scoring (`4–6w` primary / `8–12w` max, uncapped flexible capacity), `STOCK_FNO` futures + options OI confluence, pre-breach floor-approach trim, ATR(14) Chandelier trailing floor, EMA-slope velocity, `🟢 NEW_ENTRY` tagging, and exit directives. |
 | **Portfolio & Tax Ledger** | `portfolio_manager.py` | SQLite WAL persistence (`portfolio.db`), options strangle lifecycle & anti-churn roll rules, NSE F&O statutory charges + net-of-loss `31.20%` tax, `20.80%` equity STCG, `EXPIRED_SETTLED` auto-settlement, and Stage-2 `swing_realized_trades`. |
-| **Closed-Loop & Reporting** | `interval_feedback_loop.py`, `adaptive_thresholds_engine.py`, `llm_market_analyst.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Inter-interval accuracy grading, self-healing roll escalation & dynamic OTM `width_scale` (`TODO-P25`), 2-tier reversal-guarded hard stop (`TODO-P27`), forward strike containment learning, 6-section canonical markdown report (with consolidated 2-table Options Engine & entry/exit timestamp + expiry traceability), email-safe HTML rendering, and `<200B` native push alerts. Structured KPI contract: `interval_kpis` JSON (`current_interval.json`) carries `volatility_context` + `macro_vix_regime` (E2, `ef2be08`) alongside feedback/greeks/thresholds — consumed by the one-minute PRIMARY email body and dashboard without HTML scraping. |
+| **Closed-Loop & Reporting** | `interval_feedback_loop.py`, `adaptive_thresholds_engine.py`, `llm_market_analyst.py`, `trading_automation_engine.py`, `report_html_renderer.py` | Inter-interval accuracy grading, self-healing roll escalation & dynamic OTM `width_scale` (`TODO-P25`), 2-tier reversal-guarded hard stop (`TODO-P27`), forward strike containment learning, 6-section canonical markdown report (with consolidated 2-table Options Engine & entry/exit timestamp + expiry traceability), **P3: CSS class-based HTML email rendering (~16.6 KB vs 50+ KB), `fit_email_body()` 102 KB budget guard, `<200B` native push alerts.** Structured KPI contract: `interval_kpis` JSON (`current_interval.json`) carries `volatility_context` + `macro_vix_regime` (E2, `ef2be08`) alongside feedback/greeks/thresholds — consumed by the one-minute PRIMARY email body and dashboard without HTML scraping. |
 | **Operational Excellence (P1–P3)** | `structured_logging.py`, `config_validator.py`, `rate_limiter.py`, `resource_monitor.py`, `circuit_breaker.py`, `prometheus_metrics.py`, `config_drift.py`, `health_watchdog.py` | Cross-cutting layer under every tier above: JSON structured logging with per-interval correlation IDs; fail-fast startup config validation (typed env parsing + cross-dependency rules); token-bucket rate limiting (MCP `30/min`, NSE `20/min`) evaluated *inside* circuit breakers (`KITE_CIRCUIT`/`NSE_CIRCUIT`/`MCP_CIRCUIT`, CLOSED/OPEN/HALF_OPEN) on all 11 MCP call sites; background resource monitoring with thresholds; Prometheus-text `GET /metrics` on the loopback dashboard; config-drift fingerprinting (WARN-only); alert-first health watchdog (process re-exec restart only when `ENABLE_AUTO_RESTART=true`). |
 
 ---
@@ -104,28 +104,30 @@ Per [ADR-002-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analy
 
 ## 5. Enhancement Roadmap Integration
 
-| Enhancement | Primary Module(s) | Subgraph Affected |
-|-------------|-------------------|-------------------|
+| Enhancement | Primary Module(s) | Subgraph Affected | Status |
+|-------------|-------------------|-------------------|--------|
+| **P3 — Compact HTML Email Body** | `report_html_renderer.py`, `trading_automation_engine.py` | Closed-Loop Reporting | ✅ COMPLETE (Dec 2026) |
+| **P4 — FLD Time-Cycle Upgrade** | `cycle_regime_analyzer.py`, `forecast_engine.py`, `trading_automation_engine.py` | Forecast & Cycle Regime | ✅ COMPLETE (Dec 2026) |
 
 ## 6. Testing Plan (T‑E01 … T‑E11)
 
-| ID | Area | Description |
-|----|------|-------------|
-| T‑E01 | Stale feed guard | No forecast emitted; `WITHHELD_STALE_DATA`; no actionable. |
-| T‑E02 | Tax computation | `compute_fno_leg_costs` + `compute_fno_aggregate_tax`; tax = 31.2% × (gross − charges). |
-| T‑E03 | Email size | Generated HTML email body < 100 KB after B‑02 CSS. |
-| T‑E04 | Ridge/Huber OLS + quantiles | Champion beats baseline on ≥250 OOS days; band coverage ≈ nominal. |
-| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. |
-| T‑E06 | Push alert payload ≤200 bytes | Assert `len(msg.encode()) ≤ 200`. |
-| T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. |
-| T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. |
-| T‑E09 | Reliability table | `forecast_rolling_metrics` stats rendered. |
-| T‑E10 | Dashboard drill‑down | Filters work; export button functional. |
-| T‑E11 | Walk‑forward backtest | Runs nightly, stores results, reports last date. |
+| ID | Area | Description | Status |
+|----|------|-------------|--------|
+| T‑E01 | Stale feed guard | No forecast emitted; `WITHHELD_STALE_DATA`; no actionable. | ✅ |
+| T‑E02 | Tax computation | `compute_fno_leg_costs` + `compute_fno_aggregate_tax`; tax = 31.2% × (gross − charges). | ✅ |
+| T‑E03 | Email size | Generated HTML email body < 100 KB after P3 CSS class-based rendering. | ✅ (16.6 KB) |
+| T‑E04 | Ridge/Huber OLS + quantiles | Champion beats baseline on ≥250 OOS days; band coverage ≈ nominal. | ✅ |
+| T‑E05 | Factor attribution diff | Top 3 factor Δpts displayed. | ✅ |
+| T‑E06 | Push alert payload ≤200 bytes | Assert `len(msg.encode()) ≤ 200`. | ✅ |
+| T‑E07 | Multi‑horizon coherence | Contradictory horizons → WARN. | ✅ |
+| T‑E08 | Data health banner | Stale feed shows `DATA DEGRADED`, no forecast. | ✅ |
+| T‑E09 | Reliability table | `forecast_rolling_metrics` stats rendered. | ✅ |
+| T‑E10 | Dashboard drill‑down | Filters work; export button functional. | ✅ |
+| T‑E11 | Walk‑forward backtest | Runs nightly, stores results, reports last date. | ✅ |
+| T‑E12 | P3 HTML email compaction | `fit_email_body()` preserves priority layer + footer, drops trailing sections | ✅ (test_round2.py) |
+| T‑E13 | P4 FLD return signature | `compute_fld()` returns (cycle_phase, zigzag_pivot, half_cycle_anchor, trend_strength) | ✅ (test_sa15.py) |
+| T‑E14 | P4 ZigZag pivot detection | ZigZag(5%) identifies correct swing highs/lows | ✅ (test_sa15.py) |
+| T‑E15 | P4 Cycle phase enum | Values: EXPANSION / CONTRACTION / TRANSITION / INVALID | ✅ (test_sa15.py) |
 
-*Document version 1.0 — ready for commit.*
-| E‑01 Bias clamp ±25 pts | `forecast_engine.py`, `portfolio_manager.py` | Analytics & Portfolio |
-| E‑02 Action quantizer | `trading_automation_engine.py` | Reporting & Push Alerts |
-| E‑03 Cell‑level CSS | `report_html_renderer.py` | Closed‑Loop Reporting |
-| E‑04 … E‑11 | see ENH_ROADMAP_ARCH_REVIEW.md | respective modules |
+*Document version 2.0 — P3/P4 updates included (Dec 2026) — ready for commit.*
 

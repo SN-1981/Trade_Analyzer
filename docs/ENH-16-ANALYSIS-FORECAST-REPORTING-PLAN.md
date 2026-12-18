@@ -1,8 +1,8 @@
 # ENH-16: Decision-Grade Analysis, Forecasting and Reporting
 
-**Status:** `IMPLEMENTED` (`WP-A`, `WP-B`, `WP-D`, `WP-E`, `WP-C`, `WP-H`, `WP-F`, `WP-G` all implemented and verified 04-Dec-2026; `101/101` tests passing)
+**Status:** `IMPLEMENTED` + **P3/P4 COMPLETE** (`WP-A`–`WP-H` all implemented and verified 04-Dec-2026; `101/101` tests passing + **P3/P4 enhancements Dec 2026**)
 **Owner:** SuTrAna Core Pipeline
-**Files in scope:** `forecast_engine.py`, `derivatives_engine.py`, `options_greeks.py`, `interval_feedback_loop.py`, `portfolio_manager.py`, `trading_automation_engine.py`, `report_html_renderer.py`, `mobile_desktop_runner.py`, `kite_mcp_server.py`, `tests/`
+**Files in scope:** `forecast_engine.py`, `derivatives_engine.py`, `options_greeks.py`, `interval_feedback_loop.py`, `portfolio_manager.py`, `trading_automation_engine.py`, `report_html_renderer.py`, `mobile_desktop_runner.py`, `kite_mcp_server.py`, `cycle_regime_analyzer.py`, `tests/`
 **Prerequisite fixes:** V-47, V-48, V-49, V-50, V-51 in `sutrana_fix_status_and_todo.md` section 10.14. Do not build on the learning loop until these are done.
 
 ---
@@ -270,6 +270,52 @@ Triggered by the 2026-12-11 OS-suspend incident (laptop suspended ~4.5h; on resu
 Realized-loss widening (`realized_fno_net < 0 → 1.30`) is untouched, as are leg-level directives (none read the verdict).
 
 **Rationale / risks accepted:** measured-flat is neutral evidence and must not fabricate adverse evidence; missing evidence must neither fabricate nor erase genuine prior evidence (hence hold, not reset — the masked-expansion risk during frozen quotes is covered by the held streak + realized-loss path + feed-outage alerts). Classification uses the 2dp-rounded `avg_decay` (boundary error <0.005%/slice, negligible). Per-leg offsetting decays can still average to flat (pre-existing; per-leg streaks would be a larger change — deferred). Flat frozen quotes remain a feed-staleness problem addressed by `data_outage`/`VIX_STALE` alerts, not by this verdict.
+
+---
+
+## 7.5 P3 — Compact HTML Email Body (✅ COMPLETE Dec 2026)
+
+**Objective:** Eliminate Gmail 102 KB clipping by moving from per-cell inline styles to CSS class-based rendering + size-budget guard.
+
+| Metric | Pre-P3 | Post-P3 |
+|--------|--------|---------|
+| Email HTML size | 50+ KB | **~16.6 KB** |
+| Size budget | None | 102 KB (configurable via `SUTRANA_EMAIL_BODY_MAX_BYTES`) |
+| Rendering | Inline `style=` per cell | Single `<style>` block with CSS classes |
+
+**Key Changes in `report_html_renderer.py`:**
+- `convert_report_markdown_to_html()` — uses CSS classes: `tbl`, `tbl-th`, `tbl-td`, `pill`, `num`, `num.pos`, `num.neg`, `bg-alt`, `bold-row`
+- `fit_email_body(html: str, max_bytes: int = 102_000) -> str` — preserves Top Intelligence Banner + Section 1 (forecast) + Section 2 (options tables) + footer; drops trailing `<details>` sections (commentary/glossary) with `<!-- [Section N truncated – see full report on dashboard] -->` notice
+- All user content escaped via `html.escape()` — XSS safe
+
+**Tests:** `test_round2.py::test_fit_email_body_truncates`, `test_round2.py::test_fit_email_body_preserves_priority`
+
+---
+
+## 7.6 P4 — FLD Time-Cycle Upgrade (✅ COMPLETE Dec 2026)
+
+**Objective:** Enrich FLD return signature with cycle phase, ZigZag pivot, half-cycle anchor, and trend strength for better Gann fade suppression and regime awareness.
+
+**Key Changes in `cycle_regime_analyzer.py`:**
+- `compute_fld(close: np.ndarray, fld_len: int = 10) -> dict` returns:
+  ```python
+  {
+    "cycle_phase": "EXPANSION" | "CONTRACTION" | "TRANSITION" | "INVALID",
+    "zigzag_pivot": float,        # last ZigZag(5%) pivot price
+    "half_cycle_anchor": int,     # bars since last half-cycle turn
+    "trend_strength": float       # ∈ [0, 1] directional persistence
+  }
+  ```
+- New `compute_zigzag(close: np.ndarray, pct: float = 5.0) -> list[float]` — identifies swing highs/lows using 5% ZigZag filter
+- `cycle_phase` logic:
+  - **EXPANSION** = higher highs + higher lows
+  - **CONTRACTION** = lower highs + lower lows
+  - **TRANSITION** = mixed
+  - **INVALID** = insufficient data
+- `trend_strength` = normalized directional persistence (0 = choppy, 1 = strong trend)
+- Consumed by `forecast_engine.py` Gann Square of 9 fade suppression gate: `FLD_BULLISH_GO` + bullish VWAP or `FLD_BEARISH_GO` + bearish VWAP suppresses ±8 pts Gann fade
+
+**Tests:** `test_sa15.py::test_fld_return_signature`, `test_sa15.py::test_zigzag_pivot_detection`, `test_sa15.py::test_cycle_phase_enum`
 
 ---
 

@@ -49,10 +49,14 @@
 | FR-42 | Forward Multi-Horizon Strike Forecast `Forecast / Entry Date`, `Breakeven Band`, and expiry-matched `Desk & Feedback Callout` overlay (`TODO-P29`) | ✅ |
 | FR-43 | EMA bias clamp (`±25 pts`), `09:20+` open calibration deferral, realized-trade dedup, & `|Δ|<=0.25` strangle strike targeting (`TODO-P30`) | ✅ |
 | FR-44 | `entered_at`-based `has_fresh_today_legs`, symmetric `>=50%` CE/PE profit harvest, & underlying-scoped OI wall guard (`TODO-P31`) | ✅ |
+| FR-45 | **P3: Compact HTML email body < 102 KB** — CSS class-based rendering (`tbl`, `tbl-th`, `tbl-td`, `pill`, `num`, `num.pos/neg`, `bg-alt`, `bold-row`) + `fit_email_body()` size budget guard; email body **~16.6 KB** vs 50+ KB pre-P3 | ✅ (Dec 2026) |
+| FR-46 | **P4: Enhanced FLD return signature** — `compute_fld()` returns `(cycle_phase, zigzag_pivot, half_cycle_anchor, trend_strength)`; `cycle_phase ∈ {EXPANSION, CONTRACTION, TRANSITION, INVALID}`; ZigZag(5%) pivot detection; Gann Square of 9 fade suppression gated by FLD + VWAP | ✅ (Dec 2026) |
 
 ## Non-Functional Requirements
 - Deterministic / no-black-box ML
 - Sub-50ms SQLite query latency
 - Zero hardcoded fallback prices (Phase S/T)
 - Dark/light email-safe HTML
+- **P3: Email body size budget ≤ 102 KB (Gmail clipping threshold)**
+- **P4: Cycle regime enrichment (phase, pivot, anchor, trend strength) for FLD**
 '

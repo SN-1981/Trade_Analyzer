@@ -219,7 +219,7 @@
       <a href="/one_minute/latest.html" class="badge" id="btnOneMinute" style="text-decoration:none; background:#1e293b; border:1px solid #8b5cf6; color:#c4b5fd; padding:6px 12px; font-weight:600;">⚡ One-Minute View</a>
       <span class="badge" id="sourceBadge" style="background:#1e293b; color:#93c5fd;">CONNECTING...</span>
       <span class="badge" id="lastSyncBadge" style="background:#1e293b; color:#94a3b8;">SYNC: —</span>
-      <span class="badge">STCG (20.8%) & F&O (31.2%) ACTIVE</span>
+      <span class="badge">Tax provisions from the engine</span>
     </div>
   </header>
 
@@ -318,7 +318,7 @@
             <th>Interval Decay</th>
             <th>Total Decay %</th>
             <th>Gross Profit (₹)</th>
-            <th>F&O Tax (31.2%)</th>
+            <th>F&O Tax (provision)</th>
             <th>Post-Tax Net Profit</th>
             <th>Action</th>
           </tr>
@@ -347,7 +347,7 @@
             <th>Target (+18%)</th>
             <th>Target Progress</th>
             <th>Gross P&L (₹)</th>
-            <th>STCG Tax (20.8%)</th>
+            <th>STCG Tax (provision)</th>
             <th>Post-Tax Net Profit</th>
             <th>Net ROI %</th>
             <th>Action & Lifecycle</th>
@@ -392,27 +392,15 @@
     <div class="grid-2">
       <div class="card">
         <div class="card-title">Pre-Removal Warning Watchlist</div>
-        <p style="color:var(--green); font-weight:600; margin-bottom:8px;">✅ Status: CLEAR (Zero Structural Safe Floor Breaches)</p>
+        <p id="probationStatus" style="color:var(--text-muted); font-weight:600; margin-bottom:8px;">Waiting for live data from the engine…</p>
         <p style="font-size:0.85rem; color:var(--text-muted);">
           Under two-stage graceful rules, counters breaching structural floors remain on <code>PRE_REMOVAL_WARNING</code> probation for 1 reporting cycle with liquid exit scheduled between 02:15 - 03:00 PM.
         </p>
       </div>
       <div class="card">
-        <div class="card-title">Real-Time Macro 3σ Deviation Monitor</div>
-        <div style="font-size:0.85rem;">
-          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-            <span>Brent Crude Oil:</span>
-            <span class="pos">$89.20 / bbl (Down from $96+ | Easing Geopolitical)</span>
-          </div>
-          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-            <span>US 10-Yr Treasury Yield:</span>
-            <span style="font-family:var(--font-mono);">4.22% (Normal 3σ Band)</span>
-          </div>
-          <div style="display:flex; justify-content:space-between;">
-            <span>US Dollar Index (DXY):</span>
-            <span style="font-family:var(--font-mono);">104.04 (Stable)</span>
-          </div>
-        </div>
+        <div class="card-title">Macro 3σ Deviation Monitor</div>
+        <p style="font-size:0.85rem; color:var(--text-muted);">Live Brent, US 10-year and DXY readings are shown in the interval report (Market Radar). This card no longer shows fixed sample values.</p>
+      </div>
       </div>
     </div>
   </div>
@@ -427,154 +415,142 @@
       btn.classList.add('active');
     }
 
-    // Interval Data Dictionary
-    const intervalsData = {
-      1: { time: "09:15 AM", nifty: 25118.40, bn: 59780.00, optNet: 0, decay: 0.0 },
-      5: { time: "10:15 AM", nifty: 25134.20, bn: 59932.80, optNet: 686.62, decay: 17.0 },
-      15: { time: "12:45 PM", nifty: 25377.60, bn: 61346.75, optNet: 1109.06, decay: 28.5 },
-      21: { time: "02:15 PM", nifty: 25382.40, bn: 61310.20, optNet: 1730.32, decay: 44.5 },
-      22: { time: "02:30 PM", nifty: 25385.10, bn: 61325.40, optNet: 1825.78, decay: 46.9 },
-      25: { time: "03:30 PM", nifty: 25380.00, bn: 61315.00, optNet: 2150.00, decay: 52.0 }
-    };
-
-    const optionsData = [
-      { name: "Nifty 25,550 CE", margin: 60000, lot: 25, entry: 42.00, prev: 23.50, curr: 22.50, action: "HOLD (SL ₹38.00)" },
-      { name: "Nifty 25,150 PE", margin: 60000, lot: 25, entry: 38.50, prev: 21.20, curr: 20.25, action: "HOLD (SL ₹35.00)" },
-      { name: "Bank Nifty 61,800 CE", margin: 65000, lot: 15, entry: 125.00, prev: 69.80, curr: 66.70, action: "HOLD (SL ₹110.00)" },
-      { name: "Bank Nifty 60,800 PE", margin: 65000, lot: 15, entry: 118.00, prev: 65.20, curr: 62.30, action: "HOLD (SL ₹105.00)" }
-    ];
-
-    const swingsData = [
-      { ticker: "TRENT (Realized)", date: "2026-10-24", days: 19, cap: 73800, shares: 12, entry: 6150.00, spot: 7265.00, target: 7257.00, action: "PROFIT_SECURED" },
-      { ticker: "TRENT (Runner)", date: "2026-10-24", days: 19, cap: 24600, shares: 4, entry: 6150.00, spot: 7270.00, target: 7257.00, action: "RUNNER (Trail SL: ₹7,150)" },
-      { ticker: "DIXON", date: "2026-10-28", days: 15, cap: 93940, shares: 7, entry: 13420.00, spot: 12992.00, target: 15835.00, action: "HOLD (Lock SL at Entry)" },
-      { ticker: "HAL", date: "2026-11-04", days: 8, cap: 96830, shares: 23, entry: 4210.00, spot: 4610.00, target: 4967.00, action: "ACTIVE_ACCUMULATION" },
-      { ticker: "BEL", date: "2026-11-09", days: 3, cap: 99954, shares: 249, entry: 401.30, spot: 403.75, target: 473.50, action: "ACTIVE_ACCUMULATION" }
-    ];
-
-    const heavyData = [
-      { ticker: "HDFCBANK", weight: 11.60, date: "2026-11-04", days: 7, entry: 1712.00, spot: 1785.20, floor: 1710.00, status: "INTACT" },
-      { ticker: "RELIANCE", weight: 9.20, date: "2026-11-02", days: 9, entry: 1254.00, spot: 1311.80, floor: 1255.00, status: "INTACT" },
-      { ticker: "ICICIBANK", weight: 7.90, date: "2026-11-04", days: 7, entry: 1248.00, spot: 1300.50, floor: 1240.00, status: "INTACT" },
-      { ticker: "SBIN", weight: 2.80, date: "2026-11-06", days: 5, entry: 818.00, spot: 1075.10, floor: 810.00, status: "INTACT" },
-      { ticker: "LT", weight: 3.60, date: "2026-11-04", days: 7, entry: 3540.00, spot: 3672.00, floor: 3480.00, status: "INTACT" }
-    ];
+    // Live state only. Nothing is embedded: tables stay empty until /current_interval.json arrives,
+    // and an empty list from the engine clears the table (no stale sample rows).
+    const intervalsData = {};
+    const optionsData = [];
+    const swingsData = [];
+    const heavyData = [];
+    const taxRates = { fno: null, stcg: null };   // effective provision rates derived from the engine's own totals
+    let liveLoaded = false;
+    const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+    const money = (v) => '₹' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    const sgn = (v) => (v >= 0 ? 'pos' : 'neg');
+    const emptyRow = (cols) => `<tr><td colspan="${cols}" style="text-align:center;color:var(--text-muted);padding:18px;">${liveLoaded ? 'No open positions in the latest interval.' : 'Waiting for live data from the engine…'}</td></tr>`;
+    const rateOf = (tax, gross) => (gross > 0 && tax != null && !isNaN(Number(tax))) ? Math.abs(Number(tax)) / gross : null;
 
     function renderOptionsTable() {
       const tbody = document.getElementById('optionsTableBody');
-      tbody.innerHTML = '';
-      let totMargin = 0, totGross = 0, totTax = 0, totNet = 0;
-
-      optionsData.forEach(o => {
-        const intDecay = (((o.prev - o.curr) / o.prev) * 100).toFixed(2);
-        const totDecay = (((o.entry - o.curr) / o.entry) * 100).toFixed(2);
+      if (!optionsData.length) { tbody.innerHTML = emptyRow(12); return; }
+      let totMargin = 0, totGross = 0, totTax = 0, totNet = 0, taxKnown = taxRates.fno != null;
+      const rows = optionsData.map(o => {
+        const intDecay = o.prev > 0 ? ((o.prev - o.curr) / o.prev) * 100 : 0;
+        const totDecay = o.entry > 0 ? ((o.entry - o.curr) / o.entry) * 100 : 0;
         const gross = (o.entry - o.curr) * o.lot;
-        const tax = Math.max(0, gross * 0.312);
-        const net = gross - tax;
-
-        totMargin += o.margin; totGross += gross; totTax += tax; totNet += net;
-
-        const row = `<tr>
-          <td><strong>${o.name}</strong></td>
-          <td>₹${o.margin.toLocaleString()}</td>
-          <td>${o.lot}</td>
+        const tax = taxKnown ? Math.max(0, gross * taxRates.fno) : null;
+        const net = taxKnown ? gross - tax : null;
+        totMargin += o.margin; totGross += gross; if (taxKnown) { totTax += tax; totNet += net; }
+        return `<tr>
+          <td><strong>${esc(o.name)}</strong></td>
+          <td>${o.margin ? '₹' + o.margin.toLocaleString() : '—'}</td>
+          <td>${o.lot || '—'}</td>
           <td>₹${o.entry.toFixed(2)}</td>
           <td>₹${o.prev.toFixed(2)}</td>
           <td><strong>₹${o.curr.toFixed(2)}</strong></td>
-          <td class="pos">-${intDecay}%</td>
-          <td class="pos">-${totDecay}%</td>
-          <td class="pos">+₹${gross.toFixed(2)}</td>
-          <td class="neg">-₹${tax.toFixed(2)}</td>
-          <td class="pos"><strong>+₹${net.toFixed(2)}</strong></td>
-          <td><code>${o.action}</code></td>
+          <td class="${sgn(intDecay)}">${intDecay >= 0 ? '-' : '+'}${Math.abs(intDecay).toFixed(2)}%</td>
+          <td class="${sgn(totDecay)}">${totDecay >= 0 ? '-' : '+'}${Math.abs(totDecay).toFixed(2)}%</td>
+          <td class="${sgn(gross)}">${gross >= 0 ? '+' : '-'}${money(Math.abs(gross))}</td>
+          <td class="neg">${taxKnown ? '-' + money(tax) : '—'}</td>
+          <td class="${taxKnown ? sgn(net) : ''}"><strong>${taxKnown ? (net >= 0 ? '+' : '-') + money(Math.abs(net)) : '—'}</strong></td>
+          <td><code>${esc(o.action)}</code></td>
         </tr>`;
-        tbody.innerHTML += row;
       });
-
-      tbody.innerHTML += `<tr class="total-row">
+      rows.push(`<tr class="total-row">
         <td>COMBINED STRANGLE BOOK</td>
         <td>₹${totMargin.toLocaleString()}</td>
-        <td>—</td><td>—</td><td>—</td><td>—</td><td>-4.41%</td><td>-46.90%</td>
-        <td class="pos">+₹${totGross.toFixed(2)}</td>
-        <td class="neg">-₹${totTax.toFixed(2)}</td>
-        <td class="pos">+₹${totNet.toFixed(2)}</td>
-        <td><code>ACTIVE_HARVEST (Net: +0.73%)</code></td>
-      </tr>`;
+        <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
+        <td class="${sgn(totGross)}">${totGross >= 0 ? '+' : '-'}${money(Math.abs(totGross))}</td>
+        <td class="neg">${taxKnown ? '-' + money(totTax) : '—'}</td>
+        <td class="${taxKnown ? sgn(totNet) : ''}">${taxKnown ? (totNet >= 0 ? '+' : '-') + money(Math.abs(totNet)) : '—'}</td>
+        <td><code>Open legs only (realized legs: see interval report)</code></td>
+      </tr>`);
+      tbody.innerHTML = rows.join('');
     }
 
     function renderSwingsTable() {
       const tbody = document.getElementById('swingsTableBody');
-      tbody.innerHTML = '';
-      let totCap = 0, totGross = 0, totTax = 0, totNet = 0;
-
-      swingsData.forEach(s => {
+      if (!swingsData.length) { tbody.innerHTML = emptyRow(14); return; }
+      let totCap = 0, totGross = 0, totTax = 0, totNet = 0, taxKnown = taxRates.stcg != null;
+      const rows = swingsData.map(s => {
         const deployed = Math.round(s.shares * s.entry);
         const currVal = Math.round(s.shares * s.spot);
         const gross = currVal - deployed;
-        const gainPct = ((gross / deployed) * 100).toFixed(2);
-        const progress = Math.min(100, ((gainPct / 18.0) * 100)).toFixed(1);
-        const tax = Math.max(0, gross * 0.208);
-        const net = gross - tax;
-        const netRoi = ((net / deployed) * 100).toFixed(2);
-
-        totCap += deployed; totGross += gross; totTax += tax; totNet += net;
-
-        tbody.innerHTML += `<tr>
-          <td><strong>${s.ticker}</strong></td>
-          <td>${s.date}</td>
-          <td>${s.days}</td>
+        const gainPct = deployed > 0 ? (gross / deployed) * 100 : 0;
+        const progress = s.target > s.entry ? Math.max(0, ((s.spot - s.entry) / (s.target - s.entry)) * 100) : null;
+        const tax = taxKnown ? Math.max(0, gross * taxRates.stcg) : null;
+        const net = taxKnown ? gross - tax : null;
+        const netRoi = taxKnown && deployed > 0 ? (net / deployed) * 100 : null;
+        totCap += deployed; totGross += gross; if (taxKnown) { totTax += tax; totNet += net; }
+        return `<tr>
+          <td><strong>${esc(s.ticker)}</strong></td>
+          <td>${esc(s.date)}</td>
+          <td>${esc(s.days)}</td>
           <td>₹${deployed.toLocaleString()}</td>
           <td>${s.shares}</td>
           <td>₹${s.entry.toFixed(2)}</td>
           <td><strong>₹${s.spot.toFixed(2)}</strong></td>
-          <td>₹${s.target.toFixed(2)}</td>
-          <td class="pos">${progress}% Met</td>
-          <td class="pos">+₹${gross.toLocaleString()}</td>
-          <td class="neg">-₹${tax.toFixed(2)}</td>
-          <td class="pos"><strong>+₹${net.toFixed(2)}</strong></td>
-          <td class="pos">+${netRoi}%</td>
-          <td><code>${s.action}</code></td>
+          <td>${s.target > 0 ? '₹' + s.target.toFixed(2) : '—'}</td>
+          <td>${progress == null ? '—' : progress.toFixed(1) + '% Met'}</td>
+          <td class="${sgn(gross)}">${gross >= 0 ? '+' : '-'}₹${Math.abs(gross).toLocaleString()}</td>
+          <td class="neg">${taxKnown ? '-' + money(tax) : '—'}</td>
+          <td class="${taxKnown ? sgn(net) : ''}"><strong>${taxKnown ? (net >= 0 ? '+' : '-') + money(Math.abs(net)) : '—'}</strong></td>
+          <td class="${netRoi == null ? '' : sgn(netRoi)}">${netRoi == null ? '—' : (netRoi >= 0 ? '+' : '') + netRoi.toFixed(2) + '%'}</td>
+          <td><code>${esc(s.action)}</code></td>
         </tr>`;
       });
-
-      const overallRoi = ((totNet / totCap) * 100).toFixed(2);
-      tbody.innerHTML += `<tr class="total-row">
-        <td>TOTAL BASKET B LEDGER</td>
+      const overallRoi = taxKnown && totCap > 0 ? (totNet / totCap) * 100 : null;
+      rows.push(`<tr class="total-row">
+        <td>TOTAL SWING LEDGER</td>
         <td>—</td><td>—</td>
         <td>₹${totCap.toLocaleString()}</td>
-        <td>—</td><td>—</td><td>—</td><td>—</td>
-        <td class="pos">+₹${totGross.toLocaleString()}</td>
-        <td class="neg">-₹${totTax.toFixed(2)}</td>
-        <td class="pos">+₹${totNet.toFixed(2)}</td>
-        <td class="pos">+${overallRoi}%</td>
+        <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
+        <td class="${sgn(totGross)}">${totGross >= 0 ? '+' : '-'}₹${Math.abs(totGross).toLocaleString()}</td>
+        <td class="neg">${taxKnown ? '-' + money(totTax) : '—'}</td>
+        <td class="${taxKnown ? sgn(totNet) : ''}">${taxKnown ? (totNet >= 0 ? '+' : '-') + money(Math.abs(totNet)) : '—'}</td>
+        <td>${overallRoi == null ? '—' : (overallRoi >= 0 ? '+' : '') + overallRoi.toFixed(2) + '%'}</td>
         <td><code>Net Take-Home Cash</code></td>
-      </tr>`;
+      </tr>`);
+      tbody.innerHTML = rows.join('');
     }
 
     function renderHeavyTable() {
       const tbody = document.getElementById('heavyTableBody');
-      tbody.innerHTML = '';
-      heavyData.forEach(h => {
-        const ret = (((h.spot - h.entry) / h.entry) * 100).toFixed(2);
-        const cushion = (((h.spot - h.floor) * (h.weight / 100)) * 0.1).toFixed(2);
-        tbody.innerHTML += `<tr>
-          <td><strong>${h.ticker}</strong></td>
+      if (!heavyData.length) { tbody.innerHTML = emptyRow(10); return; }
+      tbody.innerHTML = heavyData.map(h => {
+        const ret = h.entry > 0 ? ((h.spot - h.entry) / h.entry) * 100 : 0;
+        const cushion = (h.spot - h.floor) * (h.weight / 100) * 0.1;
+        return `<tr>
+          <td><strong>${esc(h.ticker)}</strong></td>
           <td>${h.weight.toFixed(2)}%</td>
-          <td>${h.date}</td>
-          <td>${h.days}</td>
+          <td>${esc(h.date)}</td>
+          <td>${esc(h.days)}</td>
           <td>₹${h.entry.toFixed(2)}</td>
           <td><strong>₹${h.spot.toFixed(2)}</strong></td>
-          <td class="pos">+${ret}%</td>
+          <td class="${sgn(ret)}">${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%</td>
           <td>₹${h.floor.toFixed(2)}</td>
-          <td class="pos">+${cushion} pts</td>
-          <td><code>${h.status}</code></td>
+          <td class="${sgn(cushion)}">${cushion >= 0 ? '+' : ''}${cushion.toFixed(2)} pts</td>
+          <td><code>${esc(h.status)}</code></td>
         </tr>`;
-      });
+      }).join('');
+    }
+
+    // Probation status is computed from the live rows (it used to be a fixed "CLEAR" message).
+    function renderProbation() {
+      const el = document.getElementById('probationStatus');
+      if (!el) return;
+      if (!liveLoaded) { el.style.color = 'var(--text-muted)'; el.textContent = 'Waiting for live data from the engine…'; return; }
+      const flagged = []
+        .concat(heavyData.map(h => ({t: h.ticker, s: h.status})), swingsData.map(w => ({t: w.ticker, s: w.action})))
+        .filter(x => /PRE_REMOVAL|PROBATION|BREACH/i.test(String(x.s || '')));
+      if (!flagged.length) { el.style.color = 'var(--green)'; el.textContent = '✅ Status: CLEAR (no holding is on pre-removal probation)'; return; }
+      el.style.color = 'var(--amber, #f59e0b)';
+      el.textContent = '⚠️ On probation: ' + flagged.map(x => x.t + ' (' + x.s + ')').join(', ');
     }
 
     function updateDashboard(intervalVal) {
       document.getElementById('currentIntervalNum').innerText = '#' + intervalVal;
-      let data = intervalsData[intervalVal] || intervalsData[22];
+      const data = intervalsData[intervalVal];
+      if (!data) return;  // no embedded sample history: only data received from the engine is shown
       document.getElementById('currentIntervalTime').innerText = data.time + ' IST';
       document.getElementById('niftySpot').innerText = '₹' + data.nifty.toLocaleString(undefined, {minimumFractionDigits: 2});
       document.getElementById('bankNiftySpot').innerText = '₹' + data.bn.toLocaleString(undefined, {minimumFractionDigits: 2});
@@ -582,7 +558,7 @@
       document.getElementById('optionsDecay').innerText = `Cumulative Decay: -${data.decay}% (Target: 4-5%/int)`;
 
       // Update Push Alert preview
-      const pushText = `[${data.time}] Nifty ₹${data.nifty.toFixed(2)} | Options Net +₹${data.optNet.toFixed(0)} | Swings Net +₹41,460 | Strangle Decay Solid | Tap for ledger.`;
+      const pushText = `[${data.time}] Nifty ₹${data.nifty.toFixed(2)} | Options Net ${data.optNet >= 0 ? '+' : '-'}₹${Math.abs(data.optNet).toFixed(0)}`;
       document.getElementById('pushAlertText').innerText = pushText;
       const bytes = new TextEncoder().encode(pushText).length;
       document.getElementById('pushBytesBadge').innerText = `${bytes} / 200 Bytes`;
@@ -679,7 +655,6 @@
     renderOptionsTable();
     renderSwingsTable();
     renderHeavyTable();
-    updateDashboard(22);
     populateIntervalFilter();
 
     // Phase C3: Dynamic Polling of Live Interval & Portfolio State
@@ -754,7 +729,10 @@
         }
 
         // Phase C3/D: Dynamically re-render tables from structured JSON payload
-        if (Array.isArray(data.heavyweights) && data.heavyweights.length > 0) {
+        liveLoaded = true;
+        taxRates.fno = rateOf(data.options_tax, Number(data.options_gross));
+        taxRates.stcg = rateOf(data.swings_tax, Number(data.swings_gross));
+        if (Array.isArray(data.heavyweights)) {
           heavyData.length = 0;
           data.heavyweights.forEach(h => {
             heavyData.push({
@@ -771,11 +749,11 @@
           renderHeavyTable();
         }
 
-        if (Array.isArray(data.swing_assets) && data.swing_assets.length > 0) {
+        if (Array.isArray(data.swing_assets)) {
           swingsData.length = 0;
           data.swing_assets.forEach(s => {
             const entry = Number(s.entry_price || 0);
-            const cap = Number(s.capital_inr || 100000);
+            const cap = Number(s.capital_inr || 0);
             const shares = entry > 0 ? Math.floor(cap / entry) : 0;
             swingsData.push({
               ticker: s.ticker,
@@ -785,20 +763,20 @@
               shares: shares,
               entry: entry,
               spot: Number(s.current_spot || 0),
-              target: Number(s.target_price || (entry * 1.18)),
+              target: Number(s.target_price || 0),
               action: s.action || s.status || 'HOLD'
             });
           });
           renderSwingsTable();
         }
 
-        if (Array.isArray(data.options_legs) && data.options_legs.length > 0) {
+        if (Array.isArray(data.options_legs)) {
           optionsData.length = 0;
           data.options_legs.forEach(o => {
             optionsData.push({
               name: o.name,
-              margin: Number(o.min_margin_inr || 60000),
-              lot: Number(o.lot_qty || 75),
+              margin: Number(o.min_margin_inr || 0),
+              lot: Number(o.lot_qty || 0),
               entry: Number(o.entry_prem || 0),
               prev: Number(o.prev_prem || o.entry_prem || 0),
               curr: Number(o.curr_prem || 0),
@@ -807,6 +785,7 @@
           });
           renderOptionsTable();
         }
+        renderProbation();
       } catch (e) {
         console.warn('[TELEMETRY POLL] Could not reach current_interval.json:', e);
       }
