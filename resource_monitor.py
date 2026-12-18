@@ -128,9 +128,9 @@ class ResourceMonitor:
             self._alerted_critical.add(alert_key)
         else:
             self._alerted_warning.add(alert_key)
-        # Log
+        # Log - StructuredLogger API is 2-arg: logger.info(category, message)
         level_method = getattr(logger, level.lower())
-        level_method(f"RESOURCE {level}: {message} | {details}")
+        level_method("RESOURCE_MONITOR", f"RESOURCE {level}: {message} | {details}")
         # Callback
         if self.alert_callback:
             try:
