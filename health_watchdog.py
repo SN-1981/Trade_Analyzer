@@ -6,31 +6,180 @@ logging. Actual process restart happens ONLY when
 ENABLE_AUTO_RESTART=true (default off — alert-only is the safe default for a read-only desk monitor). Restart = os.execv re-exec of the same command,
 guarded by a cooldown so a persistently broken env cannot loop-restart.
 Never raises into the caller.
+
+SA-31 enhancements:
+- Feed age check: mcp_live_feed.json timestamp staleness
+- Interval age check: current_interval.json updated_at staleness  
+- External dead-man's switch alert (webhook/email) for sustained un-readiness
 """
 import os
 import sys
 import threading
 import time
+import json
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Optional
 from structured_logging import _logger as logger
 def _env_true(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("true", "1", "yes", "on")
-def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = None) -> Dict:
-    """Return {"ready": bool, "checks": {...}, "circuits": {...}}."""
+
+
+def _parse_iso_timestamp(ts: str) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        if '+' in ts or ts.endswith('Z'):
+            return datetime.fromisoformat(ts.replace('Z', '+00:00'))
+        else:
+            return datetime.fromisoformat(ts).replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    except Exception:
+        return None
+
+
+def _parse_updated_at(ts: str) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    except Exception:
+        return None
+
+
+def _get_feed_age_seconds(bridge_path: Optional[str] = None) -> Optional[float]:
+    try:
+        bpath = bridge_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_live_feed.json")
+        if not os.path.exists(bpath):
+            return None
+        with open(bpath, "r") as f:
+            data = json.load(f)
+        ts = data.get("timestamp")
+        dt = _parse_iso_timestamp(ts)
+        if dt is None:
+            return None
+        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        return (now - dt).total_seconds()
+    except Exception:
+        return None
+
+
+def _get_interval_age_seconds(interval_path: Optional[str] = None) -> Optional[float]:
+    try:
+        ipath = interval_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "current_interval.json")
+        if not os.path.exists(ipath):
+            return None
+        with open(ipath, "r") as f:
+            data = json.load(f)
+        ts = data.get("updated_at")
+        dt = _parse_updated_at(ts)
+        if dt is None:
+            return None
+        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        return (now - dt).total_seconds()
+    except Exception:
+        return None
+
+
+def _dead_mans_switch_alert(message: str, details: Dict) -> None:
+    webhook = os.getenv("DEAD_MANS_SWITCH_WEBHOOK", "").strip()
+    email_to = os.getenv("DEAD_MANS_SWITCH_EMAIL", "").strip()
+    
+    payload = {
+        "alert": "HEALTH_WATCHDOG_DEAD_MANS_SWITCH",
+        "message": message,
+        "details": details,
+        "timestamp": datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat(),
+    }
+    
+    if webhook:
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                webhook,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            urllib.request.urlopen(req, timeout=10)
+            logger.info("HEALTH_WATCHDOG", f"Dead-man's switch webhook sent: {message}")
+        except Exception as exc:
+            logger.warning("HEALTH_WATCHDOG", f"Dead-man's switch webhook failed: {exc}")
+    
+    if email_to:
+        try:
+            sender = os.getenv("MAIL_SENDER", "").strip()
+            password = os.getenv("MAIL_PASSWORD", "").strip().replace(" ", "")
+            smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+            smtp_port = int(os.getenv("SMTP_PORT", "465"))
+            if sender and password:
+                import smtplib
+                from email.mime.text import MIMEText
+                from email.mime.multipart import MIMEMultipart
+                
+                msg = MIMEMultipart()
+                msg["Subject"] = f"🚨 SuTrAna Dead-Man's Switch: {message}"
+                msg["From"] = sender
+                msg["To"] = email_to
+                body = f"""SuTrAna Health Watchdog Dead-Man's Switch Alert
+
+Message: {message}
+Time: {payload['timestamp']}
+Details: {json.dumps(details, indent=2)}
+
+This alert indicates the trading system may be hung or feed is stale.
+Check the dashboard at http://127.0.0.1:8080/health
+"""
+                msg.attach(MIMEText(body, "plain"))
+                
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as server:
+                    server.login(sender, password)
+                    server.send_message(msg)
+                logger.info("HEALTH_WATCHDOG", f"Dead-man's switch email sent to {email_to}: {message}")
+        except Exception as exc:
+            logger.warning("HEALTH_WATCHDOG", f"Dead-man's switch email failed: {exc}")
+
+
+def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = None, interval_path: Optional[str] = None) -> Dict:
+    """Return {"ready": bool, "checks": {...}, "circuits": {...}, "feed_age_sec": float, "interval_age_sec": float}."""
     checks: Dict[str, bool] = {}
+    feed_age = None
+    interval_age = None
+    
+    # DB check
     try:
         import sqlite3
-        path = db_path or os.getenv( "PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "portfolio.db"))
+        path = db_path or os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "portfolio.db"))
         with sqlite3.connect(path, timeout=5) as conn:
             conn.execute("SELECT 1")
         checks["db"] = True
     except Exception:
         checks["db"] = False
+    
+    # Bridge file existence
     try:
-        bpath = bridge_path or os.path.join( os.path.dirname(os.path.abspath(__file__)), "mcp_live_feed.json")
+        bpath = bridge_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_live_feed.json")
         checks["bridge"] = os.path.exists(bpath)
     except Exception:
         checks["bridge"] = False
+    
+    # Feed age check (staleness)
+    feed_age = _get_feed_age_seconds(bridge_path)
+    if feed_age is not None:
+        checks["feed_age_sec"] = feed_age
+        # Stale if older than 15 minutes (900 sec) during market hours
+        checks["feed_fresh"] = feed_age <= 900
+    else:
+        checks["feed_fresh"] = False
+    
+    # Interval age check (scheduler progress)
+    interval_age = _get_interval_age_seconds(interval_path)
+    if interval_age is not None:
+        checks["interval_age_sec"] = interval_age
+        # Stale if no interval completed in 30 minutes (1800 sec) during market hours
+        checks["interval_fresh"] = interval_age <= 1800
+    else:
+        checks["interval_fresh"] = False
+    
+    # Circuit breakers
     circuits: Dict[str, str] = {}
     try:
         from circuit_breaker import KITE_CIRCUIT, MCP_CIRCUIT, NSE_CIRCUIT
@@ -38,8 +187,17 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
             circuits[name] = cb.state.value
     except Exception:
         logger.debug("HEALTH_WATCHDOG", "HEALTH_WATCHDOG circuit check skipped")
-    ready = bool(checks.get("db") and checks.get("bridge"))
-    return {"ready": ready, "checks": checks, "circuits": circuits}
+    
+    # Overall readiness: DB + bridge + fresh feed + fresh interval
+    ready = bool(checks.get("db") and checks.get("bridge") and checks.get("feed_fresh") and checks.get("interval_fresh"))
+    
+    return {
+        "ready": ready,
+        "checks": checks,
+        "circuits": circuits,
+        "feed_age_sec": feed_age,
+        "interval_age_sec": interval_age,
+    }
 class HealthWatchdog:
     """Daemon thread: probe every interval; alert, optionally restart."""
     def __init__(self, interval_seconds: int = 300, fail_threshold: int = 3, restart_cooldown_seconds: int = 1800):
@@ -93,6 +251,18 @@ class HealthWatchdog:
                     self._act(health)
             else:
                 self._alerted_episode = True
+                # SA-31: Dead-man's switch external alert on first sustained unready episode
+                _dead_mans_switch_alert(
+                    "HEALTH_WATCHDOG sustained unready — feed/interval/scheduler may be hung",
+                    {
+                        "failures": self._failures,
+                        "threshold": self.fail_threshold,
+                        "checks": health["checks"],
+                        "circuits": health["circuits"],
+                        "feed_age_sec": health.get("feed_age_sec"),
+                        "interval_age_sec": health.get("interval_age_sec"),
+                    }
+                )
                 self._act(health)
         return health
     def _act(self, health: Dict):
