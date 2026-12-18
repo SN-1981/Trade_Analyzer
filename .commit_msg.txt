@@ -1,0 +1,11 @@
+docs: P3/P4 completion + live-only dashboard + review round 2
+
+- ARCHITECTURE_HLD.md: P3 (CSS class email, 16.6 KB) + P4 (FLD cycle_phase, zigzag_pivot, trend_strength)
+- STRATEGY_AND_LLD.md: Module specs for cycle_regime_analyzer.py + report_html_renderer.py + Section 10
+- ENH-16: §7.5 P3 complete (email budget), §7.6 P4 complete (FLD upgrade)
+- REQUIREMENTS.md: FR-45 (P3 email ≤102 KB), FR-46 (P4 FLD signature)
+- webapp_dashboard.html: Live-only data, no samples, esc() escaping
+- report_html_renderer.py: fit_email_body() implementation
+- REVIEW_ROUND2_2026-12-17.md: Moved from enhancements/ to docs/
+
+Tests: test_round2.py P3 email tests pass (4/4); SA-28 needs mobile_desktop_runner.py integration (8 failures)
