@@ -1899,9 +1899,9 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 ### COMBINED PORTFOLIO CAPITAL & P&L TOTALS
 * **Total Portfolio Capital Deployed:** **₹{total_port_capital:,.0f}** (Options Margin: ₹{opt_sum['total_margin']:,.0f} | Pillars: ₹{heavy_sum['total_capital']:,.0f} | Swings: ₹{swing_sum['total_capital']:,.0f})
-* **Aggregate Gross Profit:** **{port_gross_str}**
-* **Aggregate Statutory Tax Provision:** **-₹{total_port_tax:,.2f}** (F&O: -₹{comb_fno_tax:,.2f} | Equity STCG: -₹{heavy_sum['total_tax'] + swing_sum['total_tax']:,.2f})
-* **Aggregate Post-Tax Net Take-Home:** **{port_net_str}** (Blended Net ROI: **{port_roi:+.2f}%**)
+* **Session Gross Profit:** **{port_gross_str}**
+* **Session Statutory Tax Provision:** **-₹{total_port_tax:,.2f}** (F&O: -₹{comb_fno_tax:,.2f} | Equity STCG: -₹{heavy_sum['total_tax'] + swing_sum['total_tax']:,.2f})
+* **Session Post-Tax Net Take-Home:** **{port_net_str}** (Blended Net ROI: **{port_roi:+.2f}%**)  <!-- SA-35: session-scoped (MTM + today's realized); cumulative/MTD in Realized Ledger below -->
 {stock_decisions_section}
 ---
 
