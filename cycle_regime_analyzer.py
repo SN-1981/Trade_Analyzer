@@ -150,6 +150,38 @@ class CycleRegimeAnalyzer:
                 if vals[i] == min(window):
                     troughs.append(i)
 
+        # ZigZag trough-to-trough cycles (alternative detection method)
+        # Detect ZigZag peaks/troughs with configurable reversal threshold
+        zigzag_peaks = []
+        zigzag_troughs = []
+        if n >= 3:
+            # Simple ZigZag: find local extrema with minimum distance
+            zigzag_threshold = max(1.0, 0.005 * vals[0])  # 0.5% of first value or 1.0 minimum
+            last_extremum_idx = -1
+            last_extremum_type = None  # 'peak' or 'trough'
+            last_extremum_val = vals[0]
+
+            for i in range(1, n - 1):
+                if vals[i] > vals[i - 1] and vals[i] > vals[i + 1]:
+                    # Potential peak
+                    if vals[i] - last_extremum_val >= zigzag_threshold and last_extremum_type != 'peak':
+                        zigzag_peaks.append(i)
+                        last_extremum_idx = i
+                        last_extremum_type = 'peak'
+                        last_extremum_val = vals[i]
+                elif vals[i] < vals[i - 1] and vals[i] < vals[i + 1]:
+                    # Potential trough
+                    if last_extremum_val - vals[i] >= zigzag_threshold and last_extremum_type != 'trough':
+                        zigzag_troughs.append(i)
+                        last_extremum_idx = i
+                        last_extremum_type = 'trough'
+                        last_extremum_val = vals[i]
+
+        # Use ZigZag extrema if available, otherwise fall back to Williams fractals
+        if zigzag_peaks and zigzag_troughs:
+            peaks = zigzag_peaks
+            troughs = zigzag_troughs
+
         # Estimate dominant cycle period from peak-to-peak or trough-to-trough spacing
         all_extrema = sorted(set(peaks + troughs))
         if len(all_extrema) >= 2:
@@ -163,6 +195,38 @@ class CycleRegimeAnalyzer:
             est_period = max(4, min(40, round(sum(diffs) / len(diffs))))
         else:
             est_period = min(10, max(4, n // 2))
+
+        half_shift = max(2, est_period // 2)
+
+        # Cycle-phase % (early vs late-cycle turn window)
+        # Position within current half-cycle: 0% = trough, 50% = midpoint, 100% = peak
+        cycle_phase_pct = 0.0
+        if len(all_extrema) >= 2:
+            last_extremum_idx = all_extrema[-1]
+            prev_extremum_idx = all_extrema[-2]
+            half_cycle_len = last_extremum_idx - prev_extremum_idx
+            if half_cycle_len > 0:
+                cycle_phase_pct = min(100.0, max(0.0, ((n - 1 - last_extremum_idx) / half_cycle_len) * 100.0))
+            else:
+                cycle_phase_pct = 50.0  # default to midpoint
+        elif len(peaks) >= 2:
+            last_peak = peaks[-1]
+            prev_peak = peaks[-2]
+            half_cycle_len = last_peak - prev_peak
+            if half_cycle_len > 0:
+                cycle_phase_pct = min(100.0, max(0.0, ((n - 1 - last_peak) / half_cycle_len) * 100.0))
+            else:
+                cycle_phase_pct = 50.0
+        else:
+            cycle_phase_pct = 50.0
+
+        # Determine cycle phase label
+        if cycle_phase_pct <= 25.0:
+            cycle_phase_label = "EARLY"
+        elif cycle_phase_pct <= 75.0:
+            cycle_phase_label = "MID"
+        else:
+            cycle_phase_label = "LATE"
 
         half_shift = max(2, est_period // 2)
         ref_idx = max(0, n - 1 - half_shift)
@@ -208,6 +272,10 @@ class CycleRegimeAnalyzer:
             "projected_target_dn": projected_dn,
             "peaks_detected": len(peaks),
             "troughs_detected": len(troughs),
+            "zigzag_peaks_detected": len(zigzag_peaks),
+            "zigzag_troughs_detected": len(zigzag_troughs),
+            "cycle_phase_pct": round(cycle_phase_pct, 2),
+            "cycle_phase_label": cycle_phase_label,
             "confluence_20_40d": "BULL" if confluence_bull else ("BEAR" if confluence_bear else "NONE"),
         }
 

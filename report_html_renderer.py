@@ -177,40 +177,71 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .pill.aggressive {{ background-color:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }}
     .pill.conservative {{ background-color:#dcfce7; color:#166534; border:1px solid #86efac; }}
     .pill.safe {{ background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; }}
+
+    /* B-03: Layout & typography utilities (replace repeated inline styles) */
+    .email-canvas {{ background-color:#f8fafc; color:#0f172a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; margin:0; padding:0; }}
+    .email-container {{ padding:0 12px; }}
+    .email-card {{ width:100%; max-width:940px; background-color:#ffffff; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.05); text-align:left; }}
+    .card-inner {{ padding:24px 28px; }}
+    .section-title {{ margin:0 0 6px 0; font-size:22px; font-weight:800; color:#0f172a; letter-spacing:-0.4px; }}
+    .section-meta {{ font-size:12px; color:#64748b; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }}
+    .kpi-table {{ margin-bottom:20px; border-collapse:separate; border-spacing:8px 0; }}
+    .flash-alert {{ display:inline-block; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; margin-right:6px; }}
+    .badge-verified {{ background-color:#dcfce7; color:#166534; border:1px solid #86efac; }}
+    .badge-tax {{ background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; }}
+    .kpi-label {{ font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; }}
+    .kpi-value {{ font-size:18px; font-weight:800; color:#0f172a; }}
+    .section-separator {{ border-bottom:1px solid #e2e8f0; padding-bottom:16px; margin-bottom:20px; }}
+    .card-header {{ padding-bottom:16px; border-bottom:1px solid #e2e8f0; margin-bottom:20px; }}
+    .card-inner {{ padding:24px 28px; }}
+    .table-wrap {{ overflow-x:auto; margin:14px 0; border:1px solid #e2e8f0; border-radius:6px; background-color:#ffffff; }}
+    .data-table {{ width:100%; border-collapse:collapse; text-align:left; font-size:12px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color:#ffffff; }}
+    .data-table th {{ padding:10px 12px; font-weight:700; color:#334155; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #cbd5e1; white-space:nowrap; background-color:#f1f5f9; }}
+    .data-table td {{ padding:9px 12px; border-bottom:1px solid #f1f5f9; font-family:'JetBrains Mono', Consolas, Monaco, monospace; font-size:12px; white-space:nowrap; }}
+    .data-table tr.bg-alt td {{ background-color:#f8fafc; }}
+    .data-table tr.bold-row td {{ background-color:#f8fafc; border-top:2px solid #cbd5e1; font-weight:700; }}
+    .data-table td.num {{ color:#0f172a; font-weight:500; }}
+    .data-table td.num.pos {{ color:#15803d; font-weight:700; }}
+    .data-table td.num.neg {{ color:#b91c1c; font-weight:700; }}
+
+    /* Footer styles */
+    .footer-text {{ font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace; line-height:1.7; }}
+    .disclaimer {{ font-size:10px; color:#64748b; }}
+    .copyright {{ color:#0f172a; font-weight:700; }}
   </style>
 </head>
-<body class="email-canvas" style="margin:0; padding:0; background-color:#f8fafc; color:#0f172a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+<body class="email-canvas">
 
   <!-- Outer Canvas Table (Centers Report & Adapts to White/Black Mail Chrome) -->
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" class="email-canvas" style="background-color:#f8fafc; width:100%; margin:0; padding:20px 0;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" class="email-canvas">
     <tr>
-      <td align="center" class="email-container" style="padding:0 12px;">
+      <td align="center" class="email-container">
 
         <!-- Main Enclosed Card (Guarantees Crisp Contrast on Any Client) -->
-        <table width="940" cellpadding="0" cellspacing="0" border="0" class="email-card" style="width:100%; max-width:940px; background-color:#ffffff; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; box-shadow:0 4px 12px rgba(0,0,0,0.05); text-align:left;">
+        <table width="940" cellpadding="0" cellspacing="0" border="0" class="email-card">
           <tr>
-            <td style="padding:24px 28px;">
+            <td class="card-inner">
 
               <!-- Header Block -->
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:20px; border-bottom:1px solid #e2e8f0; padding-bottom:16px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" class="section-separator">
                 <tr>
                   <td style="vertical-align:middle;">
-                    <h1 style="margin:0 0 6px 0; font-size:22px; font-weight:800; color:#0f172a; letter-spacing:-0.4px;">⚡ {headline_title}</h1>
-                    <div style="font-size:12px; color:#64748b; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-                      Trading Session: <strong style="color:#0f172a;">{session_date}</strong> &nbsp;&bull;&nbsp; 
-                      Generated: <strong style="color:#0f172a;">{generation_timestamp}</strong> &nbsp;&bull;&nbsp; 
-                      Platform: <strong style="color:#0f172a;">SuTrAna - Sunil's Trade Analyzer (v19)</strong>
+                    <h1 class="section-title">⚡ {headline_title}</h1>
+                    <div class="section-meta">
+                      Trading Session: <strong>{session_date}</strong> &nbsp;&bull;&nbsp; 
+                      Generated: <strong>{generation_timestamp}</strong> &nbsp;&bull;&nbsp; 
+                      Platform: <strong>SuTrAna - Sunil's Trade Analyzer (v19)</strong>
                     </div>
                   </td>
                   <td align="right" style="vertical-align:middle; white-space:nowrap;">
-                    <span style="display:inline-block; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; background-color:#dcfce7; color:#166534; border:1px solid #86efac; margin-right:6px;">● PROTOCOL VERIFIED</span>
-                    <span style="display:inline-block; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; background-color:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">F&O 31.2% & STCG 20.8%</span>
+                    <span class="flash-alert badge-verified">● PROTOCOL VERIFIED</span>
+                    <span class="flash-alert badge-tax">F&O 31.2% &amp; STCG 20.8%</span>
                   </td>
                 </tr>
               </table>
 
               <!-- KPI Highlights Grid (Universal Table Layout - Never Breaks in Email) -->
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" class="kpi-table" style="margin-bottom:20px; border-collapse:separate; border-spacing:8px 0;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" class="kpi-table">
                 {kpi_grid}
               </table>
 
@@ -227,9 +258,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
               {body_content_html}
 
               <!-- Collapsible Acronym & Metric Glossary -->
-              <details style="margin-top:20px; border:1px solid #e2e8f0; border-radius:6px; padding:10px 14px; background-color:#f8fafc;">
-                <summary style="cursor:pointer; font-size:12px; font-weight:700; color:#1e293b;">&#128214; Acronym &amp; Metric Glossary (Click to expand: BSM, CSS, STCG, LTCG, GEX, PCR, FLD)</summary>
-                <div style="margin-top:10px; font-size:11px; color:#334155; line-height:1.6;">
+              <details class="details-glossary">
+                <summary class="details-summary">&#128214; Acronym &amp; Metric Glossary (Click to expand: BSM, CSS, STCG, LTCG, GEX, PCR, FLD)</summary>
+                <div class="details-content">
                   <strong>BSM (Black-Scholes-Merton):</strong> Theoretical option pricing model for Greeks (&Delta;, &Gamma;, &Theta;, &nu;). Never used for new entries when live quotes fail.<br>
                   <strong>CSS (Composite Success Score):</strong> Weighted overnight forecast accuracy (0&ndash;100%) combining Directional Hit and Amplitude Accuracy.<br>
                   <strong>STCG / LTCG / F&amp;O Tax:</strong> Statutory Indian taxes &mdash; 20.80% STCG (&lt;12m equity), 12.50% LTCG (&ge;12m equity), 31.20% F&amp;O net-of-loss (brokerage excluded).<br>
@@ -239,12 +270,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
               </details>
 
               <!-- Footer & Copyright -->
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px; border-top:1px solid #e2e8f0; padding-top:16px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" class="section-separator">
                 <tr>
-                  <td align="center" style="font-size:11px; color:#64748b; font-family:'JetBrains Mono', Consolas, monospace; line-height:1.7;">
+                  <td align="center" class="footer-text">
                     Deterministic Execution by FullSpectrumTradingEngine &bull; Canonical Trading Desk Protocol &bull; Real-Time Settlement<br>
-                    <span style="font-size:10px; color:#64748b;">Disclaimer: Model output for personal research only &mdash; not investment advice. Costs and tax provisions are indicative estimates; see report header for data sources &amp; models used.</span><br>
-                    <span style="color:#0f172a; font-weight:700;">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
+                    <span class="disclaimer">Disclaimer: Model output for personal research only &mdash; not investment advice. Costs and tax provisions are indicative estimates; see report header for data sources &amp; models used.</span><br>
+                    <span class="copyright">&copy; 2026 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
                   </td>
                 </tr>
               </table>
