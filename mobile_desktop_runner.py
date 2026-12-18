@@ -3844,10 +3844,18 @@ def _run_phase_derivatives_and_feedback(
         hist_closes = []
     if len(hist_closes) < 60:
         try:
-            from kite_mcp_server import query_nse_index_history
-            bhav_hist = query_nse_index_history(index_name="Nifty 50", months=6, timeout=8)
-            if bhav_hist and len(bhav_hist) > len(hist_closes):
-                hist_closes = bhav_hist
+            from kite_mcp_server import fetch_bhavcopy_history_with_dates
+            bhav_bars = fetch_bhavcopy_history_with_dates(index_name="Nifty 50", months=6, timeout=8)
+            if bhav_bars:
+                # Use bhavcopy data with dates
+                bhav_hist = [bar["close"] for bar in bhav_bars if bar.get("close") is not None]
+                if bhav_hist and len(bhav_hist) > len(hist_closes):
+                    hist_closes = bhav_hist
+                # P2: Persist Bhavcopy 6M closes to portfolio.db for Hurst/FLD fallback
+                try:
+                    portfolio.backfill_daily_market_snapshots(bhav_bars)
+                except Exception as _bfe:
+                    _logger.debug("bhavcopy persistence skipped: %s", _bfe)
         except (ImportError, ValueError, TypeError, OSError) as _e:
             _logger.debug("bhavcopy history seed skipped: %s", _e)
     if not hist_closes or hist_closes[-1] != nifty_spot:

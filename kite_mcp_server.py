@@ -17,8 +17,8 @@ import sys
 import json
 import time
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Callable, Tuple
+from datetime import datetime, date, timezone, timedelta
+from typing import Dict, Any, List, Optional, Callable, Tuple, Union
 import urllib.request
 import urllib.error
 import http.cookiejar
@@ -693,6 +693,82 @@ def query_nse_index_history(index_name: str = "Nifty 50", months: int = 6, timeo
     return raw_closes
 
 
+def fetch_bhavcopy_history_with_dates(index_name: str = "Nifty 50", months: int = 6, timeout: int = 10) -> List[Dict[str, Any]]:
+    """
+    Fetches Bhavcopy historical data with dates for persistence.
+    Returns list of dicts with 'trading_date' and 'close' keys, or [] on failure.
+    """
+    try:
+        from kite_mcp_server import query_nse_index_history
+        # We need to re-implement the logic here to get dates
+        # For now, reuse the internal logic
+        import json
+        from kite_mcp_server import _call_remote_mcp_tool, _nse_rate_limiter, NSE_CIRCUIT
+        from circuit_breaker import CircuitOpenError
+        
+        def _call():
+            return _call_remote_mcp_tool(
+                "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+                "get_index_history",
+                {"indexName": index_name, "months": int(months), "endDate": "today"},
+                client_name="sutrana-nse-bhavcopy-hist-persist",
+                timeout=timeout
+            )
+
+        def _rate_limited_call():
+            _nse_rate_limiter.acquire("nse_bhavcopy_hist_persist", timeout=5.0)
+            return _call()
+
+        try:
+            payload = NSE_CIRCUIT.call(_rate_limited_call)
+        except CircuitOpenError:
+            _logger.debug("NSE Bhavcopy index history circuit open, returning empty")
+            return []
+        except Exception as e:
+            _logger.debug(f"NSE Bhavcopy index history call failed: {e}")
+            return []
+
+    except Exception as e:
+        _logger.debug(f"Bhavcopy history with dates fetch failed: {e}")
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+
+    rows = (
+        payload.get("history")
+        or payload.get("data")
+        or payload.get("records")
+        or payload.get("rows")
+        or []
+    )
+    if not isinstance(rows, list):
+        return []
+
+    bars: List[Dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        close_raw = item.get("close") if item.get("close") is not None else (
+            item.get("Close") if item.get("Close") is not None else item.get("closingValue")
+        )
+        if close_raw is None:
+            continue
+        try:
+            c_val = float(str(close_raw).replace(",", "").strip())
+        except (TypeError, ValueError):
+            continue
+        if c_val <= 0:
+            continue
+        dt_str = str(item.get("date") or item.get("Date") or item.get("historicalDate") or "").strip()
+        if dt_str:
+            bars.append({"trading_date": dt_str[:10], "close": c_val})
+
+    if bars:
+        bars.sort(key=lambda x: x["trading_date"])
+    return bars
+
+
 def query_nse_index_ohlc_bars(index_name: str = "Nifty 50", months: int = 36, timeout: int = 15) -> List[Dict[str, Any]]:
     """
     ENH-16 WP-A: Queries NSE Bhavcopy MCP `get_index_history` for structured OHLC bars.
@@ -784,8 +860,238 @@ def fetch_multi_year_market_bars(years: int = 3, timeout: int = 15) -> List[Dict
     return [merged[k] for k in sorted(merged.keys())]
 
 
-# ---------------------------------------------------------------------------
-# E8 (catalog, 2026-12-11): second backfill source for years 2-3.
+# ===========================================================================
+# Kite Connect v3 Historical Data & Instruments Cache (TODO-P20, P21)
+# ===========================================================================
+# Direct Kite Connect v3 API calls (bypassing MCP) for:
+# - Historical candles: GET /instruments/historical/:token/:interval
+#   with oi=1, continuous=1 for futures
+# - Daily instruments master: GET /instruments/NFO and /NSE
+# Cached in SQLite (portfolio.db) for offline/after-hours access.
+
+def fetch_kite_historical_candles(
+    instrument_token: int,
+    interval: str,
+    from_date: Union[date, datetime],
+    to_date: Union[date, datetime],
+    oi: bool = True,
+    continuous: bool = False,
+    timeout: int = 10,
+) -> List[Dict[str, Any]]:
+    """
+    Fetch historical OHLCV candles via Kite Connect v3 API.
+    
+    Args:
+        instrument_token: Kite instrument token (e.g., 256265 for NIFTY 50)
+        interval: Candle interval ("minute", "3minute", "5minute", "10minute", 
+                  "15minute", "30minute", "60minute", "day")
+        from_date: Start date (inclusive)
+        to_date: End date (inclusive)
+        oi: Include open interest (for F&O)
+        continuous: Use continuous futures data (for futures tokens)
+        timeout: Request timeout in seconds
+    
+    Returns:
+        List of dicts with keys: date, open, high, low, close, volume, oi (optional)
+        Empty list on failure (never raises).
+    """
+    connector = _get_connector()
+    if not connector.is_kite_connected():
+        _logger.debug("Kite not connected, historical candles unavailable")
+        return []
+    
+    kite = connector.kite
+    if kite is None:
+        return []
+    
+    # Normalize dates
+    if isinstance(from_date, datetime):
+        from_date = from_date.date()
+    if isinstance(to_date, datetime):
+        to_date = to_date.date()
+    
+    try:
+        candles = kite.historical_data(
+            instrument_token=instrument_token,
+            from_date=from_date,
+            to_date=to_date,
+            interval=interval,
+            oi=oi,
+            continuous=continuous,
+        )
+        if not candles:
+            return []
+        
+        normalized = []
+        for c in candles:
+            normalized.append({
+                "date": c.get("date"),
+                "open": float(c.get("open", 0)) if c.get("open") is not None else None,
+                "high": float(c.get("high", 0)) if c.get("high") is not None else None,
+                "low": float(c.get("low", 0)) if c.get("low") is not None else None,
+                "close": float(c.get("close", 0)) if c.get("close") is not None else None,
+                "volume": int(c.get("volume", 0)) if c.get("volume") is not None else 0,
+                "oi": int(c.get("oi", 0)) if c.get("oi") is not None else None,
+            })
+        return normalized
+    
+    except Exception as e:
+        _logger.debug("Kite historical_data failed for token %s: %s", instrument_token, e)
+        return []
+
+
+def fetch_kite_historical_continuous_futures(
+    instrument_token: int,
+    interval: str,
+    from_date: Union[date, datetime],
+    to_date: Union[date, datetime],
+    timeout: int = 10,
+) -> List[Dict[str, Any]]:
+    """Fetch continuous futures historical data (automatic rollover)."""
+    return fetch_kite_historical_candles(
+        instrument_token=instrument_token,
+        interval=interval,
+        from_date=from_date,
+        to_date=to_date,
+        oi=True,
+        continuous=True,
+        timeout=timeout,
+    )
+
+
+_INSTRUMENTS_CACHE_FILE = os.path.join(os.path.dirname(__file__), "instruments_cache.json")
+_INSTRUMENTS_CACHE_TTL_HOURS = 24  # Refresh once per day
+
+
+def _download_instruments_csv(url: str, timeout: int = 30) -> Optional[str]:
+    """Download instruments CSV from Kite's public endpoint."""
+    import urllib.request
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "text/csv,application/csv,text/plain,*/*",
+    }
+    try:
+        req = urllib.request.Request(url, headers=hdrs)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) == 200:
+                return resp.read().decode("utf-8")
+    except Exception as e:
+        _logger.debug("Instruments CSV download failed for %s: %s", url, e)
+    return None
+
+
+def _parse_instruments_csv(csv_text: str, segment: str) -> List[Dict[str, Any]]:
+    """Parse Kite instruments CSV into list of dicts."""
+    import csv
+    import io
+    instruments = []
+    try:
+        reader = csv.DictReader(io.StringIO(csv_text))
+        for row in reader:
+            instruments.append({
+                "instrument_token": int(row.get("instrument_token", 0)),
+                "exchange_token": row.get("exchange_token", ""),
+                "tradingsymbol": row.get("tradingsymbol", ""),
+                "name": row.get("name", ""),
+                "expiry": row.get("expiry", "") or None,
+                "strike": float(row.get("strike", 0)) if row.get("strike") else 0.0,
+                "lot_size": int(row.get("lot_size", 0)) if row.get("lot_size") else 0,
+                "instrument_type": row.get("instrument_type", ""),
+                "segment": segment,
+                "tick_size": float(row.get("tick_size", 0)) if row.get("tick_size") else 0.0,
+            })
+    except Exception as e:
+        _logger.debug("Instruments CSV parse failed for %s: %s", segment, e)
+    return instruments
+
+
+def load_instruments_cache() -> Dict[str, List[Dict[str, Any]]]:
+    """Load instruments cache from local JSON file."""
+    cache = {"NFO": [], "NSE": []}
+    if not os.path.exists(_INSTRUMENTS_CACHE_FILE):
+        return cache
+    try:
+        with open(_INSTRUMENTS_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        cache["NFO"] = data.get("NFO", [])
+        cache["NSE"] = data.get("NSE", [])
+        _logger.debug("Loaded instruments cache: NFO=%d, NSE=%d", len(cache["NFO"]), len(cache["NSE"]))
+    except (OSError, json.JSONDecodeError) as e:
+        _logger.debug("Instruments cache load failed: %s", e)
+    return cache
+
+
+def save_instruments_cache(nfo: List[Dict[str, Any]], nse: List[Dict[str, Any]]) -> bool:
+    """Save instruments cache to local JSON file."""
+    try:
+        data = {
+            "NFO": nfo,
+            "NSE": nse,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with open(_INSTRUMENTS_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        _logger.debug("Saved instruments cache: NFO=%d, NSE=%d", len(nfo), len(nse))
+        return True
+    except (OSError, TypeError) as e:
+        _logger.debug("Instruments cache save failed: %s", e)
+        return False
+
+
+def is_instruments_cache_fresh(max_age_hours: int = _INSTRUMENTS_CACHE_TTL_HOURS) -> bool:
+    """Check if instruments cache exists and is within TTL."""
+    if not os.path.exists(_INSTRUMENTS_CACHE_FILE):
+        return False
+    try:
+        stat = os.stat(_INSTRUMENTS_CACHE_FILE)
+        age_hours = (time.time() - stat.st_mtime) / 3600
+        return age_hours <= max_age_hours
+    except OSError:
+        return False
+
+
+def refresh_instruments_cache(force: bool = False, timeout: int = 30) -> Dict[str, Any]:
+    """
+    Download and cache daily NFO/NSE instruments from Kite.
+    Called once per day at ~08:30 AM (TODO-P21).
+    
+    Returns: {nfo_count, nse_count, updated, source}
+    """
+    if not force and is_instruments_cache_fresh():
+        cache = load_instruments_cache()
+        return {
+            "nfo_count": len(cache["NFO"]),
+            "nse_count": len(cache["NSE"]),
+            "updated": False,
+            "source": "cache",
+        }
+    
+    # Download NFO instruments
+    nfo_csv = _download_instruments_csv("https://api.kite.trade/instruments/NFO", timeout)
+    nfo_instruments = _parse_instruments_csv(nfo_csv, "NFO") if nfo_csv else []
+    
+    # Download NSE instruments
+    nse_csv = _download_instruments_csv("https://api.kite.trade/instruments/NSE", timeout)
+    nse_instruments = _parse_instruments_csv(nse_csv, "NSE") if nse_csv else []
+    
+    if nfo_instruments or nse_instruments:
+        save_instruments_cache(nfo_instruments, nse_instruments)
+        return {
+            "nfo_count": len(nfo_instruments),
+            "nse_count": len(nse_instruments),
+            "updated": True,
+            "source": "download",
+        }
+    
+    # Fallback to existing cache if download failed
+    cache = load_instruments_cache()
+    return {
+        "nfo_count": len(cache["NFO"]),
+        "nse_count": len(cache["NSE"]),
+        "updated": False,
+        "source": "cache_fallback",
+    }
+
 # The Bhavcopy MCP caps get_index_history at ~12mo (~246 bars), so the
 # 750-row SLO accumulates via daily capture. Candidate public NSE archive
 # endpoints were probed live on 2026-12-11 (index-history API, archives
@@ -1334,7 +1640,7 @@ class ReadOnlyKiteConnectProxy:
     """
     ALLOWED_READONLY = frozenset({
         # market data (ltp/quote are the only methods SuTrAna calls today)
-        "ltp", "quote", "ohlc", "historical", "option_chain",
+        "ltp", "quote", "ohlc", "historical", "historical_data", "option_chain",
         # account/portfolio reads (no mutation)
         "margins", "positions", "holdings", "orders", "trades",
         "profile", "instruments", "mf_orders", "mf_holdings",
