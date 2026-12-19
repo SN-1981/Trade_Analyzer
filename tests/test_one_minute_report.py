@@ -17,7 +17,7 @@ import pytest
 # SA-04: repo-relative (was a hard-coded c:/Users/... absolute path)
 BASE = Path(__file__).resolve().parent.parent
 SRC_DIR = BASE / "reports" / "2026" / "12" / "09122026"
-SRC_FILES = ["interval_0920.html", "interval_0930.html"]
+SRC_FILES = ["interval_0920.md", "interval_0930.md"]
 
 
 def _seed(tmpdir: Path, files=SRC_FILES):
@@ -83,7 +83,7 @@ def test_attach_flag_marks_attachable(tmp_path, monkeypatch):
 
 def test_first_interval_only(tmp_path, monkeypatch):
     import one_minute_report as om
-    _seed(tmp_path, files=["interval_0920.html"])
+    _seed(tmp_path, files=["interval_0920.md"])
     monkeypatch.setenv("ENABLE_ONE_MINUTE_VIEW", "true")
     result = om.generate_for_interval(str(tmp_path))
     assert result["ok"] is True, result
@@ -94,7 +94,7 @@ def test_first_interval_only(tmp_path, monkeypatch):
 def test_corrupt_predecessor_tolerated(tmp_path, monkeypatch):
     import one_minute_report as om
     _seed(tmp_path)
-    (tmp_path / "interval_0902.html").write_text("<html><body>garbage</body></html>", encoding="utf-8")
+    (tmp_path / "interval_0902.md").write_text("# garbage markdown\n\nbroken content", encoding="utf-8")
     monkeypatch.setenv("ENABLE_ONE_MINUTE_VIEW", "true")
     result = om.generate_for_interval(str(tmp_path))
     assert result["ok"] is True, result

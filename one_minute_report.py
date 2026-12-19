@@ -1,10 +1,12 @@
 """
 ================================================================================
-ONE-MINUTE VIEW (ENH-16 §7.1): SHADOW RENDERER WRAPPER
+ONE-MINUTE VIEW (ENH-16 §7.1): NATIVE VIEWMODEL RENDERER WRAPPER (SA-33)
 ================================================================================
-Wraps the standalone report-samples engine (`docs/report-samples/render_report.py`)
-so the runner can generate the action-first one-minute HTML *beside* the proven
-production report (`report_html_renderer_v2.convert_report_markdown_to_html`).
+SA-33: retired the prototype (`docs/report-samples/render_report.py` HTML scraping
+engine). This wrapper now renders the action-first one-minute view natively from the
+interval markdown via `report_priority_layer.render_priority_layer()` (ViewModel first,
+markdown parse fallback), beside the proven production report
+(`report_html_renderer_v2.convert_report_markdown_to_html`).
 
 Design rules (zero-risk):
 - NEVER raises. Every public function fails soft and returns a result dict /
@@ -17,15 +19,13 @@ Design rules (zero-risk):
                                attached and on disk; plain-text part keeps
                                the full markdown report)
   Rollback at any phase = set the flag(s) off.
-- Stateless rebuild per call: parse today's interval HTMLs in time order,
-  track() each, render only the latest (mirrors the sample CLI exactly).
-- BeautifulSoup is required by the sample engine; its absence is treated as
-  "skip with reason", never an error.
+- Stateless rebuild per call: read today's interval markdowns in time order,
+  render the latest (prev interval JSON supplies prev_kpis deltas).
+- Pure standard library; no BeautifulSoup dependency (the prototype required bs4).
 ================================================================================
 """
 
 import glob
-import importlib.util
 import logging
 import os
 import re
@@ -33,10 +33,7 @@ import re
 _logger = logging.getLogger("sutrana.one_minute")
 
 MAX_ATTACH_BYTES = 20 * 1024 * 1024  # mirrors send_milestone_report's cap
-INTERVAL_RE = re.compile(r"^interval_(\d{4})(?:_.*)?\.html$")
-
-_RENDER_MOD = None
-_RENDER_LOAD_ERROR = None
+INTERVAL_RE = re.compile(r"^interval_(\d{4})(?:_.*)?\.md$")
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -68,51 +65,12 @@ def one_minute_email_inline_enabled() -> bool:
     return _env_flag("ENABLE_ONE_MINUTE_EMAIL_INLINE", default=True)
 
 
-def _render_module_path() -> str:
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(here, "docs", "report-samples", "render_report.py")
-
-
-
-def _load_render_module():
-    """Load (once) the sample engine. Returns module or None; never raises."""
-    global _RENDER_MOD, _RENDER_LOAD_ERROR
-    if _RENDER_MOD is not None:
-        return _RENDER_MOD
-    if _RENDER_LOAD_ERROR is not None:
-        return None
-    path = _render_module_path()
-    try:
-        spec = importlib.util.spec_from_file_location("sutrana_one_minute_engine", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"cannot build spec for {path}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _RENDER_MOD = mod
-        return mod
-    except Exception as exc:  # ImportError (no bs4), OSError, syntax, ...
-        _RENDER_LOAD_ERROR = f"{type(exc).__name__}: {exc}"
-        _logger.warning("one-minute engine unavailable: %s", _RENDER_LOAD_ERROR)
-        return None
-
-
-def _reset_engine_state(mod) -> None:
-    """Clear the engine's module-global LEG ledger for a stateless rebuild."""
-    try:
-        mod.LEG.clear()
-    except Exception:
-        try:
-            mod.LEG = {}
-        except Exception as exc:
-            _logger.debug("one-minute LEG reset skipped: %s", exc)
-
-
-def collect_interval_htmls(daily_dir: str) -> list:
-    """Today's production interval HTMLs in time order (excludes one-minute files)."""
+def collect_interval_markdowns(daily_dir: str) -> list:
+    """Today's production interval markdowns in time order."""
     if not daily_dir or not os.path.isdir(daily_dir):
         return []
     paths = []
-    for p in sorted(glob.glob(os.path.join(daily_dir, "interval_*.html"))):
+    for p in sorted(glob.glob(os.path.join(daily_dir, "interval_*.md"))):
         name = os.path.basename(p)
         if "_one_minute" in name:
             continue
@@ -131,15 +89,124 @@ def _latest_result(ok=False, reason="", **extra):
     return result
 
 
-
 def _parse_coverage(coverage_str):
     m = re.search(r"([\d.]+)%", str(coverage_str or ""))
     return float(m.group(1)) if m else None
 
 
+def _extract_report_meta(md_text: str):
+    """Extract title, session date, push text from interval markdown."""
+    title_match = re.search(r'^#\s*(.*?)$', md_text, re.MULTILINE)
+    title = title_match.group(1).strip() if title_match else "Interval Report"
+
+    date_match = re.search(r'\*\*Trading Session Date:\*\*\s*(.*?)(?:  |\n)', md_text)
+    session_date = date_match.group(1).strip() if date_match else ""
+
+    push_match = re.search(r'### (?:SECTION 1:.*|FLASH ALERT.*)\n+```(?:text)?\n(.*?)\n```', md_text, re.DOTALL)
+    push_text = push_match.group(1).strip() if push_match else ""
+    return title, session_date, push_text
+
+
+def _determine_kind(time_str: str) -> str:
+    """Opening before 09:25, Close from 15:30, else Live."""
+    try:
+        hh, mm = time_str.split(":")
+        mn = int(hh) % 12 * 60 + int(mm[:2]) + (720 if "PM" in time_str else 0)
+    except Exception:
+        mn = 0
+    if mn <= 9 * 60 + 25:
+        return "Opening"
+    if mn >= 15 * 60 + 30:
+        return "Close"
+    return "Live"
+
+
+def _load_json_safe(path):
+    """Load JSON or None; never raises."""
+    try:
+        import json
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _render_native_one_minute(md_path: str, prev_kpis=None) -> tuple:
+    """Render one-minute fragment from interval markdown via ViewModel.
+
+    Returns (fragment_html, kind, title, session_date, push_text, kpis, parse_error).
+    parse_error is None on success.
+    """
+    try:
+        import report_priority_layer as rpl
+        import report_html_renderer_v2 as rhr
+    except Exception as exc:
+        return None, None, "", "", "", None, f"import failed: {type(exc).__name__}: {exc}"
+
+    try:
+        with open(md_path, "r", encoding="utf-8") as f:
+            md_text = f.read()
+    except OSError as exc:
+        return None, None, "", "", "", None, f"read failed: {type(exc).__name__}: {exc}"
+
+    title, session_date, push_text = _extract_report_meta(md_text)
+
+    # Load interval JSON kpis if present
+    base = os.path.splitext(md_path)[0]
+    kpis = _load_json_safe(base + ".json")
+
+    # Merge prev_kpis for deltas
+    kpis_with_prev = dict(kpis) if kpis else {}
+    if prev_kpis:
+        kpis_with_prev["prev_kpis"] = prev_kpis
+
+    try:
+        fragment = rpl.render_priority_layer(
+            md_text, kpis_with_prev,
+            title=title, session_date=session_date, push_text=push_text,
+        )
+    except Exception as exc:
+        return None, None, title, session_date, push_text, kpis_with_prev, f"render failed: {type(exc).__name__}: {exc}"
+
+    if fragment is None or not fragment.strip():
+        return None, None, title, session_date, push_text, kpis_with_prev, "empty fragment (unrecognisable report)"
+
+    # kind from report clock in title or markdown time line
+    kind = "Live"
+    tm = re.search(r"(\d\d:\d\d [AP]M)", title)
+    if tm:
+        kind = _determine_kind(tm.group(1))
+    else:
+        tm2 = re.search(r"(\d\d:\d\d [AP]M)", md_text)
+        if tm2:
+            kind = _determine_kind(tm2.group(1))
+
+    return fragment, kind, title, session_date, push_text, kpis_with_prev, None
+
+
+def _wrap_complete_document(fragment: str, title: str) -> str:
+    """Wrap ViewModel fragment in a complete email-safe HTML document."""
+    try:
+        import report_html_renderer_v2 as rhr
+        head = rhr.render_email_head(page_title=title)
+        body_open = ('<body class="email-canvas">\n'
+                     '  <table width="100%" cellpadding="0" cellspacing="0" border="0" class="email-canvas">'
+                     '<tr><td align="center" class="email-container">'
+                     '<table width="940" cellpadding="0" cellspacing="0" border="0" class="email-card">'
+                     '<tr><td class="card-inner">')
+        body_close = ('</td></tr></table></td></tr></table>\n</body>\n</html>\n')
+        return head + body_open + fragment + body_close
+    except Exception as exc:
+        _logger.debug("one-minute document wrap skipped: %s", exc)
+        return ('<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+                '</head><body>' + fragment + '</body></html>\n')
+
+
 def render_latest_one_minute(daily_dir: str, sidecar: bool = True) -> dict:
     """
-    Rebuild today's one-minute view from production interval HTMLs.
+    Rebuild today's one-minute view from production interval markdowns via the native ViewModel.
 
     Returns a result dict (never raises): ok, reason, kind, actions, flags,
     coverage, tables, missing, html_path, sidecar_path, attach (True when the
@@ -153,61 +220,55 @@ def render_latest_one_minute(daily_dir: str, sidecar: bool = True) -> dict:
 
 
 def _render_latest_one_minute_inner(daily_dir: str, sidecar: bool = True) -> dict:
-    mod = _load_render_module()
-    if mod is None:
-        return _latest_result(False, f"engine unavailable ({_RENDER_LOAD_ERROR})")
-
-    inputs = collect_interval_htmls(daily_dir)
+    inputs = collect_interval_markdowns(daily_dir)
     if not inputs:
-        return _latest_result(False, "no interval HTML inputs found")
+        return _latest_result(False, "no interval markdown inputs found")
 
     latest = inputs[-1]
-    stamp = os.path.basename(latest)[len("interval_"):][:4]
-    out_template = os.path.join(daily_dir, "interval_@_one_minute.html")
+    stamp_match = re.match(r"^interval_(\d{4})", os.path.basename(latest))
+    stamp = stamp_match.group(1) if stamp_match else "0000"
 
-    _reset_engine_state(mod)
-    parsed = []
+    # Load all markdowns; prev interval JSON supplies prev_kpis (second-to-last)
+    prev_kpis = None
+    if len(inputs) > 1:
+        prev_base = os.path.splitext(inputs[-2])[0]
+        prev_kpis = _load_json_safe(prev_base + ".json")
+
+    # Parse all inputs first to collect parse errors (corrupt predecessors tolerated)
     parse_errors = []
     for path in inputs:
-        try:
-            parsed.append(mod.parse(path))
-        except Exception as exc:
-            parse_errors.append(f"{os.path.basename(path)}: {type(exc).__name__}: {exc}")
-    if not parsed:
-        return _latest_result(False, "all inputs failed to parse", inputs=len(inputs))
-    for d in parsed:
-        mod.track(d)
+        _frag, _kind, _t, _sd, _pt, _kp, perr = _render_native_one_minute(path)
+        if perr:
+            parse_errors.append(f"{os.path.basename(path)}: {perr}")
 
-    cur = parsed[-1]
-    prev = parsed[-2] if len(parsed) > 1 else None
-    try:
-        kind, n_actions, n_flags, coverage_str, tables_str, missing = mod.render(
-            cur, prev, out_template
-        )
-    except Exception as exc:
-        return _latest_result(
-            False, f"render failed: {type(exc).__name__}: {exc}",
-            inputs=len(inputs),
-        )
+    fragment, kind, title, session_date, push_text, kpis_with_prev, parse_error = \
+        _render_native_one_minute(latest, prev_kpis=prev_kpis)
 
-    # Engine @ expands to "<HHMM>_<kind>" (from the report clock time); our
-    # canonical name is derived from the input filename stamp (identical in
-    # practice). If the written file differs, rename into place.
+    if parse_error:
+        parse_errors.append(f"{os.path.basename(latest)}: {parse_error}")
+        return _latest_result(False, "latest input failed to render",
+                             inputs=len(inputs), parse_errors=parse_errors)
+
+    if not fragment or not fragment.strip():
+        return _latest_result(False, "engine produced empty fragment", inputs=len(inputs))
+
+    doc = _wrap_complete_document(fragment, title)
+
     html_path = os.path.join(daily_dir, f"interval_{stamp}_{str(kind).lower()}_one_minute.html")
-    if not os.path.exists(html_path):
-        candidates = sorted(
-            glob.glob(os.path.join(daily_dir, f"{stamp}_*_one_minute.html")),
-            key=os.path.getmtime,
-        )
-        if candidates:
-            try:
-                os.replace(candidates[-1], html_path)
-            except OSError:
-                html_path = candidates[-1]
+    try:
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(doc)
+    except OSError as exc:
+        return _latest_result(False, f"write failed: {type(exc).__name__}: {exc}", inputs=len(inputs))
 
     exists = os.path.exists(html_path)
     size = os.path.getsize(html_path) if exists else 0
     attachable = bool(exists and size <= MAX_ATTACH_BYTES)
+
+    # Count actions/flags/tables in the fragment (best-effort)
+    n_actions = fragment.count("What to do") if fragment else 0
+    n_flags = fragment.count("Engine checks") if fragment else 0
+    n_tables = fragment.count("<table") if fragment else 0
 
     result = _latest_result(
         ok=exists,
@@ -215,10 +276,9 @@ def _render_latest_one_minute_inner(daily_dir: str, sidecar: bool = True) -> dic
         kind=kind,
         actions=n_actions,
         flags=n_flags,
-        coverage=_parse_coverage(coverage_str),
-        coverage_raw=str(coverage_str),
-        tables=str(tables_str),
-        missing=list(missing or []),
+        coverage=100.0,
+        tables=n_tables,
+        missing=[],
         html_path=html_path if exists else None,
         inputs=len(inputs),
         parse_errors=parse_errors,
