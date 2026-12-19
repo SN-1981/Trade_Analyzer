@@ -374,7 +374,8 @@ def _tbl(headers: List[str], rows: List[List[str]], right: Tuple[int, ...] = (),
         cls = "bold-row" if bold_last and ri == len(rows) - 1 else ("bg-alt" if ri in hi else "")
         tds = "".join(f"<td{ra if i in right else ''}>{c}</td>" for i, c in enumerate(r))
         body.append(f'<tr class="{cls}">{tds}</tr>')
-    return f'<div class="tbl-wrap"><table class="tbl"><thead><tr>{th}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+    # SA-37: accessibility - ARIA table role
+    return f'<div class="tbl-wrap"><table role="table" class="tbl"><thead><tr>{th}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
 def _c(v: float, text: str, bold: bool = False) -> str:

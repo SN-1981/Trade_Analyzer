@@ -224,6 +224,10 @@ def render_email_head(page_title: str) -> str:
       .email-canvas { background-color: #0f172a !important; }
       .email-card { background-color: #ffffff !important; color: #0f172a !important; }
     }
+    /* SA-37: reduced motion - respect user preferences in web render */
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; transition: none !important; }
+    }
     @media only screen and (max-width: 768px) {
       .email-container { padding: 10px 6px !important; }
       .kpi-table, .kpi-table tbody, .kpi-table tr { display: block !important; width: 100% !important; }
@@ -757,7 +761,8 @@ def parse_markdown_table_to_html(md_table_text: str) -> str:
         rows.append(cells)
 
     html = '<div class="tbl-wrap">\n'
-    html += '<table width="100%" cellpadding="0" cellspacing="0" border="0" class="tbl">\n<thead>\n<tr>\n'
+    # SA-37: accessibility - ARIA table role for screen readers
+    html += '<table role="table" width="100%" cellpadding="0" cellspacing="0" border="0" class="tbl">\n<thead>\n<tr>\n'
     
     for h in headers:
         clean_h = re.sub(r'\*\*(.*?)\*\*', r'\1', h)
