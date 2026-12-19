@@ -23,8 +23,7 @@ SRC_FILES = ["interval_0920.md", "interval_0930.md"]
 def _seed(tmpdir: Path, files=SRC_FILES):
     for f in files:
         src = SRC_DIR / f
-        if not src.exists():
-            pytest.skip(f"fixture input missing: {src}")
+        assert src.exists(), f"fixture input missing: {src}"
         shutil.copy(src, tmpdir / f)
     return tmpdir
 
@@ -323,3 +322,4 @@ def test_distribute_reaches_send_milestone_report(tmp_path, monkeypatch):
     assert "Net +₹90,862" in subject, subject
     assert "(+3.7%)" in subject and "%%" not in subject, subject
     assert "VIX_STALE" in subject, subject
+

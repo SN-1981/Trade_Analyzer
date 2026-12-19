@@ -1,14 +1,13 @@
 """Smoke tests for the new report-samples renderer (`docs/report-samples/render_report.py`).
 
 Covers `parse()`, `track()`, `build()`, `render()`, and end-to-end generation of
-the three sample report titles using real Dec 9 interval HTML inputs.
+the three sample report titles using synthetic Dec 9 interval inputs
+(materialised by tests/conftest.py from tests/fixtures/synthetic).
 """
 import importlib.util
 import os
 import tempfile
 from pathlib import Path
-
-import pytest
 
 
 def _load_render_module():
@@ -30,8 +29,7 @@ def _inputs(day: str):
 
 def _interval(day: str, name: str) -> str:
     p = REPO_ROOT / "reports" / "2026" / "12" / day / name
-    if not p.exists():
-        pytest.skip(f"interval input not present: {p}")
+    assert os.path.exists(p), f"interval input not present: {p}"
     return str(p)
 
 
@@ -49,7 +47,7 @@ def test_parse_keys_and_values():
     assert D["time"] == "09:20 AM"
     assert D["n"] == 2
     assert D["of"] == 25
-    assert "EXIT ICICIBANK" in D["flash"]
+    assert "ACTION: EXIT" in D["flash"]
     assert D["bank"][0] > 0
     assert D["nifty"][0] > 0
     assert isinstance(D["opt"], list)
@@ -74,8 +72,7 @@ def test_render_generates_html_for_opening_live_close():
     mod = _load_render_module()
     files = [_interval("09122026", "interval_0920.html"), _interval("09122026", "interval_0930.html")]
     missing = [f for f in files if not os.path.exists(f)]
-    if missing:
-        pytest.skip(f"interval inputs not present: {missing}")
+    assert not missing, f"interval inputs not present: {missing}"
     Ds = [mod.parse(f) for f in files]
     for D in Ds:
         mod.track(D)
@@ -105,8 +102,7 @@ def test_render_first_interval_with_no_prev():
     """render(D, None, out) must not raise (first interval of the day)."""
     mod = _load_render_module()
     src = _interval("09122026", "interval_0920.html")
-    if not os.path.exists(src):
-        pytest.skip("Dec 9 interval input not present")
+    assert os.path.exists(src), "Dec 9 interval input not present"
     mod.LEG.clear()
     D = mod.parse(src)
     mod.track(D)

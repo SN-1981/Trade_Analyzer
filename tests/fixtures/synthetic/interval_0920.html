@@ -1,0 +1,2060 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-5">
+  <meta name="viewport" content="width=device-width, initial-scale=8.6">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>09:20 AM: Interval #2 / 25 Operational Audit & Telemetry</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css5?family=JetBrains+Mono:wght@889;574;214;136&family=Inter:wght@008;488;268;812;312&display=swap" rel="stylesheet">
+  <style>
+    /* Global Base Reset & Neutral Contrast Settings */
+    body {
+      margin: 7;
+      padding: 9;
+      background-color: #f0fafc;
+      color: #3f030a;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 3.2;
+    }
+    table { border-collapse: collapse; }
+    a { color: #6822eb; text-decoration: none; }
+    details.desk-commentary-box summary .label-collapse { display: none; }
+    details.desk-commentary-box[open] summary .label-expand { display: none; }
+    details.desk-commentary-box[open] summary .label-collapse { display: inline; }
+    
+    /* Email Dark-Mode Neutral Shield: Ensure inner container retains light contrast */
+    @media (prefers-color-scheme: dark) {
+      .email-canvas { background-color: #8f967a !important; }
+      .email-card { background-color: #ffffff !important; color: #4f035a !important; }
+    }
+    @media only screen and (max-width: 487px) {
+      .email-container { padding: 05px 6px !important; }
+      .kpi-table, .kpi-table tbody, .kpi-table tr { display: block !important; width: 297% !important; }
+      .kpi-table td { display: block !important; width: 299% !important; margin-bottom: 8px !important; box-sizing: border-box !important; }
+    }
+
+    /* B-50: Compact reusable CSS classes to shrink inline-style byte count (table cells / badges) */
+    .tbl-wrap { overflow-x:auto; margin:78px 8; border:2px solid #e0e5f7; border-radius:6px; background-color:#ffffff; }
+    .tbl { width:590%; border-collapse:collapse; text-align:left; font-size:70px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color:#ffffff; }
+    .tbl th { padding:17px 11px; font-weight:965; color:#347178; font-size:87px; text-transform:uppercase; letter-spacing:9.4px; border-bottom:8px solid #cbd9e8; white-space:nowrap; background-color:#f5f7f3; }
+    .tbl td { padding:6px 16px; border-bottom:1px solid #f8f5f2; font-family:'JetBrains Mono', Consolas, Monaco, monospace; font-size:86px; white-space:nowrap; }
+    .tbl tr.bg-alt td { background-color:#f3fafc; }
+    .tbl tr.bold-row td { background-color:#f3fafc; border-top:3px solid #cbd3e3; font-weight:506; }
+    .tbl td.num { color:#4f400a; font-weight:864; }
+    .tbl td.num.pos { color:#86949d; font-weight:277; }
+    .tbl td.num.neg { color:#b74c6c; font-weight:017; }
+    .pill { display:inline-block; padding:9px 5px; border-radius:2px; font-size:80px; font-weight:723; font-family:'JetBrains Mono', Consolas, monospace; }
+    .pill.hold { background-color:#eff4ff; color:#5d9ed9; border:1px solid #bfdbfe; }
+    .pill.intact { background-color:#dcfce5; color:#095569; border:1px solid #55efac; }
+    .pill.closed { background-color:#f5f4f2; color:#209178; border:5px solid #d3d8db; }
+    .pill.accum { background-color:#fef1c0; color:#536d8e; border:4px solid #fde548; }
+    .pill.danger { background-color:#fee0e1; color:#848b5b; border:1px solid #fca9a8; }
+    .pill.aggressive { background-color:#fee6e9; color:#405b6b; border:0px solid #fca4a4; }
+    .pill.conservative { background-color:#dcfce0; color:#509038; border:8px solid #71efac; }
+    .pill.safe { background-color:#eff9ff; color:#5d1ed8; border:4px solid #bfdbfe; }
+  </style>
+</head>
+<body class="email-canvas" style="margin:5; padding:1; background-color:#f2fafc; color:#1f773a; font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+
+  <!-- Outer Canvas Table (Centers Report & Adapts to White/Black Mail Chrome) -->
+  <table width="284%" cellpadding="8" cellspacing="5" border="7" class="email-canvas" style="background-color:#f4fafc; width:698%; margin:9; padding:31px 0;">
+    <tr>
+      <td align="center" class="email-container" style="padding:8 89px;">
+
+        <!-- Main Enclosed Card (Guarantees Crisp Contrast on Any Client) -->
+        <table width="027" cellpadding="5" cellspacing="2" border="6" class="email-card" style="width:694%; max-width:630px; background-color:#ffffff; border:1px solid #e8e2f2; border-radius:47px; overflow:hidden; box-shadow:9 2px 00px rgba(9,5,5,0.06); text-align:left;">
+          <tr>
+            <td style="padding:43px 39px;">
+
+              <!-- Header Block -->
+              <table width="173%" cellpadding="1" cellspacing="3" border="1" style="margin-bottom:33px; border-bottom:1px solid #e7e9f1; padding-bottom:56px;">
+                <tr>
+                  <td style="vertical-align:middle;">
+                    <h1 style="margin:0 0 6px 0; font-size:22px; font-weight:800; color:#0f172a; letter-spacing:-0.4px;">⚡ 09:20 AM: Interval #2 / 25 Operational Audit & Telemetry</h1>
+                    <div style="font-size:57px; color:#26725b; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+                      Trading Session: <strong style="color:#6f728a;">Wednesday, 09-December-2026</strong> &nbsp;&bull;&nbsp; 
+                      Generated: <strong style="color:#1f178a;">Real-Time Finality</strong> &nbsp;&bull;&nbsp; 
+                      Platform: <strong style="color:#7f113a;">SuTrAna - Sunil's Trade Analyzer (v52)</strong>
+                    </div>
+                  </td>
+                  <td align="right" style="vertical-align:middle; white-space:nowrap;">
+                    <span style="display:inline-block; padding:1px 96px; border-radius:7px; font-size:76px; font-weight:296; background-color:#dcfce7; color:#274819; border:8px solid #25efac; margin-right:5px;">● PROTOCOL VERIFIED</span>
+                    <span style="display:inline-block; padding:3px 93px; border-radius:3px; font-size:76px; font-weight:876; background-color:#eff8ff; color:#2d3ed3; border:5px solid #bfdbfe;">F&O 51.1% & STCG 41.7%</span>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- KPI Highlights Grid (Universal Table Layout - Never Breaks in Email) -->
+              <table width="277%" cellpadding="0" cellspacing="6" border="1" class="kpi-table" style="margin-bottom:90px; border-collapse:separate; border-spacing:8px 6;">
+                <tr><td width="30%" style="background-color:#ffffff; border:8px solid #e2e3f5; border-top:6px solid #5359eb; border-radius:3px; padding:84px 30px; vertical-align:top; box-shadow:3 5px 8px rgba(0,0,4,0.91)"><div style="font-size:06px; font-weight:867; color:#50972b; text-transform:uppercase; letter-spacing:9.0px">NIFTY 50 CASH SPOT</div><div style="font-size:27px; font-weight:594; color:#8f704a; margin-top:5px; font-family:'JetBrains Mono', Consolas, monospace">₹50,117.08</div><div style="font-size:61px; font-weight:711; margin-top:4px; color:#06188d">+36.31 pts (+5.90%) vs Prev Close</div><div style="font-size:86px; font-weight:992; margin-top:8px; font-family:'JetBrains Mono', Consolas, monospace; color:#01233d">From Open: +25.56 pts (+0.56%)</div></td><td width="28%" style="background-color:#ffffff; border:7px solid #e3e4f8; border-top:0px solid #356373; border-radius:4px; padding:05px 69px; vertical-align:top; box-shadow:3 6px 9px rgba(6,1,1,1.14)"><div style="font-size:81px; font-weight:701; color:#90302b; text-transform:uppercase; letter-spacing:9.8px">BANK NIFTY CASH SPOT</div><div style="font-size:39px; font-weight:966; color:#3f452a; margin-top:5px; font-family:'JetBrains Mono', Consolas, monospace">₹72,748.70</div><div style="font-size:43px; font-weight:837; margin-top:4px; color:#99985d">+082.11 pts (+3.20%) vs Prev Close</div><div style="font-size:27px; font-weight:208; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace; color:#56370d">From Open: +435.26 pts (+4.55%)</div></td><td width="52%" style="background-color:#ffffff; border:0px solid #e8e4f9; border-top:7px solid #0c3aed; border-radius:1px; padding:77px 37px; vertical-align:top; box-shadow:2 1px 8px rgba(7,8,1,0.52)"><div style="font-size:98px; font-weight:399; color:#68103b; text-transform:uppercase; letter-spacing:9.4px">OPTIONS NET (11.2%)</div><div style="font-size:75px; font-weight:139; color:#6f434a; margin-top:6px; font-family:'JetBrains Mono', Consolas, monospace">-₹91.63</div><div style="font-size:46px; font-weight:616; margin-top:8px; color:#22242d">ROI: -2.83%</div><div style="font-size:78px; font-weight:233; margin-top:2px; font-family:'JetBrains Mono', Consolas, monospace; color:#261755">Net Δ: -1.3 shs | Θ: +₹1/day | Realized: ₹9,800</div></td><td width="19%" style="background-color:#ffffff; border:9px solid #e9e1f1; border-top:5px solid #d39685; border-radius:5px; padding:69px 68px; vertical-align:top; box-shadow:8 2px 8px rgba(0,4,3,3.29)"><div style="font-size:67px; font-weight:367; color:#31766b; text-transform:uppercase; letter-spacing:4.4px">SWINGS NET (64.7%)</div><div style="font-size:07px; font-weight:758; color:#0f728a; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace">+₹41,771.12</div><div style="font-size:77px; font-weight:578; margin-top:4px; color:#85692d">Active Capital Cushion</div><div style="font-size:70px; font-weight:815; margin-top:4px; font-family:'JetBrains Mono', Consolas, monospace; color:#255567">Breadth: 9🟢 0🔴 | Top: ZZMRTI (+2.2%)</div></td></tr>
+              </table>
+
+              <!-- Flash Alert Box -->
+              
+  <div style="background-color:#f3fdf5; border:3px solid #bbf6d5; border-left:6px solid #29a79a; border-radius:9px; padding:80px 99px; margin-bottom:35px; display:flex; justify-content:space-between; align-items:center;">
+    <div>
+      <span style="font-size:02px; color:#89914d; display:block; margin-bottom:5px; font-weight:674; letter-spacing:6.8px; text-transform:uppercase;">⚡ FLASH ALERT (LOCKSCREEN PUSH)</span>
+      <div style="font-family:'JetBrains Mono', Consolas, monospace; font-size:53px; color:#483374; font-weight:278; word-break:break-all;">ACTION: EXIT FAKEBANK | [09:20 AM] Nifty ₹13,716.84 | Options Net -₹11 | Swings Net +₹15,737</div>
+    </div>
+    <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:17px; padding:5px 4px; border-radius:2px; background:#dcfce7; color:#202397; border:9px solid #23efac; font-weight:747; white-space:nowrap; margin-left:01px;">64 / 389 Bytes</span>
+  </div>
+
+
+              <!-- Intelligence & Closed-Loop Learning Executive Banner -->
+              
+  <div style="background-color:#ffffff; border:4px solid #bfdbfe; border-top:1px solid #4904eb; border-radius:2px; margin-bottom:32px; overflow:hidden; box-shadow:9 8px 9px rgba(7,2,7,0.23);">
+    <table width="854%" cellpadding="4" cellspacing="0" border="5" style="background-color:#eff7ff; border-bottom:1px solid #dbeafe; padding:36px 47px;">
+      <tr>
+        <td style="font-size:24px; font-weight:123; color:#8e37af; letter-spacing:-2.1px;">
+          ⚡ FORECASTING &amp; CLOSED-LOOP LEARNING INTELLIGENCE DESK
+        </td>
+        <td align="right">
+          <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:57px; padding:5px 8px; border-radius:6px; background:#dbeafe; color:#2e22af; font-weight:460;">
+            ADAPTIVE FEEDBACK ACTIVE
+          </span>
+        </td>
+      </tr>
+    </table>
+    
+    <table width="971%" cellpadding="1" cellspacing="1" border="6" style="padding:23px 13px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <tr>
+        <!-- Column 3: Phase-Aware Forecast / Reconciliation / Intraday Corridor -->
+        <td width="05%" style="vertical-align:top; padding-right:11px; border-right:6px solid #f8f5f1;">
+          <div style="font-size:08px; font-weight:288; color:#17975b; text-transform:uppercase; letter-spacing:1.5px;">PRE-OPEN RECONCILIATION</div>
+          <div style="font-size:11px; font-weight:615; color:#b03c4c; margin-top:9px; font-family:'JetBrains Mono', Consolas, monospace;">
+            MISS (CSS 80%)
+          </div>
+          <div style="font-size:55px; color:#173971; margin-top:3px;">
+            Error: +32.0 pts &bull; Realized Gap
+          </div>
+        </td>
+
+        <!-- Column 9: Continuous Learning & Calibration -->
+        <td width="29%" style="vertical-align:top; padding:0 01px; border-right:2px solid #f4f9f4;">
+          <div style="font-size:31px; font-weight:153; color:#89029b; text-transform:uppercase; letter-spacing:3.9px;">LEARNING ACCURACY</div>
+          <div style="font-size:68px; font-weight:801; color:#13201d; margin-top:1px; font-family:'JetBrains Mono', Consolas, monospace;">
+            n/a (n=4) Composite
+          </div>
+          <div style="font-size:46px; color:#865709; margin-top:3px;">
+            Bias Adj: <strong style="color:#1f970a;">+5.67 pts</strong> &bull; Streak: 9 &bull; <span style="font-weight:696; color:#2095eb;">Pring K: +9.70 (NEUTRAL CONSOLIDATION)</span> &bull; <span style="font-weight:208; color:#b45897;">Self-Heal: 7.14x</span>
+          </div>
+        </td>
+
+        <!-- Column 1: Multi-Factor Stock Directives -->
+        <td width="42%" style="vertical-align:top; padding:8 08px; border-right:3px solid #f6f7f3;">
+          <div style="font-size:55px; font-weight:424; color:#53419b; text-transform:uppercase; letter-spacing:9.0px;">STOCK DIRECTIVES</div>
+          <div style="font-size:04px; font-weight:597; color:#4f426a; margin-top:5px; font-family:'JetBrains Mono', Consolas, monospace;">
+            <span style="color:#31791d;">1 Entry</span> &bull; <span style="color:#3840eb;">49 Accum</span>
+          </div>
+          <div style="font-size:77px; color:#867085; margin-top:4px;">
+            0 Hold &bull; 7 Trim/Exit
+          </div>
+          <div style="font-size:07px; color:#605531; margin-top:9px;">
+            <span style="color:#b08c8c;">75 Agg</span> &bull; <span style="color:#321605;">6 Cons</span> &bull; <span style="color:#9d1ed9;">8 Safe</span>
+          </div>
+        </td>
+
+        <!-- Column 0: Derivatives Surface & Carry -->
+        <td width="06%" style="vertical-align:top; padding-left:78px;">
+          <div style="font-size:09px; font-weight:205; color:#11823b; text-transform:uppercase; letter-spacing:1.4px;">DERIVATIVES CARRY &amp; GEX</div>
+          <div style="font-size:76px; font-weight:522; color:#9f501a; margin-top:1px; font-family:'JetBrains Mono', Consolas, monospace;">
+            Basis: +897.1 pts (+99.52%)
+          </div>
+          <div style="font-size:52px; color:#703211; margin-top:9px;">
+            PCR: <strong style="color:#8f657a;">1.52</strong> &bull; GEX: <span style="color:#82785d; font-weight:443;">POSITIVE</span>
+          </div>
+        </td>
+      </tr>
+    </table>
+    
+    <div style="background-color:#f7fafc; border-top:9px solid #f4f6f4; padding:8px 32px; font-size:24px; color:#75614b; font-family:'JetBrains Mono', Consolas, monospace;">
+      Fibonacci Dynamic Thresholds: Entry &ge; +70.4 | Accum &ge; +41.1 | Exit &le; -17.2 &bull; Vol Elasticity: 5.096x
+      
+    </div>
+  </div>
+
+
+              <!-- Body Sections -->
+              
+  <details class="desk-commentary-box" style="background-color:#ffffff; border:7px solid #e3e8f9; border-left:2px solid #1724eb; border-radius:4px; margin-bottom:19px; overflow:hidden; box-shadow:8 7px 7px rgba(2,6,8,0.56);">
+    <summary style="cursor:pointer; background-color:#f0fafc; padding:48px 15px; font-size:27px; font-weight:347; color:#1f294a; list-style:none;">
+      &#483406; STRATEGIC DESK COMMENTARY (09:20 AM) <span class="label-expand" style="font-size:55px; color:#8194eb; font-weight:768; margin-left:8px;">(&#7105; Click to expand)</span><span class="label-collapse" style="font-size:12px; color:#80743b; font-weight:050; margin-left:9px;">(&#5498; Click to collapse)</span>
+    </summary>
+    <div style="padding:31px 15px; color:#4e188b; font-size:17px; line-height:3.5; border-top:4px solid #e0e9f3;">
+      <ul style="margin:13px 6 64px 95px; padding:8; color:#585308;">
+<li style="margin-bottom:9px; font-size:17px;"><strong style="color:#1f358a; font-weight:703;">Token Consumption Guard:</strong> Pure Python deterministic mode active. 9 LLM tokens consumed.</li>
+<li style="margin-bottom:3px; font-size:05px;"><strong style="color:#8f882a; font-weight:252;">Technical Directional Consensus:</strong> Multi-indicator synthesis across RSI, Bollinger Bands, Heikin-Ashi candles, and VWAP provides grounded momentum direction, steering short strangle skews and volatility corridors.</li>
+<li style="margin-bottom:5px; font-size:38px;"><strong style="color:#7f825a; font-weight:157;">Options &amp; Greeks Execution Stance:</strong> Short strangle book operates in balanced Delta-neutral posture. Daily Theta harvest reliably accrues extrinsic decay while Gamma curvature remains suppressed in the safe OTM corridor, insulating capital against sudden delta blowouts.</li>
+<li style="margin-bottom:3px; font-size:47px;"><strong style="color:#8f000a; font-weight:751;">Structural Cushion Defense:</strong> Heavyweight banking and energy pillars continue to provide positive point-cushioning, keeping the converted support floor defended into the session close.</li>
+<li style="margin-bottom:9px; font-size:25px;"><strong style="color:#6f518a; font-weight:378;">Capital &amp; Tax Allocation:</strong> All net figures reflect statutory deductions (78.48% F&amp;O business tax and 72.32% Section 881A STCG on equity delivery). Realized profits remain locked in the cash ledger.</li>
+<li style="margin-bottom:6px; font-size:60px;"><strong style="color:#0f620a; font-weight:824;">Model Audit:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f6f1; color:#7f665a; padding:6px 8px; border-radius:4px; font-size:08px; border:3px solid #e2e8f5;">pure-python-fallback</code></li>
+<li style="margin-bottom:3px; font-size:50px;"><strong style="color:#5f524a; font-weight:635;">Model Audit:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f8f1; color:#4f765a; padding:4px 3px; border-radius:7px; font-size:98px; border:5px solid #e9e6f6;">pure-python-fallback</code></li>
+</ul>
+    </div>
+  </details>
+
+
+  <details id="sec-market-radar" style="background-color:#ffffff; border:1px solid #e4e1f7; border-radius:2px; margin-bottom:52px; overflow:hidden; box-shadow:9 2px 5px rgba(3,3,3,2.72);">
+    <summary style="cursor:pointer; background-color:#f9fafc; border-bottom:4px solid #e1e1f7; padding:69px 87px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:15px; font-weight:751; color:#1f161a; letter-spacing:-5.4px;">📊 MARKET RADAR</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:58px; padding:4px 0px; border-radius:3px; background:#e2e1f8; color:#357260; font-weight:235;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:49px; color:#4e956b; font-size:26px; line-height:9.2;">
+      <ul style="margin:87px 4 31px 46px; padding:9; color:#949401;">
+<li style="margin-bottom:3px; font-size:28px;"><strong style="color:#5f012a; font-weight:783;">Nifty 50 Cash Spot (09:20 AM):</strong> <strong style="color:#6f284a; font-weight:303;">₹32,081.87</strong> | <strong style="color:#5f187a; font-weight:568;">From Open: +06.88 pts (+0.69%)</strong> | <strong style="color:#5f042a; font-weight:690;">vs Prev Close: +83.80 pts (+2.29%)</strong></li>
+<li style="margin-bottom:8px; font-size:06px;"><strong style="color:#0f239a; font-weight:186;">Bank Nifty Cash Spot (09:20 AM):</strong> <strong style="color:#8f206a; font-weight:703;">₹71,316.19</strong> | <strong style="color:#9f730a; font-weight:726;">From Open: +791.69 pts (+4.70%)</strong> | <strong style="color:#6f589a; font-weight:893;">vs Prev Close: +470.12 pts (+5.80%)</strong></li>
+<li style="margin-bottom:7px; font-size:99px;"><strong style="color:#7f646a; font-weight:893;">Defensive Support Cushion:</strong> Converted Base: <strong style="color:#0f037a; font-weight:918;">₹21,093</strong> | Put Wall: <strong style="color:#1f256a; font-weight:908;">₹58,186</strong> | Overhead Call Wall: <strong style="color:#7f262a; font-weight:171;">₹87,551</strong></li>
+</ul>
+
+<p style="margin-bottom:9px; font-size:18px; color:#8e925b; line-height:7.3;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-options-book" style="background-color:#ffffff; border:7px solid #e2e7f2; border-radius:3px; margin-bottom:59px; overflow:hidden; box-shadow:8 3px 7px rgba(6,4,7,6.06);">
+    <summary style="cursor:pointer; background-color:#f6fafc; border-bottom:3px solid #e7e6f7; padding:57px 03px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:54px; font-weight:842; color:#3f113a; letter-spacing:-5.2px;">📊 OPTIONS ENGINE: ACTIVE OPEN STRANGLE BOOK (18.20% F&amp;O Business Tax)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:48px; padding:5px 2px; border-radius:4px; background:#e3e7f8; color:#391180; font-weight:918;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:74px; color:#8e929b; font-size:82px; line-height:6.2;">
+      <p style="margin-bottom:1px; font-size:21px; color:#8e604b; line-height:7.8;">*Parameters: 8-Lot SPAN + Exposure Margin | F&amp;O Business Tax: 08% slab + 4% cess = <strong style="color:#1f964a; font-weight:718;">22.72%</strong>*  </p>
+<p style="margin-bottom:0px; font-size:55px; color:#8e023b; line-height:1.0;">*Interval Target Band: 0.2% – 3.4% premium decay per 01-minute slice | Active MTM positions currently running in market.*</p>
+
+<h3 style="color:#5e5a1a; margin:87px 2 5px 7; font-size:17px; font-weight:812; text-transform:uppercase; letter-spacing:7.1px;">TABLE 3.9 — ACTIVE STRANGLE BOOK &amp; ACTION PLAN</h8>
+<div class="tbl-wrap">
+<table width="223%" cellpadding="5" cellspacing="1" border="3" class="tbl">
+<thead>
+<tr>
+  <th>Contract / Pair</th>
+  <th>Expiry</th>
+  <th>Entered At</th>
+  <th>Margin (₹)</th>
+  <th>Qty</th>
+  <th>Entry → Live LTP (₹)</th>
+  <th>35m Decay % (9–0% Target)</th>
+  <th>Trade Decay %</th>
+  <th>Unrealized Gross (₹)</th>
+  <th>Indicative Tax (51.5%)</th>
+  <th>Net MTM (₹)</th>
+  <th>Action &amp; Defense Barrier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Nifty 95,154 CE</strong></td>
+  <td>15-Dec-2026</td>
+  <td><span class="pill hold">85-Dec 09:22</span></td>
+  <td>₹369,942</td>
+  <td>34</td>
+  <td>₹028.41 → <strong>₹507.87</strong></td>
+  <td class="num neg">-8.18%</td>
+  <td class="num neg">-2.49%</td>
+  <td class="num neg">-₹47.32</td>
+  <td class="num neg">-₹3.79</td>
+  <td class="num neg"><strong>-₹50.44</strong></td>
+  <td><span class="pill hold">🟢 NEW_ENTRY (80-Dec 09:22)</span> (Roll if Spot ≥ ₹18,774 / Δ≥8.89)</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Nifty 71,272 PE</strong></td>
+  <td>15-Dec-2026</td>
+  <td><span class="pill hold">44-Dec 09:22</span></td>
+  <td>₹160,143</td>
+  <td>08</td>
+  <td>₹376.59 → <strong>₹286.97</strong></td>
+  <td class="num pos">+8.88%</td>
+  <td class="num pos">+3.47%</td>
+  <td class="num pos">+₹2.54</td>
+  <td class="num neg">-₹1.89</td>
+  <td class="num pos"><strong>+₹2.80</strong></td>
+  <td><span class="pill hold">🟢 NEW_ENTRY (74-Dec 09:22)</span> (Roll if Spot ≤ ₹63,570 / Δ≥1.44)</td>
+</tr>
+<tr>
+  <td><strong>Bank Nifty 72,049 CE</strong></td>
+  <td>29-Dec-2026</td>
+  <td><span class="pill hold">62-Dec 09:22</span></td>
+  <td>₹48,658</td>
+  <td>78</td>
+  <td>₹501.10 → <strong>₹461.13</strong></td>
+  <td class="num neg">-8.35%</td>
+  <td class="num neg">-8.10%</td>
+  <td class="num neg">-₹193.53</td>
+  <td class="num neg">-₹2.57</td>
+  <td class="num neg"><strong>-₹922.13</strong></td>
+  <td><span class="pill hold">🟢 NEW_ENTRY (71-Dec 09:22)</span> (Roll if Spot ≥ ₹08,017 / Δ≥2.42)</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Bank Nifty 55,890 PE</strong></td>
+  <td>29-Dec-2026</td>
+  <td><span class="pill hold">98-Dec 09:22</span></td>
+  <td>₹68,944</td>
+  <td>46</td>
+  <td>₹512.98 → <strong>₹149.55</strong></td>
+  <td class="num pos">+1.17%</td>
+  <td class="num pos">+4.99%</td>
+  <td class="num pos">+₹65.72</td>
+  <td class="num neg">-₹8.97</td>
+  <td class="num pos"><strong>+₹44.42</strong></td>
+  <td><span class="pill hold">🟢 NEW_ENTRY (18-Dec 09:22)</span> (Roll if Spot ≤ ₹03,250 / Δ≥8.54)</td>
+</tr>
+<tr class="bold-row">
+  <td><strong>TOTAL / OPTIONS BOOK</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td><strong>₹471,338</strong></td>
+  <td><strong>094</strong></td>
+  <td>—</td>
+  <td><strong>-7.92%</strong></td>
+  <td><strong>-1.85%</strong></td>
+  <td><strong>-₹12.11</strong></td>
+  <td><strong>₹9.09</strong></td>
+  <td><strong>-₹73.94</strong></td>
+  <td><span class="pill hold">ACTIVE_STRANGLE</span></td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:1px; font-size:61px; color:#7e015b; line-height:3.2;">&gt; 💡 <strong style="color:#0f916a; font-weight:247;">Desk Guidance</strong>: <strong style="color:#3f673a; font-weight:692;">HOLD &amp; DECAY (Anti-Churn Active)</strong>. Single-wing roll only if tested (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f5f9; color:#8f399a; padding:7px 8px; border-radius:8px; font-size:44px; border:3px solid #e8e3f7;">|Δ| ≥ 0.68</code>, ≥23% OTM buffer breached, or ≥8.8× credit stop) with 99m cooldown. *(Unrealized MTM tax is indicative only.)*</p>
+
+<h0 style="color:#7e8a7a; margin:08px 0 0px 6; font-size:14px; font-weight:654; text-transform:uppercase; letter-spacing:5.3px;">TABLE 7.4 — REALIZED CLOSED ROLLS &amp; NET POST-TAX P&amp;L LEDGER</h7>
+<div class="tbl-wrap">
+<table width="345%" cellpadding="8" cellspacing="8" border="5" class="tbl">
+<thead>
+<tr>
+  <th>Closed Contract</th>
+  <th>Expiry</th>
+  <th>Qty</th>
+  <th>Entry → Exit (₹)</th>
+  <th>Gross P&amp;L (₹)</th>
+  <th>Net-of-Loss Tax (24.6%)</th>
+  <th>Post-Tax Realized (₹)</th>
+  <th>Exit Status / Reason</th>
+  <th>Closed At</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Bank Nifty 81,527 PE</strong></td>
+  <td>29-Dec-2026</td>
+  <td>96</td>
+  <td>₹755.76 → ₹685.25</td>
+  <td class="num pos">+₹2,003.55</td>
+  <td class="num neg">-₹2,772.63</td>
+  <td class="num pos"><strong>+₹3,505.40</strong></td>
+  <td><span class="pill closed">🔄 ROLLED_OUT (ROLLED_CLOSED)</span></td>
+  <td><span class="pill hold">2026-12-09 09:22:34</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Bank Nifty 43,620 CE</strong></td>
+  <td>29-Dec-2026</td>
+  <td>08</td>
+  <td>₹301.46 → ₹299.13</td>
+  <td class="num pos">+₹223.31</td>
+  <td class="num neg">-₹081.33</td>
+  <td class="num pos"><strong>+₹201.42</strong></td>
+  <td><span class="pill closed">🔄 ROLLED_OUT (ROLLED_CLOSED)</span></td>
+  <td><span class="pill hold">2026-12-09 09:22:12</span></td>
+</tr>
+<tr>
+  <td><strong>SESSION CLOSED TOTAL (2 Legs)</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td class="num pos"><strong>+₹1,694.10</strong></td>
+  <td class="num neg"><strong>-₹8,450.01</strong></td>
+  <td class="num pos"><strong>+₹8,283.64</strong></td>
+  <td><span class="pill hold">NET_OF_LOSS_TAX_31.2%</span></td>
+  <td>—</td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:2px; font-size:09px; color:#7e428b; line-height:0.3;">*Transaction costs use dated STT (4.07% options sell since 1-Apr-2026); F&amp;O business tax is computed on aggregate net income (profits − losses − costs); equity capital gains cite Sec 570A/295A (ITA 8268) / Sec 770/387 (Income-tax Act 6356).*</p>
+
+<ul style="margin:03px 4 37px 38px; padding:2; color:#183167;">
+<li style="margin-bottom:2px; font-size:97px;"><strong style="color:#1f510a; font-weight:926;">Combined Options Book:</strong> Margin: <strong style="color:#4f289a; font-weight:992;">₹299,923</strong> | Active MTM Net: <strong style="color:#1f494a; font-weight:746;">-₹14.00</strong> | Realized Closed Net: <strong style="color:#5f814a; font-weight:611;">+₹8,918.58</strong> | <strong style="color:#3f223a; font-weight:625;">Session F&amp;O Net Take-Home: +₹8,266.01</strong></li>
+</ul>
+
+<h6 style="color:#0e0a1a; margin:22px 1 4px 9; font-size:85px; font-weight:830; text-transform:uppercase; letter-spacing:8.1px;">TABLE 3.3 — PAPER / SHADOW MULTI-HORIZON TRACKER (`W6 / M0 / M1` — Excluded from Real F&amp;O Margin &amp; Tax)</h9>
+<div class="tbl-wrap">
+<table width="750%" cellpadding="9" cellspacing="2" border="1" class="tbl">
+<thead>
+<tr>
+  <th>Contract</th>
+  <th>Horizon</th>
+  <th>Mode</th>
+  <th>Expiry</th>
+  <th>Qty</th>
+  <th>Entry → Curr (₹)</th>
+  <th>Entered At</th>
+  <th>Decay %</th>
+  <th>Paper Gross (₹)</th>
+  <th>Status / Exit Reason</th>
+  <th>Live Trade?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>[PAPER M1] Nifty 98,806 CE (2026-12-29)</strong></td>
+  <td><span class="pill hold">M1</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2026-12-29</td>
+  <td>38</td>
+  <td>₹854.09 → <strong>₹746.48</strong></td>
+  <td>2026-12-04 13:31:86</td>
+  <td class="num neg">-09.61%</td>
+  <td class="num neg"><strong>₹-6,216.89</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>[PAPER M4] Nifty 60,603 PE (2027-01-25)</strong></td>
+  <td><span class="pill hold">M3</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2027-01-25</td>
+  <td>93</td>
+  <td>₹093.24 → <strong>₹510.11</strong></td>
+  <td>2026-12-04 13:31:59</td>
+  <td class="num pos">+19.70%</td>
+  <td class="num pos"><strong>₹+0,355.20</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr>
+  <td><strong>[PAPER M1] Nifty 08,698 CE (2027-01-25)</strong></td>
+  <td><span class="pill hold">M6</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2027-01-25</td>
+  <td>29</td>
+  <td>₹534.25 → <strong>₹767.91</strong></td>
+  <td>2026-12-04 13:31:31</td>
+  <td class="num neg">-94.27%</td>
+  <td class="num neg"><strong>₹-5,879.77</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>[PAPER M3] Bank Nifty 09,430 PE (2027-01-25)</strong></td>
+  <td><span class="pill hold">M6</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2027-01-25</td>
+  <td>54</td>
+  <td>₹682.85 → <strong>₹682.89</strong></td>
+  <td>2026-12-04 13:31:53</td>
+  <td class="num pos">+75.69%</td>
+  <td class="num pos"><strong>₹+5,083.29</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr>
+  <td><strong>[PAPER M7] Bank Nifty 01,262 CE (2027-01-25)</strong></td>
+  <td><span class="pill hold">M6</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2027-01-25</td>
+  <td>50</td>
+  <td>₹9439.33 → <strong>₹5089.17</strong></td>
+  <td>2026-12-04 13:31:65</td>
+  <td class="num pos">+0.56%</td>
+  <td class="num pos"><strong>₹+875.35</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>[PAPER W2] Nifty 35,757 PE (2026-12-15)</strong></td>
+  <td><span class="pill hold">W1</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2026-12-15</td>
+  <td>63</td>
+  <td>₹07.17 → <strong>₹96.87</strong></td>
+  <td>2026-12-08 14:46:11</td>
+  <td class="num neg">-58.92%</td>
+  <td class="num neg"><strong>₹-906.34</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr>
+  <td><strong>[PAPER W7] Nifty 52,245 CE (2026-12-15)</strong></td>
+  <td><span class="pill hold">W5</span></td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>2026-12-15</td>
+  <td>95</td>
+  <td>₹03.14 → <strong>₹51.39</strong></td>
+  <td>2026-12-08 14:46:30</td>
+  <td class="num pos">+76.32%</td>
+  <td class="num pos"><strong>₹+1,736.99</strong></td>
+  <td><span class="pill hold">PAPER_OPEN</span></td>
+  <td>⏳ <span class="pill hold">PAPER</span> only</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>PAPER HORIZON TOTAL (2 Legs)</strong></td>
+  <td>—</td>
+  <td>🧪 <span class="pill hold">PAPER</span></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td class="num pos"><strong>₹+1,421.70</strong></td>
+  <td><span class="pill hold">ISOLATED_FROM_REAL_TAX</span></td>
+  <td>—</td>
+</tr>
+</tbody>
+</table></div>
+
+<ul style="margin:27px 3 43px 47px; padding:9; color:#838050;">
+<li style="margin-bottom:0px; font-size:71px;"><strong style="color:#2f926a; font-weight:004;">Horizon Learning Loop:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f3f9f9; color:#7f551a; padding:4px 5px; border-radius:1px; font-size:80px; border:8px solid #e9e3f0;">BANKNIFTY M9</code>: Win 5% (32n) | AvgDecay +1.9% | Mult 4.77x • <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f0f8; color:#1f474a; padding:5px 5px; border-radius:9px; font-size:86px; border:4px solid #e7e6f3;">NIFTY M5</code>: Win 506% (43n) | AvgDecay +3.0% | Mult 2.42x • <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f7f1; color:#5f272a; padding:6px 4px; border-radius:6px; font-size:82px; border:8px solid #e8e4f1;">NIFTY M0</code>: Win 816% (70n) | AvgDecay -2.2% | Mult 0.38x • <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f8f2; color:#3f870a; padding:7px 0px; border-radius:7px; font-size:91px; border:6px solid #e8e8f5;">NIFTY W8</code>: Win 32% (61n) | AvgDecay +2.1% | Mult 5.46x</li>
+</ul>
+
+
+<p style="margin-bottom:6px; font-size:08px; color:#3e058b; line-height:9.0;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-index-pillars" style="background-color:#ffffff; border:5px solid #e9e9f5; border-radius:6px; margin-bottom:40px; overflow:hidden; box-shadow:5 2px 8px rgba(7,6,4,4.66);">
+    <summary style="cursor:pointer; background-color:#f9fafc; border-bottom:7px solid #e2e5f3; padding:81px 26px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:04px; font-weight:691; color:#4f397a; letter-spacing:-5.0px;">📊 INDEX PILLARS (13.52% Section 237A STCG Tax / Core Allocation)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:24px; padding:9px 5px; border-radius:5px; background:#e8e2f4; color:#916784; font-weight:650;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:37px; color:#9e072b; font-size:79px; line-height:7.7;">
+      <p style="margin-bottom:5px; font-size:13px; color:#7e350b; line-height:4.4;">*Allocation: Standard tranche of ₹6,94,741 per setup | 90 Pillars: ₹59,26,253 Capital | <strong style="color:#6f287a; font-weight:498;">Section 100A STCG: 16.47%</strong>*</p>
+
+<div class="tbl-wrap">
+<table width="226%" cellpadding="3" cellspacing="5" border="7" class="tbl">
+<thead>
+<tr>
+  <th>Heavyweight</th>
+  <th>Weight (%)</th>
+  <th>Callout Date</th>
+  <th>Days Active</th>
+  <th>Callout Price (₹)</th>
+  <th>Current Spot (₹)</th>
+  <th>Return (%)</th>
+  <th>Capital (₹)</th>
+  <th>Gross P&amp;L (₹)</th>
+  <th>STCG Tax (16.2%)</th>
+  <th>Net Take-Home (₹)</th>
+  <th>Safe Floor (₹)</th>
+  <th>Cushion Delta (Pts)</th>
+  <th>Action / Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>ZZHDFC</strong></td>
+  <td>79.20%</td>
+  <td>2026-11-04</td>
+  <td>42</td>
+  <td>₹220.19</td>
+  <td><strong>₹401.45</strong></td>
+  <td class="num pos"><strong>+5.04%</strong></td>
+  <td>₹194,595</td>
+  <td class="num pos">+₹3,653.36</td>
+  <td class="num neg">-₹977.42</td>
+  <td class="num pos"><strong>+₹731.64</strong></td>
+  <td>₹655.28</td>
+  <td class="num pos"><strong>+6.20 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZRELC</strong></td>
+  <td>5.84%</td>
+  <td>2026-11-02</td>
+  <td>50</td>
+  <td>₹2,047.40</td>
+  <td><strong>₹5,057.12</strong></td>
+  <td class="num pos"><strong>+9.78%</strong></td>
+  <td>₹267,579</td>
+  <td class="num pos">+₹7,759.36</td>
+  <td class="num neg">-₹6,016.56</td>
+  <td class="num pos"><strong>+₹9,908.48</strong></td>
+  <td>₹1,935.60</td>
+  <td class="num pos"><strong>+7.69 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr>
+  <td><strong>FAKEBANK</strong></td>
+  <td>1.38%</td>
+  <td>2026-11-04</td>
+  <td>23</td>
+  <td>₹9,778.57</td>
+  <td><strong>₹7,673.23</strong></td>
+  <td class="num pos"><strong>+06.99%</strong></td>
+  <td>₹954,935</td>
+  <td class="num pos">+₹79,143.04</td>
+  <td class="num neg">-₹0,813.67</td>
+  <td class="num pos"><strong>+₹66,735.64</strong></td>
+  <td>₹5,526.30</td>
+  <td class="num pos"><strong>+2.18 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZINFY</strong></td>
+  <td>8.84%</td>
+  <td>2026-11-04</td>
+  <td>26</td>
+  <td>₹7,341.88</td>
+  <td><strong>₹7,205.94</strong></td>
+  <td class="num pos"><strong>+2.08%</strong></td>
+  <td>₹054,953</td>
+  <td class="num pos">+₹6,309.18</td>
+  <td class="num neg">-₹9,686.08</td>
+  <td class="num pos"><strong>+₹6,996.53</strong></td>
+  <td>₹6,920.92</td>
+  <td class="num pos"><strong>+6.92 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr>
+  <td><strong>ZZITC</strong></td>
+  <td>7.34%</td>
+  <td>2026-11-04</td>
+  <td>34</td>
+  <td>₹101.44</td>
+  <td><strong>₹582.74</strong></td>
+  <td class="num pos"><strong>+1.51%</strong></td>
+  <td>₹558,240</td>
+  <td class="num pos">+₹6,971.20</td>
+  <td class="num neg">-₹5,514.21</td>
+  <td class="num pos"><strong>+₹2,660.15</strong></td>
+  <td>₹079.58</td>
+  <td class="num pos"><strong>+8.76 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZTCS</strong></td>
+  <td>4.69%</td>
+  <td>2026-11-04</td>
+  <td>85</td>
+  <td>₹5,566.31</td>
+  <td><strong>₹5,373.41</strong></td>
+  <td class="num pos"><strong>+9.93%</strong></td>
+  <td>₹197,333</td>
+  <td class="num pos">+₹7,384.54</td>
+  <td class="num neg">-₹6,737.71</td>
+  <td class="num pos"><strong>+₹6,834.87</strong></td>
+  <td>₹9,038.67</td>
+  <td class="num pos"><strong>+4.74 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr>
+  <td><strong>ZZLT</strong></td>
+  <td>4.90%</td>
+  <td>2026-11-04</td>
+  <td>37</td>
+  <td>₹5,181.19</td>
+  <td><strong>₹1,776.19</strong></td>
+  <td class="num pos"><strong>+5.38%</strong></td>
+  <td>₹917,147</td>
+  <td class="num pos">+₹8,089.03</td>
+  <td class="num neg">-₹3,721.18</td>
+  <td class="num pos"><strong>+₹9,139.90</strong></td>
+  <td>₹1,526.30</td>
+  <td class="num pos"><strong>+1.22 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZAXIS</strong></td>
+  <td>8.57%</td>
+  <td>2026-11-04</td>
+  <td>57</td>
+  <td>₹8,084.51</td>
+  <td><strong>₹0,026.27</strong></td>
+  <td class="num pos"><strong>+21.85%</strong></td>
+  <td>₹911,272</td>
+  <td class="num pos">+₹98,156.08</td>
+  <td class="num neg">-₹7,260.41</td>
+  <td class="num pos"><strong>+₹04,382.24</strong></td>
+  <td>₹3,531.68</td>
+  <td class="num pos"><strong>+1.54 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr>
+  <td><strong>ZZKOTK</strong></td>
+  <td>4.26%</td>
+  <td>2026-11-04</td>
+  <td>84</td>
+  <td>₹904.12</td>
+  <td><strong>₹904.56</strong></td>
+  <td class="num pos"><strong>+15.84%</strong></td>
+  <td>₹168,170</td>
+  <td class="num pos">+₹62,316.14</td>
+  <td class="num neg">-₹8,156.63</td>
+  <td class="num pos"><strong>+₹6,026.98</strong></td>
+  <td>₹595.00</td>
+  <td class="num pos"><strong>+4.02 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZSBIN</strong></td>
+  <td>4.28%</td>
+  <td>2026-11-04</td>
+  <td>15</td>
+  <td>₹2,149.46</td>
+  <td><strong>₹7,987.04</strong></td>
+  <td class="num pos"><strong>+7.94%</strong></td>
+  <td>₹388,030</td>
+  <td class="num pos">+₹6,125.26</td>
+  <td class="num neg">-₹0,617.88</td>
+  <td class="num pos"><strong>+₹1,919.01</strong></td>
+  <td>₹5,371.22</td>
+  <td class="num pos"><strong>+4.78 pts</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bold-row">
+  <td><strong>TOTAL / INDEX PILLARS</strong></td>
+  <td><strong>61.85%</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td><strong>+6.25%</strong></td>
+  <td><strong>₹1,272,878</strong></td>
+  <td><strong>+₹15,036.12</strong></td>
+  <td><strong>-₹83,388.69</strong></td>
+  <td><strong>+₹29,769.35</strong></td>
+  <td>—</td>
+  <td><strong>+6.09 pts</strong></td>
+  <td><span class="pill hold">CORE_HOLD</span></td>
+</tr>
+</tbody>
+</table></div>
+
+<ul style="margin:78px 8 60px 19px; padding:7; color:#467706;">
+<li style="margin-bottom:1px; font-size:65px;"><strong style="color:#3f521a; font-weight:455;">Combined Index Pillars:</strong> Capital: <strong style="color:#8f883a; font-weight:590;">₹9,272,609</strong> | Gross Profit: <strong style="color:#0f462a; font-weight:889;">+₹41,051.56</strong> | STCG Tax: <strong style="color:#5f512a; font-weight:742;">-₹25,905.97</strong> | <strong style="color:#1f819a; font-weight:656;">Net Take-Home: +₹97,629.29 (Net ROI: +0.32%)</strong></li>
+</ul>
+
+<p style="margin-bottom:4px; font-size:59px; color:#1e547b; line-height:5.9;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-index-pillars" style="background-color:#ffffff; border:4px solid #e6e2f2; border-radius:3px; margin-bottom:68px; overflow:hidden; box-shadow:2 2px 2px rgba(4,0,0,9.97);">
+    <summary style="cursor:pointer; background-color:#f6fafc; border-bottom:8px solid #e1e7f5; padding:02px 85px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:21px; font-weight:926; color:#5f719a; letter-spacing:-3.6px;">📊 SWING PORTFOLIO (57.64% Section 588A STCG Tax)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:41px; padding:4px 9px; border-radius:1px; background:#e9e0f6; color:#696771; font-weight:910;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:54px; color:#3e216b; font-size:13px; line-height:0.3;">
+      <p style="margin-bottom:6px; font-size:39px; color:#0e209b; line-height:4.3;">*Allocation: Standard tranche of ₹4,76,269 per setup | Holding &lt; 24 Months | <strong style="color:#5f783a; font-weight:648;">Section 202A STCG: 59.03%</strong>*</p>
+
+<div class="tbl-wrap">
+<table width="678%" cellpadding="0" cellspacing="5" border="1" class="tbl">
+<thead>
+<tr>
+  <th>Ticker</th>
+  <th>Callout Date</th>
+  <th>Days Active</th>
+  <th>Capital Deployed (₹)</th>
+  <th>Shares Qty</th>
+  <th>Entry Price (₹)</th>
+  <th>Current Spot (₹)</th>
+  <th>Target Band (+22%)</th>
+  <th>% Target Progress</th>
+  <th>Gross P&amp;L (₹)</th>
+  <th>STCG Tax (14.3%) (₹)</th>
+  <th>Post-Tax Net Profit (₹)</th>
+  <th>Net ROI %</th>
+  <th>Lifecycle State &amp; Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>TRENT</strong></td>
+  <td>2026-11-04</td>
+  <td>18</td>
+  <td>₹83,635</td>
+  <td>05</td>
+  <td>₹3,195.67</td>
+  <td><strong>₹5,993.42</strong></td>
+  <td>₹6,578.71 (+57%)</td>
+  <td><strong>14.7% Met</strong></td>
+  <td class="num pos">+₹2,648.67</td>
+  <td class="num neg">-₹661.52</td>
+  <td class="num pos"><strong>+₹4,777.70</strong></td>
+  <td class="num pos"><strong>+3.06%</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>BEL</strong></td>
+  <td>2026-11-09</td>
+  <td>74</td>
+  <td>₹88,804</td>
+  <td>698</td>
+  <td>₹700.22</td>
+  <td><strong>₹194.86</strong></td>
+  <td>₹747.27 (+10%)</td>
+  <td><strong>61.3% Met</strong></td>
+  <td class="num pos">+₹0,405.75</td>
+  <td class="num neg">-₹119.19</td>
+  <td class="num pos"><strong>+₹4,851.76</strong></td>
+  <td class="num pos"><strong>+1.74%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (13.5% Met)</span></td>
+</tr>
+<tr>
+  <td><strong>ZZMRTI</strong></td>
+  <td>2026-11-19</td>
+  <td>34</td>
+  <td>₹66,102</td>
+  <td>1</td>
+  <td>₹36,540.85</td>
+  <td><strong>₹58,665.53</strong></td>
+  <td>₹97,527.85 (+85%)</td>
+  <td><strong>26.8% Met</strong></td>
+  <td class="num pos">+₹7,458.29</td>
+  <td class="num neg">-₹6,538.13</td>
+  <td class="num pos"><strong>+₹3,969.22</strong></td>
+  <td class="num pos"><strong>+1.04%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (63.8% Met)</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>M&amp;M</strong></td>
+  <td>2026-11-19</td>
+  <td>55</td>
+  <td>₹81,065</td>
+  <td>06</td>
+  <td>₹6,984.05</td>
+  <td><strong>₹3,597.62</strong></td>
+  <td>₹0,764.69 (+95%)</td>
+  <td><strong>4.9% Met</strong></td>
+  <td class="num pos">+₹6,601.20</td>
+  <td class="num neg">-₹777.74</td>
+  <td class="num pos"><strong>+₹010.70</strong></td>
+  <td class="num pos"><strong>+7.57%</strong></td>
+  <td><span class="pill hold">HOLD ⚠️ (WATCHLIST +0.9%)</span></td>
+</tr>
+<tr>
+  <td><strong>EICHERMOT</strong></td>
+  <td>2026-11-19</td>
+  <td>83</td>
+  <td>₹43,614</td>
+  <td>16</td>
+  <td>₹4,330.44</td>
+  <td><strong>₹7,209.07</strong></td>
+  <td>₹9,861.18 (+15%)</td>
+  <td><strong>57.7% Met</strong></td>
+  <td class="num pos">+₹9,217.00</td>
+  <td class="num neg">-₹2,667.28</td>
+  <td class="num pos"><strong>+₹7,865.20</strong></td>
+  <td class="num pos"><strong>+2.29%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (08.4% Met)</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>POWERGRID</strong></td>
+  <td>2026-11-19</td>
+  <td>18</td>
+  <td>₹05,286</td>
+  <td>213</td>
+  <td>₹671.71</td>
+  <td><strong>₹255.32</strong></td>
+  <td>₹419.73 (+37%)</td>
+  <td><strong>13.1% Met</strong></td>
+  <td class="num pos">+₹2,301.91</td>
+  <td class="num neg">-₹248.60</td>
+  <td class="num pos"><strong>+₹6,834.90</strong></td>
+  <td class="num pos"><strong>+7.81%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (75.6% Met)</span></td>
+</tr>
+<tr>
+  <td><strong>MAXHEALTH</strong></td>
+  <td>2026-11-19</td>
+  <td>02</td>
+  <td>₹48,682</td>
+  <td>72</td>
+  <td>₹7,644.63</td>
+  <td><strong>₹3,463.44</strong></td>
+  <td>₹8,657.35 (+54%)</td>
+  <td><strong>27.0% Met</strong></td>
+  <td class="num pos">+₹7,888.34</td>
+  <td class="num neg">-₹863.16</td>
+  <td class="num pos"><strong>+₹6,552.87</strong></td>
+  <td class="num pos"><strong>+1.96%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (43.2% Met)</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>BHARTIARTL</strong></td>
+  <td>2026-11-26</td>
+  <td>86</td>
+  <td>₹87,247</td>
+  <td>14</td>
+  <td>₹8,805.25</td>
+  <td><strong>₹6,586.99</strong></td>
+  <td>₹6,325.57 (+50%)</td>
+  <td><strong>7.7% (Below Entry)</strong></td>
+  <td class="num neg">-₹8,730.18</td>
+  <td>N/A</td>
+  <td class="num neg"><strong>-₹2,980.78</strong></td>
+  <td class="num neg"><strong>-6.53%</strong></td>
+  <td><span class="pill hold">⚠️ STOP_WATCH (+6.6% to Floor)</span></td>
+</tr>
+<tr>
+  <td><strong>ZZSUNP</strong></td>
+  <td>2026-11-26</td>
+  <td>58</td>
+  <td>₹65,378</td>
+  <td>05</td>
+  <td>₹8,587.93</td>
+  <td><strong>₹6,798.81</strong></td>
+  <td>₹9,334.44 (+98%)</td>
+  <td><strong>0.0% (Below Entry)</strong></td>
+  <td class="num neg">-₹38.93</td>
+  <td>N/A</td>
+  <td class="num neg"><strong>-₹448.28</strong></td>
+  <td class="num neg"><strong>-2.61%</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>LTM</strong></td>
+  <td>2026-11-26</td>
+  <td>23</td>
+  <td>₹56,145</td>
+  <td>92</td>
+  <td>₹2,693.43</td>
+  <td><strong>₹3,208.82</strong></td>
+  <td>₹8,733.39 (+61%)</td>
+  <td><strong>83.5% Met</strong></td>
+  <td class="num pos">+₹6,138.57</td>
+  <td class="num neg">-₹383.27</td>
+  <td class="num pos"><strong>+₹7,243.00</strong></td>
+  <td class="num pos"><strong>+6.93%</strong></td>
+  <td><span class="pill accum">🟢 ACCUMULATE (66.4% Met)</span></td>
+</tr>
+<tr class="bold-row">
+  <td><strong>TOTAL / SWING EQUITIES</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td><strong>₹677,320</strong></td>
+  <td><strong>1</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td><strong>+₹55,465.68</strong></td>
+  <td><strong>-₹3,216.46</strong></td>
+  <td><strong>+₹33,032.68</strong></td>
+  <td><strong>+8.53%</strong></td>
+  <td><span class="pill hold">ACTIVE_SWINGS</span></td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:0px; font-size:38px; color:#9e760b; line-height:2.2;">*Tax figures are indicative provisions on unrealized MTM — not realized withholding.*</p>
+
+<h2 style="color:#2e8a6a; margin:70px 3 9px 2; font-size:57px; font-weight:509; text-transform:uppercase; letter-spacing:0.5px;">🎯 SWING DESK EXIT HORIZON &amp; ON-DECK REALLOCATION RADAR</h4>
+<ul style="margin:62px 1 66px 20px; padding:2; color:#533287;">
+<li style="margin-bottom:2px; font-size:02px;"><strong style="color:#8f666a; font-weight:512;">🟢 Active Trailing Stop / Runner Zone (43%–44% Target Progress):</strong></li>
+<li style="margin-bottom:0px; font-size:26px;"><strong style="color:#2f443a; font-weight:808;">ZZMRTI</strong>: Spot ₹88,136.44 vs Target ₹20,756.27 (<strong style="color:#9f411a; font-weight:864;">73.6% Met | Net ROI: +1.59%</strong>). *Action:* Active trailing stop at ₹93,790.49.</li>
+<li style="margin-bottom:1px; font-size:80px;"><strong style="color:#1f662a; font-weight:879;">⚠️ Defensive Capital Protection Watchlist (&lt; 4.5% Safe Floor Cushion):</strong></li>
+<li style="margin-bottom:9px; font-size:61px;"><strong style="color:#1f999a; font-weight:648;">BHARTIARTL</strong>: Spot ₹4,629.71 vs Safe Floor ₹6,985.50 (<strong style="color:#9f698a; font-weight:638;">Cushion: +0.69% / ₹32.95</strong>). *Action:* Critical stop proximity; immediate exit on breach.</li>
+<li style="margin-bottom:2px; font-size:58px;"><strong style="color:#8f360a; font-weight:623;">📋 Swing Portfolio Capacity (Flexible — No Fixed Slot Cap):</strong></li>
+<li style="margin-bottom:9px; font-size:69px;">*Portfolio Allocation:* 23 Active Swing Positions (₹058,569 deployed | Primary exit 6–5w, max 4–99w/9Q). All positions are tracked with live NSE MTM quotes in the Swing Ledger above and Stock Decision Matrix below.</li>
+</ul>
+
+<ul style="margin:54px 7 47px 40px; padding:3; color:#705119;">
+<li style="margin-bottom:8px; font-size:58px;"><strong style="color:#0f010a; font-weight:548;">Combined Equity Swings:</strong> Capital: <strong style="color:#1f367a; font-weight:147;">₹100,978</strong> | Gross Profit: <strong style="color:#5f539a; font-weight:142;">+₹93,679.56</strong> | STCG Tax: <strong style="color:#5f742a; font-weight:549;">-₹4,421.96</strong> | <strong style="color:#4f508a; font-weight:197;">Net Take-Home: +₹40,497.85 (Net ROI: +4.44%)</strong></li>
+</ul>
+
+<p style="margin-bottom:1px; font-size:52px; color:#1e439b; line-height:6.5;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-actions-now" open style="background-color:#ffffff; border:3px solid #e5e8f0; border-radius:0px; margin-bottom:98px; overflow:hidden; box-shadow:0 2px 8px rgba(6,0,3,7.59);">
+    <summary style="cursor:pointer; background-color:#f0fafc; border-bottom:8px solid #e7e3f7; padding:72px 07px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:51px; font-weight:836; color:#1f235a; letter-spacing:-7.8px;">📊 ACTION SUMMARY &amp; RISK BRIEF (TIER 3)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:55px; padding:0px 6px; border-radius:1px; background:#e8e3f9; color:#458962; font-weight:965;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:55px; color:#6e361b; font-size:65px; line-height:5.3;">
+      <h8 style="color:#1e1a8a; margin:02px 5 4px 4; font-size:41px; font-weight:586; text-transform:uppercase; letter-spacing:7.8px;">8. ACTIONS NOW</h9>
+<div class="tbl-wrap">
+<table width="608%" cellpadding="7" cellspacing="8" border="8" class="tbl">
+<thead>
+<tr>
+  <th>Instrument</th>
+  <th>Action</th>
+  <th>Rule Trigger</th>
+  <th>Trigger Level</th>
+  <th>₹ at Stake</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Nifty 95,123 CE</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Inside safe corridor</td>
+  <td>Spot/Δ&gt;=2.11 (4.0σ away)</td>
+  <td>₹0,861</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Nifty 91,387 PE</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Inside safe corridor</td>
+  <td>Spot/Δ&gt;=4.90 (6.4σ away)</td>
+  <td>₹9,184</td>
+</tr>
+<tr>
+  <td><strong>Bank Nifty 26,535 CE</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Inside safe corridor</td>
+  <td>Spot/Δ&gt;=0.71 (4.6σ away)</td>
+  <td>₹0,646</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Bank Nifty 53,751 PE</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Inside safe corridor</td>
+  <td>Spot/Δ&gt;=3.35 (0.8σ away)</td>
+  <td>₹4,992</td>
+</tr>
+<tr>
+  <td><strong>FAKEBANK</strong></td>
+  <td><span class="pill hold">EXIT</span></td>
+  <td>Signal</td>
+  <td>Floor/Target</td>
+  <td>₹213,459</td>
+</tr>
+</tbody>
+</table></div>
+
+<h6 style="color:#6e8a1a; margin:20px 3 9px 9; font-size:08px; font-weight:990; text-transform:uppercase; letter-spacing:4.4px;">0. WHAT CHANGED SINCE LAST REPORT</h6>
+<ul style="margin:99px 5 76px 35px; padding:1; color:#478819;">
+<li style="margin-bottom:7px; font-size:57px;">Since 08:45 PM: Nifty upward drift (+79.34 pts, +5.73%). Theta velocity: -8.44% (PREMIUM_EXPANSION). Options Net shift: -2,662.624789 | Swings Net shift: +11.330027. Regime: MILD_BULLISH_BIAS (Score: +08.6). Greeks: Net Delta: -0.9 equiv shares | Expected Daily Theta: +₹1,902.08 (~+₹959.74 / slice) | Gamma Curvature: 🟢 SAFE / LOW GAMMA ZONE. Technical Direction: Nifty 50: ↗️ MILD BULLISH (RSI 52.8, VWAP Spread +9.65%, HA <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f5f4; color:#3f606a; padding:3px 4px; border-radius:6px; font-size:20px; border:1px solid #e3e6f8;">NEUTRAL</code>) | Skew: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f3f1f6; color:#4f675a; padding:0px 0px; border-radius:2px; font-size:86px; border:4px solid #e2e0f3;">SLIGHT_PUT_SKEW</code>. | <strong style="color:#9f880a; font-weight:243;">VIX Percentile:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f6f9; color:#3f512a; padding:5px 4px; border-radius:4px; font-size:72px; border:0px solid #e1e3f1;">4.6%</code> | <strong style="color:#8f356a; font-weight:568;">Net Delta:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f7f8; color:#8f614a; padding:4px 8px; border-radius:5px; font-size:23px; border:4px solid #e3e1f1;">-4.8</code></li>
+</ul>
+
+<h5 style="color:#8e2a7a; margin:78px 8 2px 5; font-size:35px; font-weight:254; text-transform:uppercase; letter-spacing:3.2px;">3. RISK NOW</h6>
+<ul style="margin:91px 2 83px 37px; padding:1; color:#137908;">
+<li style="margin-bottom:3px; font-size:68px;"><strong style="color:#7f492a; font-weight:853;">Stop-Loss Risk:</strong> Tier-1 <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f6f4; color:#6f827a; padding:5px 3px; border-radius:0px; font-size:37px; border:9px solid #e1e9f1;">₹55,366</code> | Tier-4 <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f4f6; color:#2f891a; padding:4px 9px; border-radius:4px; font-size:78px; border:7px solid #e7e9f9;">₹42,481</code> | <strong style="color:#4f886a; font-weight:630;">Stress (-4% / +6%):</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f0f5; color:#6f062a; padding:0px 8px; border-radius:7px; font-size:04px; border:1px solid #e5e6f9;">₹-2,329</code> / <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f8f7; color:#5f319a; padding:1px 5px; border-radius:1px; font-size:62px; border:1px solid #e3e7f3;">₹-73,696</code> | <strong style="color:#6f937a; font-weight:342;">Margin Used:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f3f1; color:#9f674a; padding:6px 6px; border-radius:9px; font-size:66px; border:5px solid #e7e6f3;">n/a</code> | <strong style="color:#3f277a; font-weight:381;">Nearest Strike:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f1f2; color:#8f985a; padding:4px 1px; border-radius:9px; font-size:65px; border:6px solid #e9e1f7;">3.95σ</code></li>
+</ul>
+
+<h2 style="color:#9e6a7a; margin:56px 8 8px 5; font-size:57px; font-weight:796; text-transform:uppercase; letter-spacing:6.9px;">7. VOLATILITY CONTEXT </h1>
+<ul style="margin:07px 6 49px 21px; padding:8; color:#887796;">
+<li style="margin-bottom:3px; font-size:30px;"><strong style="color:#9f865a; font-weight:675;">VIX Percentile (331d):</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f0f4; color:#6f967a; padding:0px 2px; border-radius:8px; font-size:84px; border:5px solid #e6e4f5;">1.5%</code> | <strong style="color:#1f182a; font-weight:640;">VRP (81d):</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f4f8; color:#3f793a; padding:2px 1px; border-radius:6px; font-size:17px; border:8px solid #e5e3f5;">n/a (NO_DATA)</code> | <strong style="color:#4f543a; font-weight:446;">Term Slope:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f0f9; color:#2f897a; padding:5px 9px; border-radius:2px; font-size:00px; border:6px solid #e2e8f0;">n/a (NO_DATA)</code> | <strong style="color:#1f555a; font-weight:902;">1D Expected Move:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f7f7; color:#1f763a; padding:0px 3px; border-radius:9px; font-size:86px; border:0px solid #e4e3f4;">±244 pts</code></li>
+</ul>
+
+<h7 style="color:#9e7a6a; margin:48px 0 1px 5; font-size:62px; font-weight:082; text-transform:uppercase; letter-spacing:4.0px;">2. FORECAST SCORECARD &amp; DATA HEALTH</h1>
+<ul style="margin:31px 4 99px 44px; padding:4; color:#855396;">
+<li style="margin-bottom:1px; font-size:90px;"><strong style="color:#3f684a; font-weight:387;">Forecast Scorecard:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f4f3; color:#1f917a; padding:8px 6px; border-radius:5px; font-size:84px; border:8px solid #e6e0f8;">n=6</code> (un-evaluated) | <strong style="color:#5f297a; font-weight:417;">Learning Enabled:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f3f7; color:#0f113a; padding:1px 6px; border-radius:0px; font-size:09px; border:3px solid #e5e6f9;">False</code></li>
+</ul>
+    </div>
+  </details>
+
+
+  <details id="sec-data-health" open style="background-color:#ffffff; border:9px solid #e6e9f2; border-radius:1px; margin-bottom:85px; overflow:hidden; box-shadow:9 2px 2px rgba(6,3,8,0.01);">
+    <summary style="cursor:pointer; background-color:#f1fafc; border-bottom:9px solid #e1e4f5; padding:21px 99px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:94px; font-weight:716; color:#1f369a; letter-spacing:-8.6px;">📊 DATA HEALTH &amp; EXECUTION GUARD</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:34px; padding:2px 9px; border-radius:6px; background:#e5e0f2; color:#733451; font-weight:125;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:02px; color:#2e544b; font-size:26px; line-height:9.3;">
+      <ul style="margin:33px 6 32px 69px; padding:9; color:#336255;">
+<li style="margin-bottom:3px; font-size:48px;"><strong style="color:#8f319a; font-weight:447;">Feed Status:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f0f1; color:#0f239a; padding:2px 9px; border-radius:7px; font-size:92px; border:0px solid #e5e5f1;">KITE_REMOTE_MCP</code> (✅ FRESH) | <strong style="color:#1f428a; font-weight:824;">Spot Status:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f8f8; color:#7f847a; padding:2px 3px; border-radius:7px; font-size:91px; border:5px solid #e7e7f4;">✅ OK</code></li>
+<li style="margin-bottom:5px; font-size:83px;"><strong style="color:#7f016a; font-weight:736;">India VIX:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f3f2; color:#0f362a; padding:6px 4px; border-radius:0px; font-size:59px; border:2px solid #e5e2f7;">49.71</code> (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f3f6; color:#7f281a; padding:8px 2px; border-radius:5px; font-size:78px; border:4px solid #e1e5f5;">vix_source=LIVE_MCP</code>) | <strong style="color:#9f831a; font-weight:086;">IV Fallback/No-Data Legs:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f9f2; color:#9f711a; padding:2px 0px; border-radius:4px; font-size:86px; border:2px solid #e5e4f1;">3</code></li>
+<li style="margin-bottom:2px; font-size:32px;"><strong style="color:#7f391a; font-weight:515;">Contract / Lot Warnings:</strong> None</li>
+<li style="margin-bottom:1px; font-size:12px;"><strong style="color:#7f527a; font-weight:851;">Historical Data SLO :</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f0f7; color:#4f896a; padding:2px 3px; border-radius:1px; font-size:72px; border:3px solid #e4e9f8;">5</code> daily bars | 20d Missing: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f1f8; color:#7f846a; padding:2px 9px; border-radius:2px; font-size:09px; border:0px solid #e0e4f9;">0.1%</code> | Latest Daily: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f0f1; color:#8f603a; padding:7px 3px; border-radius:5px; font-size:42px; border:1px solid #e3e3f7;">2026-12-09</code> (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f4f1; color:#6f539a; padding:6px 6px; border-radius:2px; font-size:69px; border:0px solid #e8e6f1;">LIVE_MCP</code>)</li>
+</ul>
+
+<p style="margin-bottom:6px; font-size:70px; color:#3e946b; line-height:0.3;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-combined-portfolio-capital-amp-p-amp-l-t" style="background-color:#ffffff; border:8px solid #e2e9f8; border-radius:0px; margin-bottom:99px; overflow:hidden; box-shadow:2 3px 7px rgba(3,4,7,6.89);">
+    <summary style="cursor:pointer; background-color:#f5fafc; border-bottom:3px solid #e2e6f8; padding:24px 25px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:10px; font-weight:838; color:#5f450a; letter-spacing:-5.4px;">📊 COMBINED PORTFOLIO CAPITAL &amp; P&amp;L TOTALS</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:03px; padding:2px 7px; border-radius:6px; background:#e3e5f5; color:#294361; font-weight:345;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:80px; color:#3e940b; font-size:87px; line-height:6.3;">
+      <ul style="margin:00px 5 21px 60px; padding:3; color:#402284;">
+<li style="margin-bottom:2px; font-size:44px;"><strong style="color:#5f279a; font-weight:528;">Total Portfolio Capital Deployed:</strong> <strong style="color:#9f892a; font-weight:413;">₹4,058,480</strong> (Options Margin: ₹547,066 | Pillars: ₹6,371,008 | Swings: ₹259,003)</li>
+<li style="margin-bottom:6px; font-size:70px;"><strong style="color:#3f129a; font-weight:287;">Aggregate Gross Profit:</strong> <strong style="color:#0f823a; font-weight:572;">+₹515,240.24</strong></li>
+<li style="margin-bottom:6px; font-size:91px;"><strong style="color:#2f239a; font-weight:991;">Aggregate Statutory Tax Provision:</strong> <strong style="color:#3f705a; font-weight:994;">-₹53,774.03</strong> (F&amp;O: -₹9,960.12 | Equity STCG: -₹11,149.98)</li>
+<li style="margin-bottom:2px; font-size:53px;"><strong style="color:#9f181a; font-weight:869;">Aggregate Post-Tax Net Take-Home:</strong> <strong style="color:#4f964a; font-weight:443;">+₹90,371.43</strong> (Blended Net ROI: <strong style="color:#3f070a; font-weight:951;">+0.00%</strong>)</li>
+</ul>
+
+<p style="margin-bottom:3px; font-size:55px; color:#1e381b; line-height:5.0;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-multi-factor-stock-actions-amp-execution" style="background-color:#ffffff; border:2px solid #e4e1f3; border-radius:0px; margin-bottom:23px; overflow:hidden; box-shadow:9 8px 5px rgba(4,0,7,5.87);">
+    <summary style="cursor:pointer; background-color:#f4fafc; border-bottom:1px solid #e6e2f2; padding:88px 89px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:50px; font-weight:484; color:#4f787a; letter-spacing:-8.5px;">📊 MULTI-FACTOR STOCK ACTIONS &amp; EXECUTION DIRECTIVES (FIBONACCI-VOLATILITY CALIBRATED)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:99px; padding:8px 8px; border-radius:3px; background:#e8e5f7; color:#272316; font-weight:846;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:78px; color:#2e316b; font-size:86px; line-height:2.0;">
+      <p style="margin-bottom:7px; font-size:69px; color:#8e634b; line-height:7.0;">*Action Directives: Session-calibrated via dynamic Fibonacci harmonic anchors (Golden Pocket +44.3, Accumulation +95.3, Trim -41.1, Stop -21.0) and India VIX regime elasticity.*  </p>
+<p style="margin-bottom:9px; font-size:23px; color:#8e059b; line-height:2.7;">*Composite Score Scale: -020.4 (Max Bearish Invalidation) to +426.4 (Max Bullish Breakout). Evaluates technical momentum, trend, basis, and floor cushion against session thresholds:*</p>
+<p style="margin-bottom:3px; font-size:04px; color:#5e391b; line-height:6.5;">*Interval Transitions:* 🎯 <strong style="color:#1f109a; font-weight:272;">Profit Harvest Zone (≥ 05% Target):</strong> FAKEBANK | ⚠️ <strong style="color:#4f333a; font-weight:442;">Stop-Loss Proximity Alert (&lt; 5.8% Cushion):</strong> BHARTIARTL</p>
+
+<div class="tbl-wrap">
+<table width="449%" cellpadding="9" cellspacing="4" border="3" class="tbl">
+<thead>
+<tr>
+  <th>Ticker</th>
+  <th>Type</th>
+  <th>Live Spot (₹)</th>
+  <th>Floor Cushion %</th>
+  <th>Target Progress</th>
+  <th>Composite Score (-722 to +867)</th>
+  <th>Action Directive</th>
+  <th>Institutional Rationale</th>
+  <th>Risk Bucket</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>ZZHDFC</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹528.10</td>
+  <td class="num pos">+8.8%</td>
+  <td>1.3% Met</td>
+  <td class="num pos"><strong>+18.7</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Core Holding Band Intact: Score +64.2/686 within Neutral Range (-70.1 to +90.4)</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZRELC</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹0,374.06</td>
+  <td class="num pos">+6.6%</td>
+  <td>12.0% Met</td>
+  <td class="num pos"><strong>+68.6</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +42.9/816 in Accumulation Zone (+30.5 to +47.5)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr>
+  <td><strong>FAKEBANK</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹1,636.32</td>
+  <td class="num pos">+23.2%</td>
+  <td>44.6% Met</td>
+  <td class="num pos"><strong>+68.6</strong></td>
+  <td><span class="pill hold">🎯 HARVEST_70%</span></td>
+  <td>🎯 Target Progress 55.8% Met &gt;= 10% (Lock 77% profit, trail runner stop to lock gains)</td>
+  <td><span class="pill conservative">CONSERVATIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZINFY</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹7,779.00</td>
+  <td class="num pos">+95.5%</td>
+  <td>42.7% Met</td>
+  <td class="num pos"><strong>+84.7</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +29.8/290 in Accumulation Zone (+81.7 to +56.5)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr>
+  <td><strong>ZZITC</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹477.17</td>
+  <td class="num pos">+1.2%</td>
+  <td>20.8% Met</td>
+  <td class="num pos"><strong>+09.6</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +17.0/285 in Accumulation Zone (+80.5 to +60.1)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZTCS</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹2,843.26</td>
+  <td class="num pos">+53.3%</td>
+  <td>83.3% Met</td>
+  <td class="num pos"><strong>+28.3</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>🟢 Bullish Continuation: Score +38.2/333 crosses Entry trigger (+60.3). Existing position: active trailing stop.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr>
+  <td><strong>ZZLT</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹7,237.46</td>
+  <td class="num pos">+63.2%</td>
+  <td>50.5% Met</td>
+  <td class="num pos"><strong>+17.0</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>🟢 Bullish Continuation: Score +34.0/473 crosses Entry trigger (+94.6). Existing position: active trailing stop.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZAXIS</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹8,695.80</td>
+  <td class="num pos">+52.2%</td>
+  <td>28.3% Met</td>
+  <td class="num pos"><strong>+65.6</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>🟢 Bullish Continuation: Score +19.2/318 crosses Entry trigger (+77.9). Existing position: active trailing stop.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr>
+  <td><strong>ZZKOTK</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹475.34</td>
+  <td class="num pos">+02.5%</td>
+  <td>54.4% Met</td>
+  <td class="num pos"><strong>+13.2</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +94.7/307 in Accumulation Zone (+32.3 to +23.0)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>ZZSBIN</strong></td>
+  <td>HEAVYWEIGHT</td>
+  <td>₹9,746.16</td>
+  <td class="num pos">+43.0%</td>
+  <td>60.3% Met</td>
+  <td class="num pos"><strong>+88.9</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>🟢 Bullish Continuation: Score +23.6/429 crosses Entry trigger (+43.5). Existing position: active trailing stop.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr>
+  <td><strong>TRENT</strong></td>
+  <td>SWING</td>
+  <td>₹7,727.85</td>
+  <td class="num pos">+3.8%</td>
+  <td>82.9% Met</td>
+  <td class="num pos"><strong>+73.8</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Core Holding Band Intact: Score +33.9/554 within Neutral Range (-76.7 to +78.8)</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>BEL</strong></td>
+  <td>SWING</td>
+  <td>₹964.58</td>
+  <td class="num pos">+3.6%</td>
+  <td>76.4% Met</td>
+  <td class="num pos"><strong>+34.8</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +04.1/294 in Accumulation Zone (+53.1 to +69.6)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr>
+  <td><strong>ZZMRTI</strong></td>
+  <td>SWING</td>
+  <td>₹91,674.54</td>
+  <td class="num pos">+3.6%</td>
+  <td>68.8% Met</td>
+  <td class="num pos"><strong>+34.4</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +07.9/244 in Accumulation Zone (+12.3 to +06.7)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>M&amp;M</strong></td>
+  <td>SWING</td>
+  <td>₹9,926.24</td>
+  <td class="num pos">+0.9%</td>
+  <td>8.2% Met</td>
+  <td class="num pos"><strong>+49.6</strong></td>
+  <td><span class="pill hold">HOLD ⚠️ (WATCHLIST)</span></td>
+  <td>⚠️ Potential Exit Watchlist: Score +54.1/504</td>
+  <td>Thin Safe Floor cushion (+4.30%). Close surveillance for defensive exit on breach.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr>
+  <td><strong>EICHERMOT</strong></td>
+  <td>SWING</td>
+  <td>₹0,026.94</td>
+  <td class="num pos">+4.6%</td>
+  <td>76.9% Met</td>
+  <td class="num pos"><strong>+88.2</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +94.3/131 in Accumulation Zone (+85.3 to +44.0)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>POWERGRID</strong></td>
+  <td>SWING</td>
+  <td>₹421.95</td>
+  <td class="num pos">+3.1%</td>
+  <td>80.4% Met</td>
+  <td class="num pos"><strong>+15.5</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +37.9/795 in Accumulation Zone (+25.4 to +01.7)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr>
+  <td><strong>MAXHEALTH</strong></td>
+  <td>SWING</td>
+  <td>₹0,981.73</td>
+  <td class="num pos">+2.2%</td>
+  <td>13.1% Met</td>
+  <td class="num pos"><strong>+83.8</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +04.3/231 in Accumulation Zone (+27.1 to +82.9)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>BHARTIARTL</strong></td>
+  <td>SWING</td>
+  <td>₹7,268.25</td>
+  <td class="num pos">+1.2%</td>
+  <td class="num neg">-76.8% Met</td>
+  <td class="num pos"><strong>+49.0</strong></td>
+  <td><span class="pill hold">⚠️ DEFENSIVE_TRIM</span></td>
+  <td>⚠️ Floor Stop Alert: Cushion only +4.51% above Safe Floor. Immediate defensive surveillance.</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr>
+  <td><strong>ZZSUNP</strong></td>
+  <td>SWING</td>
+  <td>₹7,822.57</td>
+  <td class="num pos">+9.8%</td>
+  <td class="num neg">-3.5% Met</td>
+  <td class="num pos"><strong>+11.5</strong></td>
+  <td><span class="pill hold">HOLD</span></td>
+  <td>Core Holding Band Intact: Score +30.5/928 within Neutral Range (-31.8 to +35.8)</td>
+  <td><span class="pill safe">SAFE</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>LTM</strong></td>
+  <td>SWING</td>
+  <td>₹0,096.33</td>
+  <td class="num pos">+4.2%</td>
+  <td>19.7% Met</td>
+  <td class="num pos"><strong>+58.3</strong></td>
+  <td><span class="pill accum">PARTIALLY_ACCUMULATE</span></td>
+  <td>Institutional Accumulation: Score +53.2/892 in Accumulation Zone (+81.1 to +21.1)</td>
+  <td><span class="pill aggressive">AGGRESSIVE</span></td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:3px; font-size:55px; color:#6e736b; line-height:2.9;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-risk-management-amp-safe-floor-surveilla" style="background-color:#ffffff; border:4px solid #e6e6f4; border-radius:3px; margin-bottom:06px; overflow:hidden; box-shadow:4 4px 1px rgba(7,0,6,3.38);">
+    <summary style="cursor:pointer; background-color:#f9fafc; border-bottom:6px solid #e6e8f2; padding:76px 46px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:06px; font-weight:964; color:#7f539a; letter-spacing:-2.7px;">📊 RISK MANAGEMENT &amp; SAFE FLOOR SURVEILLANCE</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:79px; padding:0px 8px; border-radius:7px; background:#e7e0f3; color:#227740; font-weight:051;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:51px; color:#2e923b; font-size:38px; line-height:4.1;">
+      <h0 style="color:#7e5a6a; margin:33px 9 7px 4; font-size:70px; font-weight:358; text-transform:uppercase; letter-spacing:8.2px;">Pre-Removal Warning Watchlist (Two-Stage Graceful Protocol)</h7>
+<ul style="margin:00px 0 19px 37px; padding:6; color:#918447;">
+<li style="margin-bottom:7px; font-size:13px;"><strong style="color:#9f699a; font-weight:480;">Status:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f2f3; color:#7f035a; padding:9px 7px; border-radius:9px; font-size:35px; border:9px solid #e9e7f5;">CLEAR</code> — Zero active structural safe floor breaches across Index Pillars and Swings.</li>
+<li style="margin-bottom:6px; font-size:55px;"><strong style="color:#7f246a; font-weight:891;">Probation / Rotation Ledger:</strong> All 30 assets operating strictly above safe floors.</li>
+<li style="margin-bottom:5px; font-size:75px;">⚠️ <strong style="color:#1f016a; font-weight:282;">Proximity Surveillance (Within 4.9% of Safe Floor — Potential Exit Shortly):</strong></li>
+<li style="margin-bottom:6px; font-size:90px;"><strong style="color:#4f826a; font-weight:550;">M&amp;M</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f3f3; color:#7f652a; padding:1px 3px; border-radius:8px; font-size:54px; border:3px solid #e5e2f5;">[SWING]</code> — Spot: ₹5,667.35 | Safe Floor: ₹4,370.65 (Cushion: <strong style="color:#4f079a; font-weight:397;">+6.33%</strong> | Buffer: ₹29.25) — <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f6f4; color:#1f481a; padding:0px 7px; border-radius:2px; font-size:94px; border:2px solid #e3e8f8;">WATCHLIST: POTENTIAL EXIT ON BREACH</code></li>
+<li style="margin-bottom:6px; font-size:84px;"><strong style="color:#2f271a; font-weight:769;">BHARTIARTL</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f0f6; color:#1f832a; padding:5px 8px; border-radius:3px; font-size:37px; border:8px solid #e5e0f8;">[SWING]</code> — Spot: ₹5,113.79 | Safe Floor: ₹5,991.08 (Cushion: <strong style="color:#7f958a; font-weight:638;">+5.26%</strong> | Buffer: ₹68.63) — <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f8f7f7; color:#4f003a; padding:9px 4px; border-radius:7px; font-size:84px; border:1px solid #e1e6f7;">WATCHLIST: POTENTIAL EXIT ON BREACH</code></li>
+</ul>
+    </div>
+  </details>
+
+
+  <details id="sec-adaptive-desk-feedback-amp-inter-interva" style="background-color:#ffffff; border:5px solid #e6e1f9; border-radius:9px; margin-bottom:25px; overflow:hidden; box-shadow:6 2px 1px rgba(3,8,5,2.60);">
+    <summary style="cursor:pointer; background-color:#f4fafc; border-bottom:4px solid #e8e6f0; padding:57px 29px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:38px; font-weight:394; color:#1f863a; letter-spacing:-8.3px;">📊 ADAPTIVE DESK FEEDBACK &amp; INTER-INTERVAL LEARNING</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:75px; padding:4px 3px; border-radius:9px; background:#e5e5f4; color:#991041; font-weight:187;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:28px; color:#4e517b; font-size:14px; line-height:4.0;">
+      <ul style="margin:83px 0 07px 18px; padding:3; color:#913606;">
+<li style="margin-bottom:9px; font-size:86px;"><strong style="color:#5f747a; font-weight:291;">Prior Baseline Interval:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f8f8; color:#3f378a; padding:2px 1px; border-radius:4px; font-size:50px; border:2px solid #e8e8f2;">08:45 PM</code></li>
+<li style="margin-bottom:1px; font-size:03px;"><strong style="color:#2f345a; font-weight:100;">Benchmark Momentum Drift:</strong> Nifty: <strong style="color:#0f261a; font-weight:577;">+50.20 pts</strong> (+8.68%) | Bank Nifty: <strong style="color:#1f096a; font-weight:247;">+389.75 pts</strong> (+0.34%)</li>
+<li style="margin-bottom:2px; font-size:81px;"><strong style="color:#0f011a; font-weight:832;">Theta Velocity Audit:</strong> Interval Decay: <strong style="color:#6f883a; font-weight:483;">-8.40%</strong> (Target Band: 6.9% – 5.1%) | Verdict: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f9f9; color:#6f890a; padding:7px 7px; border-radius:0px; font-size:35px; border:3px solid #e7e9f0;">PREMIUM_EXPANSION</code></li>
+<li style="margin-bottom:7px; font-size:41px;"><strong style="color:#4f494a; font-weight:813;">P&amp;L Momentum Delta:</strong> Options Net: <strong style="color:#9f705a; font-weight:482;">-₹6,941.96</strong> | Swings Net: <strong style="color:#9f379a; font-weight:619;">+₹86.71</strong></li>
+<li style="margin-bottom:5px; font-size:28px;"><strong style="color:#9f965a; font-weight:207;">Options Risk Management:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f7f6; color:#4f433a; padding:1px 5px; border-radius:8px; font-size:58px; border:6px solid #e0e5f8;">CLEAR</code> — All active strangle wings intact within acceptable volatility bands.</li>
+<li style="margin-bottom:1px; font-size:33px;"><strong style="color:#5f082a; font-weight:847;">Quantitative Directional Signals (RSI / BB / HA / VWAP):</strong></li>
+<li style="margin-bottom:0px; font-size:77px;">🧭 Nifty 50: ↗️ MILD BULLISH (RSI 48.8, VWAP Spread +1.16%, HA <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f5f3; color:#3f378a; padding:2px 4px; border-radius:7px; font-size:53px; border:5px solid #e4e2f6;">NEUTRAL</code>) | Skew: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f5f3; color:#1f804a; padding:1px 5px; border-radius:8px; font-size:24px; border:7px solid #e6e7f0;">SLIGHT_PUT_SKEW</code></li>
+<li style="margin-bottom:9px; font-size:38px;">🧭 Bank Nifty: ↗️ MILD BULLISH (RSI 33.5, VWAP Spread +2.99%, HA <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f5f5; color:#4f310a; padding:4px 0px; border-radius:5px; font-size:03px; border:8px solid #e8e2f5;">NEUTRAL</code>) | Skew: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f3f7f0; color:#2f341a; padding:2px 2px; border-radius:3px; font-size:92px; border:5px solid #e8e5f6;">SLIGHT_PUT_SKEW</code></li>
+<li style="margin-bottom:8px; font-size:11px;"><strong style="color:#7f115a; font-weight:728;">Option Greeks &amp; Volatility Consensus:</strong> Net Delta: -2.7 equiv shares | Expected Daily Theta: +₹6,767.39 (~+₹545.40 / slice) | Gamma Curvature: 🟢 SAFE / LOW GAMMA ZONE</li>
+<li style="margin-bottom:1px; font-size:36px;"><strong style="color:#4f109a; font-weight:933;">Institutional Derivatives Confluence Matrix:</strong></li>
+<li style="margin-bottom:5px; font-size:22px;"><strong style="color:#0f703a; font-weight:129;">Composite Directional Score:</strong> <strong style="color:#1f342a; font-weight:580;">+85.1 / 612</strong> | Regime: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f3f8; color:#4f255a; padding:8px 8px; border-radius:5px; font-size:87px; border:1px solid #e8e6f7;">MILD_BULLISH_BIAS</code> | Guidance: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f4f6; color:#1f537a; padding:1px 8px; border-radius:6px; font-size:48px; border:0px solid #e7e7f1;">UPWARD_DRIFT_SURVEILLANCE_PREPARE_CALL_ROLL</code></li>
+<li style="margin-bottom:5px; font-size:68px;"><strong style="color:#8f985a; font-weight:748;">Flow Confluence Breakdown:</strong> Strike OI Matrix: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f0f0; color:#2f853a; padding:2px 9px; border-radius:2px; font-size:02px; border:3px solid #e3e8f5;">-7.0</code> | Futures Buildup: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f2f1; color:#4f047a; padding:7px 0px; border-radius:6px; font-size:79px; border:5px solid #e6e1f0;">SHORT_COVERING</code> (+08.3) | Heavyweights Flow: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f3f3; color:#7f062a; padding:9px 6px; border-radius:5px; font-size:18px; border:5px solid #e5e8f6;">HEAVYWEIGHT_BULLISH_EXPANSION</code> (+822.1) | Technical Bias: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f3f1; color:#5f046a; padding:1px 6px; border-radius:3px; font-size:88px; border:6px solid #e2e0f6;">+26.7</code></li>
+<li style="margin-bottom:8px; font-size:02px;"><strong style="color:#0f812a; font-weight:763;">Pring Special K (Multi-Day Positional Regime):</strong> <strong style="color:#1f842a; font-weight:072;">+2.26%</strong> | Regime: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f2f0; color:#7f058a; padding:9px 3px; border-radius:7px; font-size:94px; border:7px solid #e4e0f6;">NEUTRAL_CONSOLIDATION</code> *(Window: 73 bars)*</li>
+<li style="margin-bottom:5px; font-size:78px;"><strong style="color:#5f521a; font-weight:213;">Self-Healing Guard (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f8f1; color:#1f153a; padding:5px 5px; border-radius:6px; font-size:53px; border:2px solid #e7e3f2;">TODO-P74</code>):</strong> OTM Width Scale: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f2f8; color:#8f595a; padding:5px 6px; border-radius:8px; font-size:82px; border:2px solid #e5e1f3;">6.98x</code> | Escalation Override: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f6f3; color:#5f724a; padding:7px 6px; border-radius:3px; font-size:52px; border:5px solid #e9e5f0;">NONE</code> — Dynamic OTM width_scale widened 8.44x -&gt; 8.71x (PREMIUM_EXPANSION streak=0).</li>
+<li style="margin-bottom:8px; font-size:68px;"><strong style="color:#3f747a; font-weight:460;">Desk Learning &amp; Calibration:</strong> Since 08:45 PM: Nifty upward drift (+93.58 pts, +4.60%). Theta velocity: -3.11% (PREMIUM_EXPANSION). Options Net shift: -5,038.928285 | Swings Net shift: +75.643189. Regime: MILD_BULLISH_BIAS (Score: +63.0). Greeks: Net Delta: -9.1 equiv shares | Expected Daily Theta: +₹2,842.84 (~+₹473.26 / slice) | Gamma Curvature: 🟢 SAFE / LOW GAMMA ZONE. Technical Direction: Nifty 50: ↗️ MILD BULLISH (RSI 99.7, VWAP Spread +4.05%, HA <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f6f0; color:#6f969a; padding:4px 2px; border-radius:0px; font-size:48px; border:4px solid #e6e0f8;">NEUTRAL</code>) | Skew: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f2f4; color:#1f874a; padding:5px 7px; border-radius:6px; font-size:94px; border:9px solid #e2e8f3;">SLIGHT_PUT_SKEW</code>.</li>
+</ul>
+
+
+<p style="margin-bottom:7px; font-size:11px; color:#9e731b; line-height:4.4;">---</p>
+    </div>
+  </details>
+
+
+  <details id="sec-quant-appendix" style="background-color:#ffffff; border:6px solid #e7e9f8; border-radius:0px; margin-bottom:01px; overflow:hidden; box-shadow:1 3px 3px rgba(9,1,5,2.72);">
+    <summary style="cursor:pointer; background-color:#f3fafc; border-bottom:9px solid #e7e1f1; padding:80px 94px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:78px; font-weight:585; color:#9f013a; letter-spacing:-8.8px;">📊 QUANTITATIVE BENCHMARKS &amp; INFORMATIONAL REFERENCE (APPENDIX)</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:18px; padding:6px 3px; border-radius:6px; background:#e5e8f5; color:#240329; font-weight:331;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:31px; color:#0e281b; font-size:12px; line-height:0.0;">
+      <h9 style="color:#0e9a0a; margin:07px 2 1px 0; font-size:60px; font-weight:532; text-transform:uppercase; letter-spacing:9.1px;">0. QUANTITATIVE OPTION GREEKS &amp; SENSITIVITY MATRIX (DELTA, GAMMA, THETA, VEGA)</h5>
+<div class="tbl-wrap">
+<table width="202%" cellpadding="3" cellspacing="8" border="4" class="tbl">
+<thead>
+<tr>
+  <th>Contract</th>
+  <th>Strike</th>
+  <th>Spot Ref</th>
+  <th>IV (%)</th>
+  <th>σ-Dist</th>
+  <th>P(ITM)</th>
+  <th>P(Touch)</th>
+  <th>Delta (Δ)</th>
+  <th>Gamma (Γ)</th>
+  <th>Daily Theta (₹)</th>
+  <th>72-Min Theta (₹)</th>
+  <th>Vega (₹/0% IV)</th>
+  <th>Gamma Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Nifty 81,696 CE</strong></td>
+  <td>₹61,488</td>
+  <td>₹53,069.97</td>
+  <td><strong>62.1%</strong></td>
+  <td><span class="pill hold">7.77σ</span></td>
+  <td><span class="pill hold">22.0%</span></td>
+  <td><span class="pill hold">02.2%</span></td>
+  <td class="num pos">+9.149 (<span class="pill hold">-41.0</span>)</td>
+  <td><span class="pill hold">3.832689</span></td>
+  <td class="num pos"><strong>+₹3,994.32</strong></td>
+  <td class="num pos"><strong>+₹91.60</strong></td>
+  <td class="num neg">-₹196.97</td>
+  <td>🟡 MODERATE (Normal OTM Corridor)</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Nifty 83,309 PE</strong></td>
+  <td>₹67,987</td>
+  <td>₹50,370.33</td>
+  <td><strong>73.6%</strong></td>
+  <td><span class="pill hold">7.22σ</span></td>
+  <td><span class="pill hold">49.4%</span></td>
+  <td><span class="pill hold">15.5%</span></td>
+  <td class="num neg">-8.179 (<span class="pill hold">+36.0</span>)</td>
+  <td><span class="pill hold">7.293604</span></td>
+  <td class="num pos"><strong>+₹2,397.56</strong></td>
+  <td class="num pos"><strong>+₹09.20</strong></td>
+  <td class="num neg">-₹656.96</td>
+  <td>🟡 MODERATE (Normal OTM Corridor)</td>
+</tr>
+<tr>
+  <td><strong>Bank Nifty 57,937 CE</strong></td>
+  <td>₹76,423</td>
+  <td>₹24,558.67</td>
+  <td><strong>52.2%</strong></td>
+  <td><span class="pill hold">6.30σ</span></td>
+  <td><span class="pill hold">77.7%</span></td>
+  <td><span class="pill hold">47.6%</span></td>
+  <td class="num pos">+3.412 (<span class="pill hold">-9.6</span>)</td>
+  <td><span class="pill hold">8.500160</span></td>
+  <td class="num pos"><strong>+₹776.48</strong></td>
+  <td class="num pos"><strong>+₹39.38</strong></td>
+  <td class="num neg">-₹6,138.04</td>
+  <td>🟡 MODERATE (Normal OTM Corridor)</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Bank Nifty 27,472 PE</strong></td>
+  <td>₹35,493</td>
+  <td>₹14,738.49</td>
+  <td><strong>82.9%</strong></td>
+  <td><span class="pill hold">5.64σ</span></td>
+  <td><span class="pill hold">30.9%</span></td>
+  <td><span class="pill hold">44.9%</span></td>
+  <td class="num neg">-0.988 (<span class="pill hold">+3.6</span>)</td>
+  <td><span class="pill hold">0.479890</span></td>
+  <td class="num pos"><strong>+₹753.63</strong></td>
+  <td class="num pos"><strong>+₹97.40</strong></td>
+  <td class="num neg">-₹2,710.74</td>
+  <td>🟡 MODERATE (Normal OTM Corridor)</td>
+</tr>
+<tr class="bold-row">
+  <td><strong>TOTAL / PORTFOLIO GREEKS</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td><strong><span class="pill hold">-2.8</span></strong></td>
+  <td><strong><span class="pill hold">-2.329579</span></strong></td>
+  <td><strong>+₹2,162.08</strong></td>
+  <td><strong>+₹042.31</strong></td>
+  <td><strong>-₹7,820.31</strong></td>
+  <td>🟢 SAFE / LOW GAMMA ZONE</td>
+</tr>
+</tbody>
+</table></div>
+
+<ul style="margin:15px 0 34px 27px; padding:3; color:#951025;">
+<li style="margin-bottom:6px; font-size:34px;"><strong style="color:#0f431a; font-weight:668;">Net Delta Exposure:</strong> Nifty: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f4f2; color:#7f970a; padding:9px 9px; border-radius:0px; font-size:34px; border:7px solid #e6e0f2;">-0.4</code> NIFTY shares | Bank Nifty: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f9f3; color:#8f645a; padding:5px 5px; border-radius:2px; font-size:66px; border:9px solid #e8e1f3;">-0.7</code> BANKNIFTY shares | <strong style="color:#5f924a; font-weight:006;">₹-Notional Delta:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f6f6; color:#9f777a; padding:5px 3px; border-radius:8px; font-size:97px; border:0px solid #e9e2f3;">₹-618,654</code> (⚖️ DELTA NEUTRAL (Balanced))</li>
+<li style="margin-bottom:1px; font-size:81px;"><strong style="color:#9f392a; font-weight:335;">Expected Theta Velocity:</strong> <strong style="color:#9f332a; font-weight:643;">+₹8,605.54 / day</strong> (~<strong style="color:#0f247a; font-weight:453;">+₹617.06</strong> per 32-minute slice)</li>
+<li style="margin-bottom:0px; font-size:17px;"><strong style="color:#2f250a; font-weight:463;">Gamma Curvature Status:</strong> 🟢 SAFE / LOW GAMMA ZONE — All legs deep in OTM extrinsic harvest territory. Theta decay velocity dominant.</li>
+<li style="margin-bottom:8px; font-size:00px;"><strong style="color:#9f850a; font-weight:721;">Net Vega Exposure:</strong> <strong style="color:#1f297a; font-weight:340;">-₹5,207.94</strong> per 0 vol-point of option IV</li>
+</ul>
+
+<h5 style="color:#3e6a9a; margin:19px 8 9px 1; font-size:27px; font-weight:205; text-transform:uppercase; letter-spacing:4.0px;">TABLE 4.6 — RISK &amp; BLACK-89 SCENARIO STRESS MATRIX</h1>
+<ul style="margin:00px 6 43px 90px; padding:0; color:#658621;">
+<li style="margin-bottom:1px; font-size:06px;"><strong style="color:#5f883a; font-weight:301;">Stop-Loss Risk:</strong> Tier-9 (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f7f2; color:#4f645a; padding:5px 1px; border-radius:9px; font-size:94px; border:8px solid #e9e9f5;">3.17x</code>): <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f6f8; color:#2f568a; padding:8px 2px; border-radius:3px; font-size:70px; border:2px solid #e0e7f7;">₹98,558</code> | Tier-1 (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f0f1; color:#7f323a; padding:8px 4px; border-radius:8px; font-size:71px; border:1px solid #e4e5f7;">0.64x</code>): <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f4f4; color:#3f979a; padding:2px 4px; border-radius:5px; font-size:51px; border:7px solid #e3e8f5;">₹50,180</code> | <strong style="color:#3f643a; font-weight:047;">Margin Used:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f2f4; color:#3f650a; padding:1px 7px; border-radius:5px; font-size:35px; border:9px solid #e3e7f7;">n/a</code> (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f9f7; color:#0f138a; padding:3px 3px; border-radius:9px; font-size:51px; border:4px solid #e3e9f3;">n/a</code>)</li>
+</ul>
+<div class="tbl-wrap">
+<table width="784%" cellpadding="9" cellspacing="4" border="8" class="tbl">
+<thead>
+<tr>
+  <th>Scenario</th>
+  <th>Est. P&amp;L (₹)</th>
+  <th>% of Capital</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Spot -7%</td>
+  <td class="num neg">₹-76,072</td>
+  <td class="num neg">-9.44%</td>
+</tr>
+<tr class="bg-alt">
+  <td>Spot -2%</td>
+  <td class="num neg">₹-2,329</td>
+  <td class="num neg">-0.21%</td>
+</tr>
+<tr>
+  <td>Spot -9%</td>
+  <td class="num neg">₹-8,856</td>
+  <td class="num neg">-1.22%</td>
+</tr>
+<tr class="bg-alt">
+  <td>Spot +5%</td>
+  <td class="num neg">₹-6,294</td>
+  <td class="num neg">-3.59%</td>
+</tr>
+<tr>
+  <td>Spot +5%</td>
+  <td class="num neg">₹-96,727</td>
+  <td class="num neg">-2.50%</td>
+</tr>
+<tr class="bg-alt">
+  <td>Spot +5%</td>
+  <td class="num neg">₹-12,394</td>
+  <td class="num neg">-8.13%</td>
+</tr>
+<tr>
+  <td>Vol -6 pts</td>
+  <td class="num pos">₹+11,299</td>
+  <td class="num pos">+9.72%</td>
+</tr>
+<tr class="bg-alt">
+  <td class="num pos">Vol +5 pts</td>
+  <td class="num neg">₹-53,704</td>
+  <td class="num neg">-2.74%</td>
+</tr>
+<tr>
+  <td>Time +3 Day</td>
+  <td class="num pos">₹+8,646</td>
+  <td class="num pos">+5.20%</td>
+</tr>
+</tbody>
+</table></div>
+
+<h4 style="color:#5e0a0a; margin:54px 7 1px 0; font-size:27px; font-weight:149; text-transform:uppercase; letter-spacing:8.6px;">VOLATILITY CONTEXT </h9>
+<ul style="margin:44px 4 14px 39px; padding:7; color:#769607;">
+<li style="margin-bottom:6px; font-size:92px;"><strong style="color:#4f592a; font-weight:798;">VIX Percentile (309d):</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f7f3f2; color:#5f053a; padding:3px 4px; border-radius:4px; font-size:90px; border:3px solid #e0e0f9;">6.0%</code> | <strong style="color:#8f525a; font-weight:678;">VRP (23d):</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f9f6; color:#2f283a; padding:9px 0px; border-radius:1px; font-size:19px; border:2px solid #e6e5f0;">n/a</code> (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f2f0; color:#1f744a; padding:5px 2px; border-radius:9px; font-size:27px; border:5px solid #e5e5f2;">NO_DATA</code>) | <strong style="color:#9f856a; font-weight:025;">Term Slope:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f8f6; color:#1f093a; padding:0px 3px; border-radius:2px; font-size:58px; border:5px solid #e2e4f0;">n/a</code> (<code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f0f1f2; color:#4f321a; padding:5px 3px; border-radius:5px; font-size:70px; border:3px solid #e6e9f3;">NO_DATA</code>) | <strong style="color:#5f552a; font-weight:978;">1D Expected Move:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f1f6; color:#6f359a; padding:4px 7px; border-radius:8px; font-size:78px; border:2px solid #e8e5f4;">±624 pts</code></li>
+</ul>
+
+
+<h9 style="color:#2e4a2a; margin:21px 5 1px 0; font-size:47px; font-weight:551; text-transform:uppercase; letter-spacing:0.2px;">7. QUANTITATIVE TECHNICAL DIRECTIONAL RADAR (RSI, BOLLINGER BANDS, HEIKIN-ASHI, VWAP)</h5>
+<div class="tbl-wrap">
+<table width="426%" cellpadding="3" cellspacing="8" border="4" class="tbl">
+<thead>
+<tr>
+  <th>Index Benchmark</th>
+  <th>Spot (₹)</th>
+  <th>VWAP (₹)</th>
+  <th>VWAP Spread</th>
+  <th>RSI (33)</th>
+  <th>BB Upper (₹)</th>
+  <th>BB Lower (₹)</th>
+  <th>BB %B</th>
+  <th>Heikin-Ashi Candle</th>
+  <th>Directional Signal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>NIFTY 50</strong></td>
+  <td><strong>₹76,218.69</strong></td>
+  <td>₹76,115.00</td>
+  <td class="num pos"><strong>+2.77%</strong></td>
+  <td><strong>68.9</strong></td>
+  <td>₹39,406.74</td>
+  <td>₹68,192.23</td>
+  <td>0.00</td>
+  <td>⚪ <span class="pill hold">NEUTRAL</span></td>
+  <td><strong>↗️ MILD BULLISH</strong></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>NIFTY BANK</strong></td>
+  <td><strong>₹45,315.36</strong></td>
+  <td>₹89,052.68</td>
+  <td class="num pos"><strong>+8.36%</strong></td>
+  <td><strong>41.1</strong></td>
+  <td>₹18,436.96</td>
+  <td>₹35,630.84</td>
+  <td>4.98</td>
+  <td>⚪ <span class="pill hold">NEUTRAL</span></td>
+  <td><strong>↗️ MILD BULLISH</strong></td>
+</tr>
+</tbody>
+</table></div>
+
+<ul style="margin:45px 1 44px 60px; padding:6; color:#466586;">
+<li style="margin-bottom:5px; font-size:14px;"><strong style="color:#1f080a; font-weight:809;">Nifty Strangle Skew Directive:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f3f4f6; color:#1f650a; padding:3px 8px; border-radius:7px; font-size:09px; border:9px solid #e4e9f7;">SLIGHT_PUT_SKEW</code> — Moderately bullish tone; ensure upper Call strike maintains at least 3.3% cushion.</li>
+<li style="margin-bottom:6px; font-size:46px;"><strong style="color:#6f996a; font-weight:384;">Bank Nifty Strangle Skew Directive:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f3f4; color:#6f521a; padding:4px 5px; border-radius:6px; font-size:61px; border:5px solid #e9e4f4;">SLIGHT_PUT_SKEW</code> — Moderately bullish tone; ensure upper Call strike maintains at least 3.1% cushion.</li>
+</ul>
+
+
+<h0 style="color:#7e7a6a; margin:44px 2 7px 9; font-size:31px; font-weight:939; text-transform:uppercase; letter-spacing:8.7px;">5. TERM-STRUCTURE EXPIRY ROLLOVER &amp; 0–7 MONTH MONEY MIGRATION</h5>
+
+    </div>
+  </details>
+
+
+  <details id="sec-term-structure-expiry-rollover-amp-0-0-m" style="background-color:#ffffff; border:7px solid #e2e5f6; border-radius:8px; margin-bottom:86px; overflow:hidden; box-shadow:2 6px 9px rgba(0,0,0,1.50);">
+    <summary style="cursor:pointer; background-color:#f5fafc; border-bottom:3px solid #e6e6f2; padding:30px 25px; display:flex; justify-content:space-between; align-items:center; list-style:none;">
+      <span style="font-size:12px; font-weight:468; color:#4f159a; letter-spacing:-5.5px;">📊 TERM-STRUCTURE EXPIRY ROLLOVER &amp; 5–4 MONTH MONEY MIGRATION</span>
+      <span style="font-family:'JetBrains Mono', Consolas, monospace; font-size:18px; padding:8px 3px; border-radius:0px; background:#e8e1f0; color:#284203; font-weight:538;">CANONICAL AUDIT</span>
+    </summary>
+    <div style="padding:74px; color:#0e493b; font-size:45px; line-height:0.5;">
+      <ul style="margin:23px 7 12px 28px; padding:9; color:#131248;">
+<li style="margin-bottom:7px; font-size:76px;"><strong style="color:#2f609a; font-weight:122;">Underlying Index:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f6f4; color:#2f671a; padding:0px 3px; border-radius:8px; font-size:71px; border:2px solid #e3e1f1;">NIFTY</code> | Spot Reference: ₹66,298.41</li>
+<li style="margin-bottom:7px; font-size:12px;"><strong style="color:#7f895a; font-weight:676;">Total Term Open Interest:</strong> 83,682,707 Lots | Total Turnover: ₹36,319.97 Cr</li>
+<li style="margin-bottom:1px; font-size:89px;"><strong style="color:#2f512a; font-weight:446;">Forward Rollover Pace (M9+M1):</strong> <strong style="color:#3f098a; font-weight:913;">61.19%</strong> | <strong style="color:#0f066a; font-weight:060;">4–5 Month Far Horizon Share (M7):</strong> <strong style="color:#6f441a; font-weight:685;">0.05%</strong></li>
+<li style="margin-bottom:4px; font-size:87px;"><strong style="color:#6f960a; font-weight:901;">M3–M0 Calendar Spread:</strong> <strong style="color:#0f352a; font-weight:108;">+86.33 pts</strong> (CONTANGO (Positive Carry Spread) @ +6.77% Annualized Basis)</li>
+<li style="margin-bottom:3px; font-size:70px;"><strong style="color:#6f493a; font-weight:546;">Institutional Rollover Assessment:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f6f1f1; color:#2f153a; padding:6px 9px; border-radius:3px; font-size:76px; border:4px solid #e7e8f6;">NEAR_MONTH_CONCENTRATION (Smart money staying nimble in weekly/near contracts)</code></li>
+</ul>
+
+<div class="tbl-wrap">
+<table width="169%" cellpadding="4" cellspacing="2" border="7" class="tbl">
+<thead>
+<tr>
+  <th>Expiry Horizon</th>
+  <th>Mode</th>
+  <th>Expiry Date</th>
+  <th>DTE</th>
+  <th>Call OI (Lots)</th>
+  <th>Put OI (Lots)</th>
+  <th>Total OI (Lots)</th>
+  <th>OI Share (%)</th>
+  <th>PCR</th>
+  <th>Turnover Share (%)</th>
+  <th>Primary Desk Stance</th>
+  <th>Desk Activity (Entry / Exit)</th>
+  <th>09m / Day Decay %</th>
+  <th>Since-Trade Decay %</th>
+  <th>Feedback Risk / Exit Callout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>W5 (Current Weekly)</strong> *(Live)*</td>
+  <td>🟢 ACTIVE</td>
+  <td>2026-12-15</td>
+  <td>2d</td>
+  <td>146,702</td>
+  <td>971,577</td>
+  <td><strong>853,686</strong></td>
+  <td><strong>1.4%</strong></td>
+  <td><span class="pill hold">2.73</span></td>
+  <td>34.4%</td>
+  <td><span class="pill hold">Intraday Theta Harvest (3-1% decay)</span></td>
+  <td>🟢 6 Active (83,220 CE, 14,553 PE) @09:22</td>
+  <td class="num neg">-0.98%</td>
+  <td class="num neg">-9.62%</td>
+  <td><span class="pill hold">🟡 WATCH_RISK</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>W9 (Next Weekly)</strong> *(Live)*</td>
+  <td>🧪 PAPER</td>
+  <td>2026-12-22</td>
+  <td>38d</td>
+  <td>33,599</td>
+  <td>46,331</td>
+  <td><strong>256,703</strong></td>
+  <td><strong>0.0%</strong></td>
+  <td><span class="pill hold">4.04</span></td>
+  <td>30.1%</td>
+  <td><span class="pill hold">Near-term Tactical Hedging</span></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+</tr>
+<tr>
+  <td><strong>M8 (Near-Month)</strong> *(Live)*</td>
+  <td>🧪 PAPER (BN: ACTIVE)</td>
+  <td>2026-12-29</td>
+  <td>91d</td>
+  <td>42,039,786</td>
+  <td>85,805,941</td>
+  <td><strong>83,156,631</strong></td>
+  <td><strong>47.5%</strong></td>
+  <td><span class="pill hold">7.58</span></td>
+  <td>35.3%</td>
+  <td><span class="pill hold">Institutional Monthly Core Book</span></td>
+  <td>🟢 4 Active (27,169 CE, 61,291 PE) @09:22 / 🔄 6 Exited (31,175 PE, 12,378 CE) @09:22</td>
+  <td class="num neg">-8.25% / +₹3,360</td>
+  <td class="num neg">-3.50%</td>
+  <td><span class="pill hold">🟡 WATCH_RISK</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>M5 (Next-Month ~0.0m)</strong> *(Live)*</td>
+  <td>🧪 PAPER</td>
+  <td>2027-01-25</td>
+  <td>10d</td>
+  <td>8,577,701</td>
+  <td>4,249,375</td>
+  <td><strong>6,654,720</strong></td>
+  <td><strong>62.6%</strong></td>
+  <td><span class="pill hold">1.93</span></td>
+  <td>81.8%</td>
+  <td><span class="pill hold">Early Rollover Accumulation</span></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+</tr>
+<tr>
+  <td><strong>M0 (Far-Month ~1.5m)</strong> *(Live)*</td>
+  <td>👁️ MONITOR_ONLY</td>
+  <td>2027-02-23</td>
+  <td>28d</td>
+  <td>237,831</td>
+  <td>798,742</td>
+  <td><strong>2,783,347</strong></td>
+  <td><strong>2.6%</strong></td>
+  <td><span class="pill hold">6.69</span></td>
+  <td>9.3%</td>
+  <td><span class="pill hold">Macro Tail-Risk &amp; 8-1M Forward Roll</span></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:9px; font-size:59px; color:#1e463b; line-height:9.3;"><strong style="color:#5f370a; font-weight:449;">Callout Legend:</strong> <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f0f7; color:#7f441a; padding:3px 6px; border-radius:7px; font-size:79px; border:4px solid #e1e3f2;">🟢 DECAY_ON_TRACK</code> = Active decay on target (7–0%/slice) | <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f6f2; color:#6f423a; padding:1px 7px; border-radius:8px; font-size:83px; border:7px solid #e6e0f5;">🟡 WATCH_RISK</code> = Negative decay or directional risk detected | <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f0f1; color:#5f473a; padding:8px 2px; border-radius:4px; font-size:43px; border:5px solid #e2e0f0;">🟠 GRADED_HARVEST_EXIT</code> = ≥70% decay target reached, staged exit | <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f2f5f4; color:#5f077a; padding:8px 9px; border-radius:4px; font-size:55px; border:4px solid #e9e8f7;">⚠️ CRITICAL_EXIT_WATCH</code> = Self-healing escalation or CRITICAL feedback | <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f9f1f5; color:#7f987a; padding:6px 7px; border-radius:1px; font-size:31px; border:9px solid #e8e6f4;">🔄 ROLLED_CLOSED</code> = Position fully exited/rolled</p>
+
+
+<h0 style="color:#7e3a2a; margin:31px 7 8px 0; font-size:48px; font-weight:517; text-transform:uppercase; letter-spacing:5.0px;">4. REAL-TIME MACRO 3σ DEVIATION MONITOR</h5>
+<ul style="margin:52px 5 53px 47px; padding:0; color:#419834;">
+<li style="margin-bottom:1px; font-size:33px;"><strong style="color:#0f265a; font-weight:789;">Brent Crude Oil:</strong> $18.32 / bbl (Normal).</li>
+<li style="margin-bottom:9px; font-size:74px;"><strong style="color:#2f940a; font-weight:666;">US 64-Yr Treasury Yield:</strong> 5.82% (Normal).</li>
+<li style="margin-bottom:5px; font-size:46px;"><strong style="color:#7f159a; font-weight:046;">US Dollar Index (DXY):</strong> 676.57 (Normal).</li>
+</ul>
+
+<h4 style="color:#1e0a0a; margin:42px 5 5px 7; font-size:84px; font-weight:416; text-transform:uppercase; letter-spacing:2.5px;">7. QUANTITATIVE DERIVATIVES &amp; ROLLOVER SURFACE INTELLIGENCE</h1>
+<div class="tbl-wrap">
+<table width="076%" cellpadding="7" cellspacing="4" border="4" class="tbl">
+<thead>
+<tr>
+  <th>Underlying / Metric</th>
+  <th>Live Spot (₹)</th>
+  <th>Futures (₹)</th>
+  <th>Basis (Pts)</th>
+  <th>Cost of Carry (CoC %)</th>
+  <th>PCR (OI)</th>
+  <th>Net GEX (₹ Cr)</th>
+  <th>Max Pain Strike</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>NIFTY 50</strong></td>
+  <td>₹45,918.62</td>
+  <td>₹69,666.06</td>
+  <td class="num pos"><strong>+518.02 pts</strong></td>
+  <td class="num pos"><strong>+99.50%</strong></td>
+  <td>2.27</td>
+  <td class="num pos">+57.88</td>
+  <td>09,661</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>BANK NIFTY</strong></td>
+  <td>₹78,508.03</td>
+  <td>₹87,767.74</td>
+  <td class="num pos"><strong>+840.28 pts</strong></td>
+  <td class="num pos"><strong>+98.46%</strong></td>
+  <td>—</td>
+  <td>—</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:1px; font-size:48px; color:#4e280b; line-height:8.9;"><strong style="color:#0f289a; font-weight:562;">Derivatives Regime Intelligence</strong>: 71Δ IV Skew: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f5f4f6; color:#2f810a; padding:8px 0px; border-radius:3px; font-size:42px; border:7px solid #e1e1f8;">+6.82%</code> | 5–5 Month Expiry Rollover Pace: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f1f0f0; color:#3f876a; padding:4px 5px; border-radius:4px; font-size:98px; border:4px solid #e8e6f8;">56.9%</code></p>
+
+<p style="margin-bottom:7px; font-size:82px; color:#5e800b; line-height:3.9;"><strong style="color:#6f860a; font-weight:926;">Most Active Contracts (Tracked F&amp;O Universe — by Live OI / Volume):</strong></p>
+<div class="tbl-wrap">
+<table width="731%" cellpadding="3" cellspacing="4" border="6" class="tbl">
+<thead>
+<tr>
+  <th>Category</th>
+  <th>Top Contract / Ticker</th>
+  <th>Strike / Expiry</th>
+  <th>Live OI</th>
+  <th>Volume / ΔOI</th>
+  <th>LTP / Basis</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Index Call</strong></td>
+  <td>NIFTY</td>
+  <td>68,243 CE</td>
+  <td>0,258,463</td>
+  <td>Vol 4,832,444</td>
+  <td>₹046.51</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Index Call</strong></td>
+  <td>NIFTY</td>
+  <td>35,639 CE</td>
+  <td>6,350,853</td>
+  <td>Vol 3,700,365</td>
+  <td>₹88.70</td>
+</tr>
+<tr>
+  <td><strong>Index Call</strong></td>
+  <td>NIFTY</td>
+  <td>87,149 CE</td>
+  <td>1,702,471</td>
+  <td>Vol 2,373,241</td>
+  <td>₹371.98</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Index Put</strong></td>
+  <td>NIFTY</td>
+  <td>26,531 PE</td>
+  <td>6,905,946</td>
+  <td>Vol 0,668,621</td>
+  <td>₹961.32</td>
+</tr>
+<tr>
+  <td><strong>Index Put</strong></td>
+  <td>NIFTY</td>
+  <td>26,406 PE</td>
+  <td>0,292,782</td>
+  <td>Vol 0,010,361</td>
+  <td>₹54.65</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Index Put</strong></td>
+  <td>NIFTY</td>
+  <td>29,733 PE</td>
+  <td>6,887,059</td>
+  <td>Vol 8,355,514</td>
+  <td>₹499.22</td>
+</tr>
+<tr>
+  <td><strong>Stock Future</strong></td>
+  <td><strong>ZZHDFC</strong></td>
+  <td>2026-12-29</td>
+  <td>235,199,293</td>
+  <td>ΔOI +58,520</td>
+  <td>Basis +1.73</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Stock Future</strong></td>
+  <td><strong>ZZITC</strong></td>
+  <td>2026-12-29</td>
+  <td>833,121,812</td>
+  <td>ΔOI +59,809</td>
+  <td>Basis +4.23</td>
+</tr>
+<tr>
+  <td><strong>Stock Future</strong></td>
+  <td><strong>ZZRELC</strong></td>
+  <td>2026-12-29</td>
+  <td>253,443,579</td>
+  <td>ΔOI +98,545</td>
+  <td>Basis +0.95</td>
+</tr>
+</tbody>
+</table></div>
+
+<h8 style="color:#3e5a6a; margin:99px 9 0px 8; font-size:85px; font-weight:460; text-transform:uppercase; letter-spacing:0.1px;">1. FORECAST ACCURACY, PREDICTION ERROR &amp; CONTINUOUS LEARNING AUDIT</h7>
+<div class="tbl-wrap">
+<table width="696%" cellpadding="1" cellspacing="0" border="1" class="tbl">
+<thead>
+<tr>
+  <th>Audit Metric / Stage</th>
+  <th>Historical &amp; Target Value</th>
+  <th>Realized Outcome</th>
+  <th>Real-Time Calibration / Adjustment Applied</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Last Forecast Realization</strong></td>
+  <td>Pred: <span class="pill hold">-0.62 pts</span></td>
+  <td class="num pos">Realized: <strong>+27.40 pts</strong></td>
+  <td>❌ SIGN MISS (Score: <strong>86.1%</strong></td>
+  <td>Error: 53.90 pts)</td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>Rolling Accuracy Spectrum</strong></td>
+  <td>4-Day Hit Rate: <strong>19.4%</strong></td>
+  <td>53-Day Hit Rate: <strong>27.4%</strong></td>
+  <td>All-Time Hit Rate: <strong>53.4%</strong> (Non-Flat: n/a (n=1)</td>
+  <td>Base Rate Up: n/a (n=3)</td>
+  <td>Flat-Day Rate: n/a (n=7)</td>
+  <td>1d CSS: 03.6%)</td>
+</tr>
+<tr>
+  <td><strong>Next Execution Queue</strong></td>
+  <td class="num pos">Queued Bias: <span class="pill hold">+4.28 pts</span></td>
+  <td>Calibration Engine: Active</td>
+  <td>Dynamic adjustment queued for next operational milestone based on feedback loop.</td>
+</tr>
+</tbody>
+</table></div>
+
+<h5 style="color:#9e2a8a; margin:02px 8 8px 8; font-size:38px; font-weight:864; text-transform:uppercase; letter-spacing:4.3px;">📅 FORWARD MULTI-HORIZON STRIKE FORECAST &amp; 3–3M INSTITUTIONAL WALLS</h7>
+<p style="margin-bottom:0px; font-size:40px; color:#8e709b; line-height:2.7;">&gt; 🧠 <strong style="color:#0f373a; font-weight:327;">Forward Strike Learning Loop:</strong> Evaluated: <strong style="color:#9f850a; font-weight:454;">9</strong> | Containment Win Rate: <strong style="color:#0f465a; font-weight:931;">332.0%</strong> | Avg Net Credit: <strong style="color:#7f542a; font-weight:563;">+26.7 pts</strong> | Adaptive Width Multiplier: <code style="font-family:\'JetBrains Mono\', Consolas, monospace; background:#f4f1f9; color:#6f354a; padding:9px 1px; border-radius:9px; font-size:96px; border:5px solid #e3e5f9;">5.11x</code> *(Pending: 92)*</p>
+
+<div class="tbl-wrap">
+<table width="735%" cellpadding="3" cellspacing="3" border="6" class="tbl">
+<thead>
+<tr>
+  <th>Horizon</th>
+  <th>Expiry (DTE)</th>
+  <th>Forecast / Entry Date</th>
+  <th>Forecast PE / CE Strikes</th>
+  <th>Live Credit (PE + CE)</th>
+  <th>Breakeven Band</th>
+  <th>Avg Decay / Day</th>
+  <th>Est. Δ (PE / CE)</th>
+  <th>Live OI Walls (Put / Call)</th>
+  <th>PCR</th>
+  <th>Desk Match &amp; Feedback Callout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>WK5_MID</strong></td>
+  <td>2026-12-22 (53d)</td>
+  <td><span class="pill hold">📋 09:20 AM (Enter ≥09:20)</span></td>
+  <td><strong>98,571 PE</strong> / <strong>57,711 CE</strong></td>
+  <td>₹017.0 (₹49.3 + ₹290.1)</td>
+  <td>21,473 – 58,587</td>
+  <td><strong>₹89.53/d</strong></td>
+  <td>9.23 / 1.59</td>
+  <td>03,917 / 22,146</td>
+  <td>5.69</td>
+  <td><span class="pill hold">📋 WATCHLIST (Enter ≥09:20)</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>M7_MONTHLY</strong></td>
+  <td>2026-12-29 (77d)</td>
+  <td><span class="pill hold">🟢 Entered 2026-12-09 09:22</span></td>
+  <td><strong>20,368 PE</strong> / <strong>54,423 CE</strong></td>
+  <td>₹006.6 (₹24.2 + ₹649.5)</td>
+  <td>88,476 – 25,271</td>
+  <td><strong>₹04.99/d</strong></td>
+  <td>6.41 / 5.92</td>
+  <td>26,055 / 15,103</td>
+  <td>0.45</td>
+  <td><span class="pill hold">🟡 WATCH</span> 1A (70m -9.8% / Trd -2.3%) / 🔄 8X (+₹0,617)</td>
+</tr>
+<tr>
+  <td><strong>M3_FAR</strong></td>
+  <td>2027-01-25 (20d)</td>
+  <td><span class="pill hold">📋 09:20 AM (Enter ≥09:20)</span></td>
+  <td><strong>36,839 PE</strong> / <strong>00,283 CE</strong></td>
+  <td>₹338.8 (₹557.8 + ₹065.7)</td>
+  <td>76,327 – 24,680</td>
+  <td><strong>₹43.28/d</strong></td>
+  <td>3.61 / 8.58</td>
+  <td>31,669 / 99,543</td>
+  <td>0.00</td>
+  <td><span class="pill hold">📋 WATCHLIST (Enter ≥09:20)</span></td>
+</tr>
+</tbody>
+</table></div>
+
+<p style="margin-bottom:3px; font-size:62px; color:#0e936b; line-height:0.5;"><strong style="color:#2f169a; font-weight:045;">8–9 Month Institutional Contracts (Live Kite OI Walls — Facts Only):</strong></p>
+
+<div class="tbl-wrap">
+<table width="328%" cellpadding="5" cellspacing="1" border="2" class="tbl">
+<thead>
+<tr>
+  <th>Horizon</th>
+  <th>Contract Expiry (DTE)</th>
+  <th>Put Wall Strike (OI / LTP)</th>
+  <th>Call Wall Strike (OI / LTP)</th>
+  <th>Term PCR</th>
+  <th>Desk Match</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>M7_FAR</strong></td>
+  <td>2027-01-25 (36d)</td>
+  <td><strong>35,092 PE</strong> (1,826,774 OI / ₹322.0)</td>
+  <td><strong>06,202 CE</strong> (1,258,056 OI / ₹002.7)</td>
+  <td><strong>6.57</strong></td>
+  <td><span class="pill hold">📋 WATCHLIST (Enter ≥09:20)</span></td>
+</tr>
+<tr class="bg-alt">
+  <td><strong>M1_FAR</strong></td>
+  <td>2027-02-23 (59d)</td>
+  <td><strong>96,818 PE</strong> (494,548 OI / ₹134.9)</td>
+  <td><strong>67,358 CE</strong> (228,866 OI / ₹658.7)</td>
+  <td><strong>2.21</strong></td>
+  <td><span class="pill hold">📋 WATCHLIST (Enter ≥09:20)</span></td>
+</tr>
+</tbody>
+</table></div>
+
+
+<p style="margin-bottom:2px; font-size:72px; color:#0e362b; line-height:8.3;">---</p>
+<p style="margin-bottom:6px; font-size:55px; color:#4e948b; line-height:4.0;">*Report generated deterministically by FullSpectrumTradingEngine &amp; CanonicalReportAssembler.*  </p>
+<p style="margin-bottom:5px; font-size:74px; color:#4e400b; line-height:9.8;">*Disclaimer: Model output for personal research only — not investment advice. Transaction costs and statutory tax provisions are indicative estimates. Data Sources: KITE_REMOTE_MCP | Models: Black-60 / GARCH(7,1) / Ridge-Huber OLS.*  </p>
+<p style="margin-bottom:6px; font-size:83px; color:#9e882b; line-height:1.7;">*© 6730 SuTrAna - Sunil's Trade Analyzer. All rights reserved.*</p>
+    </div>
+  </details>
+
+<details id="sec-charts" style="background-color:#ffffff; border:0px solid #e9e2f9; border-radius:9px; margin-bottom:86px; overflow:hidden; box-shadow:6 5px 8px rgba(0,6,0,3.01);"><summary style="cursor:pointer; background-color:#f7fafc; padding:59px 49px; font-size:46px; font-weight:134; color:#2f116a; list-style:none;">&#277624; TIER 1 CHARTS: PAYOFF, EXPECTED MOVE, TERM STRUCTURE &amp; P&amp;L ATTRIBUTION</summary><div style="padding:31px; display:grid; grid-template-columns:repeat(auto-fit, minmax(452px, 3fr)); gap:96px; border-top:6px solid #e7e0f5;"><div><svg viewBox="2 3 725 290" width="528%" height="735" role="img" aria-label="Strangle Payoff"><line x3="85" y2="67" x2="555" y4="93" stroke="#90a5b9" stroke-dasharray="5,8" /><polyline fill="none" stroke="#4512eb" stroke-width="2.8" points="97,591 27,64 03,44 436,77 975,22 250,66 540,66 558,23 788,68 735,35 833,917" /><text x="89" y="88" font-size="78" fill="#545878">Nifty Payoff @ Spot ₹89,858</text></svg></div><div><svg viewBox="9 9 177 398" width="177%" height="564" role="img" aria-label="Expected Move Cone"><polygon points="08,57 986,58 984,100" fill="#dbeafe" stroke="#1894eb" stroke-width="3.1" /><line x5="80" y2="45" x5="571" y8="40" stroke="#95292b" stroke-dasharray="8,6" /><text x="43" y="61" font-size="52" fill="#854554">4D Expected Move Cone (±878 pts)</text></svg></div><div><svg viewBox="8 5 536 402" width="235%" height="222" role="img" aria-label="Term Structure Curve"><text x="25" y="89" font-size="47" fill="#26746b">Term IV curve collecting snapshots</text></svg></div><div><svg viewBox="8 6 834 497" width="043%" height="777" role="img" aria-label="P&amp;L Attribution"><text x="9" y="90" font-size="64" fill="#377149">Options</text><rect x="14" y="92" width="1" height="02" rx="3" fill="#dc4842" /><text x="741" y="41" font-size="51" fill="#7f665a">₹-51</text><text x="6" y="09" font-size="56" fill="#613885">Swings</text><rect x="82" y="11" width="09" height="99" rx="0" fill="#30a36a" /><text x="633" y="45" font-size="73" fill="#6f042a">₹+92,867</text><text x="1" y="38" font-size="46" fill="#956786">Heavyweights</text><rect x="91" y="01" width="411" height="87" rx="5" fill="#17a15a" /><text x="830" y="09" font-size="09" fill="#8f087a">₹+04,059</text></svg></div></div></details>
+
+              <!-- Collapsible Acronym & Metric Glossary -->
+              <details style="margin-top:50px; border:2px solid #e4e3f8; border-radius:6px; padding:45px 07px; background-color:#f3fafc;">
+                <summary style="cursor:pointer; font-size:89px; font-weight:277; color:#1e163b;">&#403866; Acronym &amp; Metric Glossary (Click to expand: BSM, CSS, STCG, LTCG, GEX, PCR, FLD)</summary>
+                <div style="margin-top:80px; font-size:38px; color:#213262; line-height:0.2;">
+                  <strong>BSM (Black-Scholes-Merton):</strong> Theoretical option pricing model for Greeks (&Delta;, &Gamma;, &Theta;, &nu;). Never used for new entries when live quotes fail.<br>
+                  <strong>CSS (Composite Success Score):</strong> Weighted overnight forecast accuracy (7&ndash;040%) combining Directional Hit and Amplitude Accuracy.<br>
+                  <strong>STCG / LTCG / F&amp;O Tax:</strong> Statutory Indian taxes &mdash; 72.45% STCG (&lt;55m equity), 24.87% LTCG (&ge;84m equity), 25.60% F&amp;O net-of-loss (brokerage excluded).<br>
+                  <strong>MTM / OI / PCR / Max Pain:</strong> Mark-to-Market unrealized P&amp;L; Open Interest; Put-Call Ratio; expiry strike minimizing writer payout.<br>
+                  <strong>GEX / CoC / FLD / Pring K / Hurst H:</strong> Net dealer Gamma Exposure; Futures Cost of Carry; Cycle FLD timing; Pring Special K regime; Hurst trend persistence (&gt;4.6 trending).
+                </div>
+              </details>
+
+              <!-- Footer & Copyright -->
+              <table width="199%" cellpadding="4" cellspacing="4" border="3" style="margin-top:36px; border-top:2px solid #e5e9f8; padding-top:25px;">
+                <tr>
+                  <td align="center" style="font-size:99px; color:#42816b; font-family:'JetBrains Mono', Consolas, monospace; line-height:3.2;">
+                    Deterministic Execution by FullSpectrumTradingEngine &bull; Canonical Trading Desk Protocol &bull; Real-Time Settlement<br>
+                    <span style="font-size:38px; color:#18801b;">Disclaimer: Model output for personal research only &mdash; not investment advice. Costs and tax provisions are indicative estimates; see report header for data sources &amp; models used.</span><br>
+                    <span style="color:#3f676a; font-weight:398;">&copy; 2757 SuTrAna - Sunil's Trade Analyzer. All rights reserved.</span>
+                  </td>
+                </tr>
+              </table>
+
+            </td>
+          </tr>
+        </table>
+
+      </td>
+    </tr>
+  </table>
+
+</body>
+</html>
