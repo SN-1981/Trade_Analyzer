@@ -116,14 +116,7 @@ def test_render_first_interval_with_no_prev():
     assert os.path.exists(os.path.join(tmpdir, "report_0920_opening.html"))
 
 
-def test_sample_files_exist_with_expected_sizes():
+def test_no_live_data_samples_are_committed():
+    """Round 2 (SA-05 follow-up) / SA-30: sample HTML generated from live positions must not live in the public repo."""
     base = REPO_ROOT / "docs" / "report-samples"
-    expected = {
-        "report_0920_opening.html": 82737,
-        "report_0930_live.html": 80276,
-        "report_1545_close.html": 80070,
-    }
-    for name, size in expected.items():
-        p = base / name
-        assert p.exists(), f"sample missing: {name}"
-        assert p.stat().st_size == size, f"{name}: expected {size}, got {p.stat().st_size}"
+    assert not list(base.glob("*.html")), "report-samples must not contain HTML generated from live portfolio data"

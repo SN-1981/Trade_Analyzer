@@ -126,10 +126,12 @@ Fixes V-47, V-48, V-49 first, then:
 
 ## 7. Report Samples (`docs/report-samples/`) — New Rendering Engine
 
-A standalone renderer **`docs/report-samples/render_report.py`** (297 lines, added in commit `bb24e2e`) implements the **modern Manrope/CSS-variables, responsive-grid layout** used by the three committed sample reports:
-- `report_0920_opening.html` (82 737 bytes) — Opening report, 09:20 AM
-- `report_0930_live.html` (80 276 bytes) — Live report, 09:30 AM  
-- `report_1545_close.html` (80 070 bytes) — Close report, 03:45 PM
+**SA-30 (18-Dec-2026): sample HTML files removed for privacy.** The three sample reports (`report_0920_opening.html`, `report_0930_live.html`, `report_1545_close.html`) published real capital, P&L and holdings and were removed from the repo tree; `tests/test_render_report.py::test_no_live_data_samples_are_committed` guards against reintroduction. They remain in git history until the `git filter-repo` purge.
+
+A standalone renderer **`docs/report-samples/render_report.py`** (297 lines, added in commit `bb24e2e`) implements the **modern Manrope/CSS-variables, responsive-grid layout** used by the three sample reports (archived):
+- `report_0920_opening.html` (82 737 bytes) — Opening report, 09:20 AM (REMOVED)
+- `report_0930_live.html` (80 276 bytes) — Live report, 09:30 AM (REMOVED)
+- `report_1545_close.html` (80 070 bytes) — Close report, 03:45 PM (REMOVED)
 
 ### What it does
 - Parses prior-interval HTML reports (produced by `report_html_renderer_v2.convert_report_markdown_to_html()`) using BeautifulSoup.
