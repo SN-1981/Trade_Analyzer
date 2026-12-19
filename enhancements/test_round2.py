@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import mobile_desktop_runner as mdr  # noqa: E402
-from report_html_renderer import EMAIL_BODY_MAX_BYTES_DEFAULT, fit_email_body  # noqa: E402
+from report_html_renderer_v2 import EMAIL_BODY_MAX_BYTES_DEFAULT, fit_email_body  # noqa: E402
 
 
 def _body(n_sections, section_kb=20):

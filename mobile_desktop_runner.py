@@ -67,7 +67,7 @@ from email.mime.application import MIMEApplication
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from llm_market_analyst import LLMMarketAnalyst
-from report_html_renderer import fit_email_body  # SA-28 / P3: email body size budget
+from report_html_renderer_v2 import fit_email_body  # SA-28 / P3: email body size budget (modularized v2)
 import http.server
 import http.cookiejar
 import threading
@@ -105,7 +105,7 @@ from resource_monitor import stop_resource_monitoring
 
 # DB path constant (mirrors portfolio_manager.py)
 DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
-from report_html_renderer import convert_report_markdown_to_html, convert_file
+from report_html_renderer_v2 import convert_report_markdown_to_html, convert_file
 from kite_mcp_server import (
     connector as mcp_connector, 
     get_spot_indices_impl, 

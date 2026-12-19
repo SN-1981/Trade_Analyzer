@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import report_priority_layer as pl  # noqa: E402
-from report_html_renderer import convert_report_markdown_to_html  # noqa: E402
+from report_html_renderer_v2 import convert_report_markdown_to_html  # noqa: E402
 
 
 def _table(header, rows):
@@ -186,7 +186,7 @@ def test_a_failing_section_does_not_remove_the_others(monkeypatch, fn):
 
 
 def test_in_cell_pipe_inside_code_span_does_not_shift_columns():
-    from report_html_renderer import parse_markdown_table_to_html
+    from report_html_renderer_v2 import parse_markdown_table_to_html
     md = _table(["A", "B", "State"], [["x", "1", "`🟢 TRAIL_STOP (43.7% Met | Stop ₹13,264)`"]])
     assert [c.strip() for c in pl._split_row(md.splitlines()[2])] == ["x", "1", "`🟢 TRAIL_STOP (43.7% Met | Stop ₹13,264)`"]
     html_out = parse_markdown_table_to_html(md)

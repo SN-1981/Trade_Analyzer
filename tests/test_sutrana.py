@@ -1606,7 +1606,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         import tempfile, shutil
         from unittest.mock import patch
         from portfolio_manager import PortfolioManager
-        from report_html_renderer import convert_report_markdown_to_html
+        from report_html_renderer_v2 import convert_report_markdown_to_html
 
         tmp_dir = tempfile.mkdtemp(prefix="sutrana_p17_")
         try:
@@ -1681,7 +1681,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
     def test_48_llm_truncation_guard_and_collapsible_commentary(self):
         """Verify <think> stripping, <25-word truncation rejection, and top collapsible HTML commentary."""
         from llm_market_analyst import LLMMarketAnalyst
-        from report_html_renderer import convert_report_markdown_to_html
+        from report_html_renderer_v2 import convert_report_markdown_to_html
 
         # 1. Rejects 16-word mid-sentence truncation ('RSI 2')
         self.assertIsNone(LLMMarketAnalyst._clean_and_validate_commentary("* **Technical Directional Consensus:** Nifty signals **Strong Bearish** (RSI 2", "MAX_TOKENS"))
@@ -2382,7 +2382,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         """V-38 & V-34: Engine preserves TARGET_EMAIL from env; HTML renderer escapes XSS & sets CSP."""
         from unittest.mock import patch
         from trading_automation_engine import FullSpectrumTradingEngine
-        from report_html_renderer import convert_report_markdown_to_html
+        from report_html_renderer_v2 import convert_report_markdown_to_html
 
         with patch.dict(os.environ, {"TARGET_EMAIL": "you@example.com"}):
             eng = FullSpectrumTradingEngine()
@@ -2647,7 +2647,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
     def test_72_v35_report_disclaimer_footer(self):
         """V-35: Standing disclaimer footer present in both Markdown and HTML reports."""
         from trading_automation_engine import CanonicalReportAssembler
-        from report_html_renderer import convert_report_markdown_to_html
+        from report_html_renderer_v2 import convert_report_markdown_to_html
 
         md, _ = CanonicalReportAssembler.assemble_report(
             timestamp_str="10:00 AM",
@@ -4951,7 +4951,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
     def test_97_wp_e_action_first_three_tiers_and_degraded_guard(self):
         """ENH-16 WP-E: Tier 1 action push <=200B, Tier 2 action-first screen, Tier 3 collapsible HTML/SVG, & degraded NO DATA."""
         from trading_automation_engine import CanonicalReportAssembler
-        from report_html_renderer import convert_report_markdown_to_html
+        from report_html_renderer_v2 import convert_report_markdown_to_html
         import mobile_desktop_runner as mdr
 
         leg_roll = {

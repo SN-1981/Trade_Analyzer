@@ -2040,7 +2040,7 @@ class FullSpectrumTradingEngine:
 
             # Auto-generate visually appealing HTML file alongside Markdown
             try:
-                from report_html_renderer import convert_report_markdown_to_html
+                from report_html_renderer_v2 import convert_report_markdown_to_html
                 html_filepath = os.path.splitext(output_filepath)[0] + ".html"
                 html_content = convert_report_markdown_to_html(report_md, filename_hint=os.path.basename(output_filepath))
                 with open(html_filepath, "w", encoding="utf-8") as hf:
