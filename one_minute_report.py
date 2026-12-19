@@ -4,7 +4,7 @@ ONE-MINUTE VIEW (ENH-16 §7.1): SHADOW RENDERER WRAPPER
 ================================================================================
 Wraps the standalone report-samples engine (`docs/report-samples/render_report.py`)
 so the runner can generate the action-first one-minute HTML *beside* the proven
-production report (`report_html_renderer.convert_report_markdown_to_html`).
+production report (`report_html_renderer_v2.convert_report_markdown_to_html`).
 
 Design rules (zero-risk):
 - NEVER raises. Every public function fails soft and returns a result dict /

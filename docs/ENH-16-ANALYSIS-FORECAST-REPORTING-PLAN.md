@@ -132,7 +132,7 @@ A standalone renderer **`docs/report-samples/render_report.py`** (297 lines, add
 - `report_1545_close.html` (80 070 bytes) — Close report, 03:45 PM
 
 ### What it does
-- Parses prior-interval HTML reports (produced by `report_html_renderer.convert_report_markdown_to_html()`) using BeautifulSoup.
+- Parses prior-interval HTML reports (produced by `report_html_renderer_v2.convert_report_markdown_to_html()`) using BeautifulSoup.
 - Extracts all KPIs, tables, Greeks, stress scenarios, directives, floor cushions, roll triggers, and data-health flags.
 - Rebuilds the report into a clean, dark/light-safe single-page layout with:
   - **Hero bar** – Net P&L, ROI%, sleeve delta strips (Pillars / Swings / Options), data-flag count
@@ -158,7 +158,7 @@ Regenerated from the Dec 8 interval sequence (`reports/2026/12/08122026`, 31 int
 - `tests/test_render_report.py` — smoke test covering `parse()`, `track()`, `build()`, and end-to-end generation of the three sample titles.
 
 ### Production pipeline note
-The live pipeline (`mobile_desktop_runner.py:2727`, `trading_automation_engine.py:2063`) still uses `report_html_renderer.convert_report_markdown_to_html()` (email-safe tables). The samples provide the modern UI reference. A future phase can wire `render_report.py` into the runner when the CSS-variable layout is approved for email clients — see §7.1 for the agreed zero-risk plan (shadow generation first; production path unchanged until validation passes).
+The live pipeline (`mobile_desktop_runner.py:2727`, `trading_automation_engine.py:2063`) still uses `report_html_renderer_v2.convert_report_markdown_to_html()` (email-safe tables). The samples provide the modern UI reference. A future phase can wire `render_report.py` into the runner when the CSS-variable layout is approved for email clients — see §7.1 for the agreed zero-risk plan (shadow generation first; production path unchanged until validation passes).
 
 ---
 
@@ -166,7 +166,7 @@ The live pipeline (`mobile_desktop_runner.py:2727`, `trading_automation_engine.p
 
 **Status: IMPLEMENTED 2026-12-09 (Phases 0–5 code landed, all flag-gated OFF by default). Decision honored: the working report was NOT replaced; the new rendering runs beside it, is shadow-validated, and is only promoted (attach/primary) by explicit flag flips. Rollback at any phase = set the flag off.**
 
-The current path — `CanonicalReportAssembler.assemble_report()` → `report_html_renderer.convert_report_markdown_to_html()` → `interval_HHMM.html` / `current_interval.html` → email — is proven, email-safe, and covered by tests (incl. XSS escaping, CSP, stable `sec-*` IDs from WP-E). The report-samples engine is an HTML→HTML re-renderer (BeautifulSoup), so it must never sit on the critical dispatch path: if it crashes, drifts against new markdown, or the host lacks BeautifulSoup, production delivery must be unaffected. This plan is report-only: no settlement/P&L logic is touched.
+The current path — `CanonicalReportAssembler.assemble_report()` → `report_html_renderer_v2.convert_report_markdown_to_html()` → `interval_HHMM.html` / `current_interval.html` → email — is proven, email-safe, and covered by tests (incl. XSS escaping, CSP, stable `sec-*` IDs from WP-E). The report-samples engine is an HTML→HTML re-renderer (BeautifulSoup), so it must never sit on the critical dispatch path: if it crashes, drifts against new markdown, or the host lacks BeautifulSoup, production delivery must be unaffected. This plan is report-only: no settlement/P&L logic is touched.
 
 ### Phase 0 — Freeze production (no change) ✅ DONE
 - `convert_report_markdown_to_html()`, email body/subject, `current_interval.html`, and existing attachments stay byte-for-byte identical. Verified in shadow validation: production input digests unchanged after a full shadow run.
@@ -283,7 +283,7 @@ Realized-loss widening (`realized_fno_net < 0 → 1.30`) is untouched, as are le
 | Size budget | None | 102 KB (configurable via `SUTRANA_EMAIL_BODY_MAX_BYTES`) |
 | Rendering | Inline `style=` per cell | Single `<style>` block with CSS classes |
 
-**Key Changes in `report_html_renderer.py`:**
+**Key Changes in `report_html_renderer.py` (original, modularized to `report_html_renderer_v2.py`):**
 - `convert_report_markdown_to_html()` — uses CSS classes: `tbl`, `tbl-th`, `tbl-td`, `pill`, `num`, `num.pos`, `num.neg`, `bg-alt`, `bold-row`
 - `fit_email_body(html: str, max_bytes: int = 102_000) -> str` — preserves Top Intelligence Banner + Section 1 (forecast) + Section 2 (options tables) + footer; drops trailing `<details>` sections (commentary/glossary) with `<!-- [Section N truncated – see full report on dashboard] -->` notice
 - All user content escaped via `html.escape()` — XSS safe

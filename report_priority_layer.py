@@ -12,7 +12,7 @@ Renders, above the detailed audit sections, the part an investor can act on in a
     7. Options book: entry time, 15m / day / since-entry decay, Greeks, directives, closed legs
 
 Design rules:
-    * Pure standard library (matches report_html_renderer.py). No bs4, no pandas.
+    * Pure standard library (matches report_html_renderer_v2.py). No bs4, no pandas.
     * Never raises into the caller: ``render_priority_layer`` returns "" on any failure.
     * Reads the same markdown the detailed sections are built from, so both views agree by
       construction. Optional ``kpis`` (interval JSON) only supplies previous-report deltas.
@@ -20,7 +20,7 @@ Design rules:
       (report_view_model.build_view_model) supplies the display dict instead of
       markdown scraping; parse_report remains the fallback and the markdown
       path stays authoritative for text-scraped extras (state block, ladders).
-    * Reuses the existing ``.tbl`` / ``.pill`` classes from report_html_renderer's stylesheet.
+    * Reuses the existing ``.tbl`` / ``.pill`` classes from report_html_renderer_v2's stylesheet.
 """
 from __future__ import annotations
 

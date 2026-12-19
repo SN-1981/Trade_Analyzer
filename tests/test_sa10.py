@@ -14,7 +14,7 @@ from ist_clock import IST, clear_override, now_ist, override_now
 TARGET_FILES = [
     "interval_feedback_loop.py", "kite_mcp_server.py", "llm_market_analyst.py",
     "mobile_desktop_runner.py", "options_greeks.py", "portfolio_manager.py",
-    "report_html_renderer.py", "trading_automation_engine.py",
+    "report_html_renderer.py", "report_html_renderer_v2.py", "trading_automation_engine.py",
 ]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
