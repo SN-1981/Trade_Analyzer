@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade Analyzer code review, 20 Dec 2026</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f6f7f9;--panel:#ffffff;--ink:#17202b;--mute:#566273;--rule:#d7dce3;--code:#eef1f5;
+--crit:#b3261e;--high:#a5560a;--med:#1f5fa6;--low:#566273;--ok:#1e6b3a;--link:#1f5fa6}
+@media (prefers-color-scheme:dark){:root{--bg:#12171d;--panel:#1a2129;--ink:#e6eaf0;--mute:#9aa6b5;--rule:#2d3743;--code:#222b35;
+--crit:#ff8a80;--high:#f2a65a;--med:#7db4f0;--low:#9aa6b5;--ok:#7fd49b;--link:#7db4f0}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Source Sans 3",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--link)} a:focus-visible,.scroll:focus-visible{outline:3px solid var(--med);outline-offset:2px;border-radius:2px}
+.wrap{display:grid;grid-template-columns:230px minmax(0,1fr);gap:48px;max-width:1240px;margin:0 auto;padding:0 28px}
+nav.toc{position:sticky;top:0;align-self:start;padding:32px 0;max-height:100vh;overflow:auto;font-size:15px}
+nav.toc p{margin:0 0 10px;font-weight:700;color:var(--mute)}
+nav.toc ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--rule)}
+nav.toc li a{display:block;padding:5px 0 5px 14px;color:var(--ink);text-decoration:none}
+nav.toc li a:hover{color:var(--link);background:var(--code)}
+main{padding:32px 0 80px;max-width:860px}
+header.top{grid-column:1/-1;padding:44px 0 8px;border-bottom:1px solid var(--rule)}
+header.top h1{font-size:clamp(28px,4.2vw,44px);line-height:1.15;margin:0 0 10px;letter-spacing:-.01em}
+header.top .meta{color:var(--mute);margin:0;max-width:78ch}
+header.top .meta code{font-size:.9em}
+.strip{display:grid;grid-template-columns:1fr auto 1fr;align-items:stretch;gap:0;margin:26px 0 30px;border:1px solid var(--rule);background:var(--panel);border-radius:6px;overflow:hidden}
+.strip>div{padding:18px 22px} .strip .arrow{display:flex;align-items:center;padding:0 6px;color:var(--mute);font-size:28px}
+.strip .big{font-size:34px;font-weight:700;line-height:1.1;margin:0} .strip .lab{margin:6px 0 0;color:var(--mute);font-size:15px}
+.strip .before .big{color:var(--crit)} .strip .after .big{color:var(--ok)}
+h2{font-size:27px;line-height:1.25;margin:52px 0 14px;padding-top:26px;border-top:1px solid var(--rule)}
+h3{font-size:20px;line-height:1.3;margin:36px 0 10px;padding-left:14px;border-left:5px solid var(--rule)}
+h3.f-crit{border-color:var(--crit)} h3.f-high{border-color:var(--high)} h3.f-med{border-color:var(--med)} h3.f-low{border-color:var(--low)}
+p,ul,ol{max-width:76ch} li{margin:4px 0}
+code{font:.88em "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:6px;padding:14px 16px;overflow:auto;line-height:1.5} pre code{background:none;padding:0;font-size:.85em;overflow-wrap:normal}
+.scroll{overflow-x:auto;margin:16px 0;background:var(--panel);border:1px solid var(--rule);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:15px;min-width:560px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--rule)}
+th{font-weight:700;background:var(--code);position:sticky;top:0} tr:last-child td{border-bottom:0}
+.sev{display:inline-block;white-space:nowrap;font-weight:700;font-size:14px}
+.sev.crit{color:var(--crit)} .sev.high{color:var(--high)} .sev.med{color:var(--med)} .sev.low{color:var(--low)}
+hr{display:none}
+strong{font-weight:700}
+@media (max-width:900px){.wrap{grid-template-columns:1fr;gap:0;padding:0 18px}nav.toc{position:static;max-height:none;padding:18px 0 0}
+nav.toc ol{display:flex;flex-wrap:wrap;border:0;gap:6px 16px} nav.toc li a{padding:2px 0}
+.strip{grid-template-columns:1fr} .strip .arrow{justify-content:center;transform:rotate(90deg);padding:0}}
+@media print{body{background:#fff;color:#000;font-size:11pt}nav.toc{display:none}.wrap{display:block}.scroll{overflow:visible;border:0}table{min-width:0}h2{break-after:avoid}h3,tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+<h1>Trade Analyzer (SuTrAna): code review</h1>
+<p class="meta">20 Dec 2026 &middot; <code>SN-1981/Trade_Analyzer</code> at <code>main 1f06fb7</code> (&ldquo;SA-34: merge all phase module extractions&rdquo;). Method: compile check of every file, <code>ruff</code>, <code>bandit</code>, <code>radon</code>, a full <code>pytest</code> run, and a manual read of the runner, phases, scheduler and email path. Not run against live feeds or in a browser. Numbering continues from the 17 Dec round-2 review (SA-38 onward).</p>
+<div class="strip" role="group" aria-label="Test results before and after the attached repair">
+<div class="before"><p class="big">0 tests run</p><p class="lab">As committed: <code>pytest -q</code> aborts at collection, runner has a syntax error</p></div>
+<div class="arrow" aria-hidden="true">&rarr;</div>
+<div class="after"><p class="big">311 of 313 pass</p><p class="lab">After the attached mechanical repair (the 2 failures are stale tests)</p></div>
+</div>
+</header>
+<nav class="toc" aria-label="Sections"><p>Sections</p><ol><li><a href="#1-verdict-in-one-paragraph">1. Verdict in one paragraph</a></li><li><a href="#2-findings-register">2. Findings register</a></li><li><a href="#3-critical-and-high-findings">3. Critical and high findings</a></li><li><a href="#4-medium-findings">4. Medium findings</a></li><li><a href="#5-low-severity-findings">5. Low-severity findings</a></li><li><a href="#6-uiux-suggestions-code-level-not-browser-tested">6. UI/UX suggestions (code-level, not browser-tested)</a></li><li><a href="#7-recommended-order-of-work">7. Recommended order of work</a></li><li><a href="#8-what-is-in-good-shape">8. What is in good shape</a></li><li><a href="#appendix-a-attached-patch">Appendix A · Attached patch</a></li><li><a href="#appendix-b-how-the-numbers-were-produced">Appendix B · How the numbers were produced</a></li></ol></nav>
+<main id="top">
+<h2 id="1-verdict-in-one-paragraph">1. Verdict in one paragraph</h2>
+<p><strong><code>main</code> cannot start right now.</strong> The last commit (the SA-34 "extract phases" merge) left <code>mobile_desktop_runner.py</code> with a syntax error and left the new <code>mdr_phases/</code> package unusable: stray bare names that raise <code>NameError</code> on import, an empty module, about 130 undefined names, and four modules that mix up <code>datetime</code> the module with <code>datetime</code> the class. The extraction itself is a sound direction, and everything else in the codebase is in better shape than that commit suggests: after a mechanical repair (patch attached), <strong>311 of 313 tests pass</strong>. So this is a quick recovery, not a rewrite. Beyond the breakage, I found one real scheduler bug (a function used where a boolean was meant) and a handful of structural, test-suite, CI and performance improvements.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Measure</th>
+<th>As committed</th>
+<th>After attached repair</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>python mobile_desktop_runner.py</code></td>
+<td>SyntaxError at line 3035</td>
+<td>imports and compiles</td>
+</tr>
+<tr>
+<td>Test modules that fail to even load</td>
+<td>3 (<code>test_sutrana.py</code>, <code>test_sa01_sa02.py</code>, <code>enhancements/test_round2.py</code>)</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>pytest -q</code></td>
+<td>stops at collection, zero tests run (CI red)</td>
+<td>311 pass, 2 fail (<code>--ignore=enhancements</code>)</td>
+</tr>
+<tr>
+<td>Tests, if you force past collection errors</td>
+<td>118 pass, 37 fail, 3 modules unloadable</td>
+<td>311 of 313 pass</td>
+</tr>
+<tr>
+<td><code>ruff F821</code> (undefined names)</td>
+<td>~133</td>
+<td>0</td>
+</tr>
+</tbody>
+</table></div>
+<p>The two remaining failures are test drift, not product bugs (SA-43, SA-44).</p>
+<hr />
+<h2 id="2-findings-register">2. Findings register</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Severity</th>
+<th>Area</th>
+<th>Finding</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SA-38</td>
+<td><span class="sev crit"><span aria-hidden="true">▲▲</span> Critical</span></td>
+<td>Startup</td>
+<td>Syntax error at the end of <code>mobile_desktop_runner.py</code></td>
+<td>Fix in patch</td>
+</tr>
+<tr>
+<td>SA-39</td>
+<td><span class="sev crit"><span aria-hidden="true">▲▲</span> Critical</span></td>
+<td>Architecture (SA-34)</td>
+<td><code>mdr_phases/</code> modules are not importable or runnable</td>
+<td>Fix in patch</td>
+</tr>
+<tr>
+<td>SA-40</td>
+<td><span class="sev high"><span aria-hidden="true">▲</span> High</span></td>
+<td>Correctness</td>
+<td><code>datetime</code> module vs class mix-up in four phase modules</td>
+<td>Fix in patch</td>
+</tr>
+<tr>
+<td>SA-41</td>
+<td><span class="sev high"><span aria-hidden="true">▲</span> High</span></td>
+<td>Scheduler</td>
+<td><code>is_trading_day</code> function used as a boolean (always true)</td>
+<td>Fix in patch</td>
+</tr>
+<tr>
+<td>SA-42</td>
+<td><span class="sev high"><span aria-hidden="true">▲</span> High</span></td>
+<td>Data layer</td>
+<td><code>_get_connector</code> is undefined in <code>kite_mcp_server.py</code></td>
+<td>Fix in patch</td>
+</tr>
+<tr>
+<td>SA-43</td>
+<td><span class="sev med"><span aria-hidden="true">◆</span> Medium</span></td>
+<td>Tests</td>
+<td>Tests that grep source text break when code moves</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-44</td>
+<td><span class="sev med"><span aria-hidden="true">◆</span> Medium</span></td>
+<td>Tests</td>
+<td>Health-watchdog test is stale against the new readiness checks</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-45</td>
+<td><span class="sev med"><span aria-hidden="true">◆</span> Medium</span></td>
+<td>CI / process</td>
+<td>The suite was red and uncollectable when <code>main</code> was merged</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-46</td>
+<td><span class="sev med"><span aria-hidden="true">◆</span> Medium</span></td>
+<td>Architecture</td>
+<td>Extraction moved code but did not reduce coupling or complexity</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-47</td>
+<td><span class="sev med"><span aria-hidden="true">◆</span> Medium</span></td>
+<td>Performance</td>
+<td>Every MCP call cold-spawns a subprocess; calls run sequentially</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-48</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>Repo hygiene</td>
+<td>Dead renderer, triplicate dashboard, stray files in the root</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-49</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>Dependencies</td>
+<td>"Pinned" requirements are all <code>&gt;=</code> floors</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-50</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>Code quality</td>
+<td>Duplicate class and shadowed names in <code>config_validator.py</code></td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-51</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>Security hygiene</td>
+<td>Unvalidated URL schemes, f-string SQL (not exploitable today)</td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-52</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>Performance</td>
+<td>Per-line log file open, double bridge refresh on <code>--test</code></td>
+<td>Open</td>
+</tr>
+<tr>
+<td>SA-53</td>
+<td><span class="sev low"><span aria-hidden="true">●</span> Low</span></td>
+<td>UI/UX</td>
+<td>Items for the DB viewer, email and dashboard</td>
+<td>Open</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="3-critical-and-high-findings">3. Critical and high findings</h2>
+<h3 id="sa-38-critical-mobile_desktop_runnerpy-does-not-compile" class="f-crit">SA-38 · Critical · <code>mobile_desktop_runner.py</code> does not compile</h3>
+<p>After <code>if __name__ == "__main__": main()</code> (line 3033), the file ends with three leftover blocks:</p>
+<pre><code class="language-python">from mdr_phases.phase_derivatives_and_feedback import (
+)
+from mdr_phases.phase_execute_and_render import (
+)
+from mdr_phases.phase_execute_and_render import (
+</code></pre>
+<p>The first two are empty import lists (a syntax error) and the third is truncated. The real imports already exist at lines 1979–2112.
+<strong>Impact:</strong> the daemon does not start; <code>test_sutrana.py</code> (5,605 lines, the main suite) and two other modules cannot even be collected.
+<strong>Fix:</strong> delete everything after <code>main()</code> at the bottom of the file. Verified: the file compiles.</p>
+<h3 id="sa-39-critical-the-extracted-phase-modules-cannot-run" class="f-crit">SA-39 · Critical · The extracted phase modules cannot run</h3>
+<p>Four distinct problems, all from the extraction script:</p>
+<ol>
+<li><strong>Stray bare names.</strong> <code>phase_ingest.py</code>, <code>phase_distribute.py</code> and <code>phase_mark_stocks.py</code> each contain a line like <code>_run_phase_ingest</code> at module level (line 5), before the function is defined. It raises <code>NameError</code> the moment the module is imported, which the runner does at line 1979.</li>
+<li><strong>About 130 undefined names.</strong> Extracted functions use runner globals (<code>log_telemetry</code>, <code>refresh_mcp_bridge</code>, <code>IST_OFFSET</code>, <code>CanonicalReportAssembler</code>, <code>send_milestone_report</code>, <code>_mdr</code>, <code>_logger</code> and others) that were never imported or bound. Counts by file: <code>phase_render_and_dispatch</code> 41, <code>phase_ingest</code> 30, <code>phase_distribute</code> 28, <code>phase_mark_options</code> 13, <code>phase_mark_stocks</code> 12, <code>phase_execute_and_render</code> 5, <code>phase_forecasts_and_paper_horizons</code> 2, <code>phase_stocks_and_morning_reconcile</code> 1.</li>
+<li><strong>An empty module.</strong> <code>phase_derivatives_and_feedback.py</code> is 4 lines of nothing; the function actually lives in <code>phase_render_and_dispatch.py</code>, and the runner imports it from there.</li>
+<li><strong>Circular facade with no contract.</strong> Phases reach back into the runner through <code>_mdr</code>, but only some files import it.</li>
+</ol>
+<p><strong>Fix (in the patch):</strong> remove the bare lines; add <code>import mobile_desktop_runner as _mdr</code> at the top of each phase; rewrite each undefined global as <code>_mdr.&lt;name&gt;</code>. This is a stopgap that matches how <code>phase_execute_and_render.py</code> already works. The durable fix is SA-46.</p>
+<h3 id="sa-40-high-datetime-module-used-as-if-it-were-the-class" class="f-high">SA-40 · High · <code>datetime</code> module used as if it were the class</h3>
+<p><code>phase_ingest.py</code>, <code>phase_mark_options.py</code>, <code>phase_oi_and_snapshot.py</code> and <code>phase_stocks_and_morning_reconcile.py</code> do <code>import datetime</code> and then call <code>datetime.fromisoformat(...)</code> or <code>datetime.strptime(...)</code>. Those methods exist on the class, not the module, so each raises <code>AttributeError</code>.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>File</th>
+<th>Line</th>
+<th>Call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>phase_ingest.py</code></td>
+<td>28</td>
+<td><code>datetime.fromisoformat</code></td>
+</tr>
+<tr>
+<td><code>phase_mark_options.py</code></td>
+<td>79</td>
+<td><code>datetime.strptime</code></td>
+</tr>
+<tr>
+<td><code>phase_oi_and_snapshot.py</code></td>
+<td>260</td>
+<td><code>datetime.strptime</code></td>
+</tr>
+<tr>
+<td><code>phase_stocks_and_morning_reconcile.py</code></td>
+<td>123–124</td>
+<td><code>datetime.strptime</code> (twice)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Impact:</strong> most of these sit inside broad <code>try/except</code>, so the failure is silent: days-to-expiry silently falls back to a default or skips the calculation, and the morning-reconcile date comparison is skipped. This is the dangerous kind of bug, because the report still renders. <code>test_109_wp_a_iv_snapshot_wiring</code> caught it after the repair.
+<strong>Fix:</strong> <code>from datetime import datetime</code> in those four files (in the patch). <code>phase_options_defense_and_rolls.py</code> already does this correctly.</p>
+<h3 id="sa-41-high-is_trading_day-function-used-as-a-boolean-in-the-scheduler" class="f-high">SA-41 · High · <code>is_trading_day</code> function used as a boolean in the scheduler</h3>
+<p><code>mobile_desktop_runner.py</code> defines a function <code>is_trading_day(dt=None)</code> (line 225). Inside <code>run_scheduler_loop</code> the loop computes a boolean called <code>trading_day</code>, but three places test the <em>function object</em> instead (lines 2631, 2659, 2680):</p>
+<pre><code class="language-python">if not is_trading_day:                       # 2631: always False
+if is_trading_day and ... &lt;= 16 * 60 + 30:   # 2659: always True
+if is_trading_day and bridge_refreshed_for != next_dt:   # 2680: always True
+</code></pre>
+<p>A function object is always truthy, so:
+- the heartbeat never reports <code>CLOSED_STANDBY</code> on weekends and holidays;
+- the "bridge is older than 90 minutes, refresh it" branch runs on non-trading days too, every ~30 s pass until 16:30, spawning MCP subprocesses for nothing (a closed-day refresh is unlikely to freshen the cache, so it probably retries every pass);
+- the pre-warm gate ignores the trading-day check.</p>
+<p>I read this statically; a weekend log should show repeated <code>mcp_live_feed.json stale (&gt;90 min)</code> lines to confirm.
+<strong>Fix:</strong> use <code>trading_day</code> at those three lines (in the patch) and rename the function to <code>is_trading_day_ist</code> so the clash cannot recur. A type checker catches this class of bug (<code>mypy --enable-error-code truthy-function</code>); <code>ruff</code> does not.</p>
+<h3 id="sa-42-high-_get_connector-is-never-defined" class="f-high">SA-42 · High · <code>_get_connector</code> is never defined</h3>
+<p><code>kite_mcp_server.py:898</code> (the historical-candles helper) calls <code>_get_connector()</code>, which exists nowhere. Today it is dormant (no non-test caller), but the first caller gets a <code>NameError</code>, and the existing <code>test_108_no_undefined_names</code> already reports it. The module-level singleton <code>connector = MultiMCPConnector()</code> (line 1823) is the intended target. <strong>Fix:</strong> in the patch.</p>
+<hr />
+<h2 id="4-medium-findings">4. Medium findings</h2>
+<h3 id="sa-43-tests-that-grep-source-text">SA-43 · Tests that grep source text</h3>
+<p><code>test_29_forecast_ledger_pollution_guard</code> does <code>inspect.getsource(mdr)</code> and asserts the string <code>is_overnight_prod</code> is present. That string now lives in <code>mdr_phases/phase_forecasts_and_paper_horizons.py</code>, so the test fails after any correct extraction. Tests that scrape source text pin the file layout, not the behaviour, and they will keep breaking through SA-34. Replace them with behavioural tests: run the 08:45 PM phase with <code>--test</code> in <code>sys.argv</code> and assert the forecast ledger is untouched.</p>
+<h3 id="sa-44-stale-health-watchdog-test">SA-44 · Stale health-watchdog test</h3>
+<p><code>test_evaluate_health_ready_with_real_tmp</code> expects <code>ready is True</code> for a DB and an empty bridge file. <code>evaluate_health</code> now also checks <code>feed_fresh</code> and <code>interval_fresh</code> (so SA-31 from round 2 is evidently implemented), and an empty <code>{}</code> bridge file correctly fails both. The code is right and the test is out of date. Update the fixture to include a fresh timestamp and add a second test for the stale case.</p>
+<h3 id="sa-45-the-merge-went-in-red">SA-45 · The merge went in red</h3>
+<p><code>.github/workflows/tests.yml</code> runs on push to <code>main</code>, so a broken commit is detected after it lands. There is also no <code>pytest.ini</code> / <code>pyproject.toml</code>, so a bare <code>pytest</code> collects <code>enhancements/</code> and <code>docs/</code> as well. Suggested gates:</p>
+<pre><code class="language-yaml">- run: python -m compileall -q .
+- run: ruff check --select E9,F63,F7,F82 .      # syntax errors and undefined names
+- run: python -m pytest -q --ignore=enhancements
+</code></pre>
+<p>and a branch-protection rule requiring the check before merge. <code>ruff</code> is already in <code>requirements-dev.txt</code> but never invoked. The two gates above would have blocked this commit in seconds.</p>
+<h3 id="sa-46-the-extraction-moved-code-but-kept-the-coupling">SA-46 · The extraction moved code but kept the coupling</h3>
+<p>Phase functions are still large (cyclomatic complexity: <code>_run_phase_forecasts_and_paper_horizons</code> 104, <code>_run_phase_oi_and_snapshot</code> 103, <code>_run_phase_stocks_and_morning_reconcile</code> 64, <code>_run_phase_options_defense_and_rolls</code> 71), take 10+ positional arguments, exchange state through untyped dicts (<code>_ing</code>, <code>_df</code>), and reach into the runner's globals through <code>_mdr</code>. That is why the extraction was so easy to get wrong, and why the tests resort to source scraping.</p>
+<p>Suggested shape (one phase at a time, behind the existing tests):</p>
+<ol>
+<li>A <code>RunContext</code> dataclass holding what phases actually need: clock, portfolio handle, logger, config/env snapshot, argv flags.</li>
+<li>Typed state objects (<code>@dataclass</code> or <code>TypedDict</code>) for ingest output and derivatives output instead of <code>_ing</code> / <code>_df</code> dicts.</li>
+<li>Phases as <code>def run(ctx, state) -&gt; state</code>, with no import of the runner. This removes the circular import, lets tests inject a fake clock, and makes <code>--test</code> a context flag instead of <code>"--test" in sys.argv</code> scattered through phase bodies.</li>
+<li>Split the remaining runner (3,042 lines) along its natural seams: <code>calendar.py</code> (holidays, timetable), <code>scheduler.py</code>, <code>bridge.py</code> (<code>refresh_mcp_bridge</code> and the two <code>_bridge_fetch_*</code> helpers), <code>mailer.py</code> (<code>send_milestone_report</code>, the CSS inliner, about 400 lines), <code>dashboard_server.py</code>.</li>
+<li>One clock. The runner defines <code>get_ist_now()</code> while <code>ist_clock.now_ist()</code> also exists (SA-10 standardised on the latter in the engine). Pick one and inject it.</li>
+</ol>
+<h3 id="sa-47-performance-subprocess-per-call-mcp">SA-47 · Performance: subprocess-per-call MCP</h3>
+<p>The code comments say it plainly: each MCP call cold-spawns <code>npx mcp-remote</code> (about 7 s) and a full bridge refresh makes 15–25 sequential spawns (117–128 s observed). The 50 s budget (<code>BRIDGE_REFRESH_BUDGET_SEC</code>) and the "skip sections past budget" logic are good damage control, but the cost is still the spawn, not the CPU (round 2 measured assembly at about 6 ms). Two changes would remove most of it:</p>
+<ul>
+<li><strong>Keep one long-lived MCP session</strong> per server (a stdio subprocess you talk to repeatedly) instead of spawning per call. This removes the ~7 s tax per call and is the single biggest win available.</li>
+<li><strong>Run independent sections concurrently</strong> under the existing deadline: NIFTY chain, BANKNIFTY chain, index futures and stock derivatives do not depend on each other. A <code>ThreadPoolExecutor(max_workers=3)</code> with the existing <code>deadline_t0</code> check is enough.</li>
+</ul>
+<p>Expected effect: the bridge refresh drops from a budget-limited ~50 s with cached fallbacks to a few seconds, which also makes more sections fresh rather than "same-day cached".</p>
+<hr />
+<h2 id="5-low-severity-findings">5. Low-severity findings</h2>
+<p><strong>SA-48 · Dead and duplicated files</strong>
+- <code>report_html_renderer.py</code> (v1, 1,139 lines) is imported by nothing; all 12 of its functions exist in <code>report_html_renderer_v2.py</code>. Delete it (or move to <code>archive/</code>).
+- <code>webapp_dashboard.html</code> exists as three byte-identical copies: the repo root, <code>docs/</code> and <code>enhancements/</code>. Keep one; have docs link to it.
+- <code>enhancements/</code> holds a stale patch, a second copy of the round-2 review, and <code>test_round2.py</code>. The docs cite <code>tests/test_round2.py</code>, which does not exist; move the test into <code>tests/</code> and delete the rest.
+- Root-level clutter: <code>.commit_msg.txt</code>, <code>Nov-18-Summary-GApp.txt</code>, <code>NEXT_FIXES_PROMPT.md</code>, <code>FLAWS.md</code> (an 18 Nov audit, now largely resolved) and a 185 KB <code>sutrana_fix_status_and_todo.md</code>. Move history to <code>docs/history/</code> and keep a one-page <code>STATUS.md</code>.</p>
+<p><strong>SA-49 · Dependencies.</strong> <code>requirements.txt</code> says "pinned for production reproducibility" but every line is a <code>&gt;=</code> floor, some from pre-release versions (<code>fastmcp&gt;=0.1.0</code>, <code>google-genai&gt;=0.1.0</code>). A trading daemon should not pick up a new major version on the next install. Generate a lock file (<code>pip-compile</code> / <code>uv pip compile</code>), install from it in CI, and add Dependabot. Declare the supported Python version in one place (CI uses 3.12; the docs say 3.10+).</p>
+<p><strong>SA-50 · <code>config_validator.py</code>.</strong> <code>ConfigValidationError</code> is defined twice (lines 15 and 218); the second silently replaces the first. <code>logger</code> is imported at module level and again inside <code>validate_config()</code>. Remove the duplicates.</p>
+<p><strong>SA-51 · Security hygiene (no exploitable issue found).</strong> <code>bandit</code> reports medium findings that I checked by hand:
+- <code>urlopen</code> without a scheme check at 8 call sites (<code>kite_mcp_server.py</code>, <code>llm_market_analyst.py</code>, <code>trading_automation_engine.py</code>, <code>portfolio_manager.py</code>, <code>health_watchdog.py</code>). All URLs are constants today; a tiny <code>safe_urlopen()</code> that asserts <code>https</code> (or loopback) turns that into a guarantee.
+- f-string SQL at <code>portfolio_manager.py</code> lines 727, 883, 1714, 2778, 3531. Each interpolates a constant table list, a placeholder string, or a two-value column prefix, so none is injectable as written. Add an allow-list assertion at the one place the column prefix is derived from <code>und</code>, so a future caller cannot pass arbitrary input.
+- Positive: the dashboard server binds <code>127.0.0.1</code>, validates the <code>Host</code> header, and uses an allow-list of files. <code>.env</code>, databases and state files are git-ignored and none are tracked.</p>
+<p><strong>SA-52 · Small performance items</strong>
+- <code>log_telemetry</code> opens the dated log file and calls <code>os.makedirs</code> on every line. Use <code>logging.handlers.TimedRotatingFileHandler</code> and drop the manual path logic.
+- <code>main()</code> always calls <code>refresh_mcp_bridge()</code> at startup (about line 2970) and then again in the <code>--test</code> branch, so a test run pays for two refreshes (up to ~50 s each). Skip the second one if the first succeeded within the last minute.
+- <code>get_next_scheduled_event</code> and <code>evaluate_market_calendar</code> re-stat the holiday file on each call; cache on <code>(year, month, mtime)</code> is already there, so only the <code>getmtime</code> syscall repeats. Negligible, but worth a TTL if you tune the loop.</p>
+<hr />
+<h2 id="6-uiux-suggestions-code-level-not-browser-tested">6. UI/UX suggestions (code-level, not browser-tested)</h2>
+<p><strong>SA-53</strong>
+- <strong><code>portfolio_db_viewer.html</code></strong> has no <code>aria-*</code> or <code>role</code> attributes at all (the dashboard has 11 and the SA-37 items: captions, reduced-motion, light scheme). Give it the same treatment: table captions, <code>scope</code> on headers, a visible focus ring, and <code>prefers-color-scheme</code>.
+- <strong>Email size.</strong> SA-27 left 56% of the priority layer's bytes as repeated inline styles. The runner already contains a CSS-to-inline transformer (<code>_inline_email_css</code>). Author the layer with classes and inline once at send time; round 2 estimated about 14 KB saved, which keeps more of the report under Gmail's ~102 KB clip.
+- <strong>Subject line.</strong> <code>build_email_subject</code> can append up to nine pipe-separated segments (action, name, spot, VIX, forecast/recon, hit-rate with CI, signals, net, flags). Phones show roughly the first 60 characters, so only the action and spot reliably survive. Cap the subject near 78 characters (action, spot, one headline number) and move the rest into the first line of the body (the preheader).
+- <strong>Dashboard freshness.</strong> Show the age of the data next to the "live" badge ("updated 42 s ago") and turn it amber past one interval, so a stalled feed is visible at a glance rather than inferred from a badge colour.</p>
+<hr />
+<h2 id="7-recommended-order-of-work">7. Recommended order of work</h2>
+<ol>
+<li><strong>Today, about 30 minutes — get <code>main</code> green.</strong> Apply the attached patch (<code>git apply sa34-repair-proof.patch</code>), run the suite, commit as <code>fix(SA-38..42): repair SA-34 merge</code>. Then fix SA-43 and SA-44 (two test updates).</li>
+<li><strong>Same day — stop it recurring (SA-45).</strong> Add the compile and <code>ruff</code> gates and require them before merge.</li>
+<li><strong>This week — hygiene (SA-48..50).</strong> Delete the dead renderer and duplicate dashboards, move <code>test_round2.py</code> into <code>tests/</code>, remove duplicate definitions, add a lock file.</li>
+<li><strong>Next — SA-47.</strong> A persistent MCP session plus concurrent sections is the largest runtime improvement and is independent of the refactor.</li>
+<li><strong>Then — SA-46.</strong> Introduce <code>RunContext</code> and typed phase state one phase at a time, starting with <code>ingest</code> (the smallest, 121 lines), converting its tests to behavioural ones as you go.</li>
+</ol>
+<hr />
+<h2 id="8-what-is-in-good-shape">8. What is in good shape</h2>
+<ul>
+<li><strong>Honest degradation.</strong> Stale or missing data is labelled, forecasts are withheld on degraded feeds, and booking from uncertain prices is refused rather than guessed. That discipline is the hardest part to retrofit and it is already here.</li>
+<li><strong>Operational hardening.</strong> Atomic state writes, WAL SQLite, single-instance lock with stale-lock recovery, bounded catch-up for critical milestones, a stale-slice skip after OS suspend, a refresh budget, an outbox for unsent mail.</li>
+<li><strong>Test depth.</strong> 311 tests passing after a mechanical repair, with failure-path tests for feed-down and settlement cases.</li>
+<li><strong>Tracking.</strong> A numbered issue register, ADRs, and dated plans make a review like this one fast to continue.</li>
+</ul>
+<hr />
+<h2 id="appendix-a-attached-patch">Appendix A · Attached patch</h2>
+<p><code>sa34-repair-proof.patch</code> (11 files, +87 / −93, applies cleanly to <code>1f06fb7</code> with <code>git apply --check</code>). It contains the SA-38..42 fixes only: the trailing-import deletion, bare-name removal and <code>_mdr.&lt;name&gt;</code> rewrites in the phases, the four <code>datetime</code> imports, the connector fix and the three <code>trading_day</code> replacements. It is a proof that recovery is mechanical, not a substitute for your own review: the <code>_mdr.</code> rewrites are a stopgap pending SA-46, and I did not run the daemon against live feeds.</p>
+<h2 id="appendix-b-how-the-numbers-were-produced">Appendix B · How the numbers were produced</h2>
+<ul>
+<li>Compile check: <code>python -m py_compile</code> on every tracked <code>.py</code>; only <code>mobile_desktop_runner.py</code> failed.</li>
+<li>Undefined names: <code>ruff check --select F821</code> (133 hits as committed, 0 after the patch).</li>
+<li>Tests as committed: plain <code>pytest -q</code> aborts with 3 collection errors; with <code>--continue-on-collection-errors</code>, 118 pass, 37 fail and 3 modules cannot load.</li>
+<li>Tests after the patch: <code>pytest --ignore=enhancements</code>, 311 passed, 2 failed (SA-43, SA-44), 30 s.</li>
+<li>Complexity: <code>radon cc -s -n F</code> (grade F means cyclomatic complexity above 40).</li>
+<li>Security: <code>bandit -ll</code> with tests and docs excluded.</li>
+</ul>
+</main>
+</div>
+</body>
+</html>

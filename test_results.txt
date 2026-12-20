@@ -1,0 +1,317 @@
+
+=================================== ERRORS ====================================
+_ ERROR collecting backups/pre_looptests_20261216_115121/test_catchup_bounds.py _
+import file mismatch:
+imported module 'test_catchup_bounds' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_catchup_bounds.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_looptests_20261216_115121\test_catchup_bounds.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_ ERROR collecting backups/pre_procleak_20261216_132609/test_catchup_bounds.py _
+import file mismatch:
+imported module 'test_catchup_bounds' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_catchup_bounds.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_procleak_20261216_132609\test_catchup_bounds.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_ ERROR collecting backups/pre_sweep_20261216_101329/verify_clone/tests/test_catchup_bounds.py _
+import file mismatch:
+imported module 'test_catchup_bounds' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_catchup_bounds.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_catchup_bounds.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_ ERROR collecting backups/pre_sweep_20261216_101329/verify_clone/tests/test_priority_layer.py _
+import file mismatch:
+imported module 'test_priority_layer' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\enh19_source_20261215\test_priority_layer.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_priority_layer.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_ ERROR collecting backups/pre_sweep_20261216_101329/verify_clone/tests/test_sutrana.py _
+import file mismatch:
+imported module 'test_sutrana' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_sutrana.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sutrana.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________ ERROR collecting backups/sa_source_20261215/test_sa01_sa02.py ________
+import file mismatch:
+imported module 'test_sa01_sa02' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa01_sa02.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\sa_source_20261215\test_sa01_sa02.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_______ ERROR collecting scratch/sa34/baseline_wt/tests/test_batch2.py ________
+import file mismatch:
+imported module 'test_batch2' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_batch2.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_batch2.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_______ ERROR collecting scratch/sa34/baseline_wt/tests/test_batch3.py ________
+import file mismatch:
+imported module 'test_batch3' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_batch3.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_batch3.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___ ERROR collecting scratch/sa34/baseline_wt/tests/test_catchup_bounds.py ____
+import file mismatch:
+imported module 'test_catchup_bounds' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_catchup_bounds.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_catchup_bounds.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___ ERROR collecting scratch/sa34/baseline_wt/tests/test_exchange_specs.py ____
+import file mismatch:
+imported module 'test_exchange_specs' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_exchange_specs.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_exchange_specs.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___ ERROR collecting scratch/sa34/baseline_wt/tests/test_health_watchdog.py ___
+import file mismatch:
+imported module 'test_health_watchdog' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_health_watchdog.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_health_watchdog.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_______ ERROR collecting scratch/sa34/baseline_wt/tests/test_hygiene.py _______
+import file mismatch:
+imported module 'test_hygiene' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_hygiene.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_hygiene.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+__ ERROR collecting scratch/sa34/baseline_wt/tests/test_one_minute_report.py __
+import file mismatch:
+imported module 'test_one_minute_report' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_one_minute_report.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_one_minute_report.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___ ERROR collecting scratch/sa34/baseline_wt/tests/test_priority_layer.py ____
+import file mismatch:
+imported module 'test_priority_layer' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\enh19_source_20261215\test_priority_layer.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_priority_layer.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+____ ERROR collecting scratch/sa34/baseline_wt/tests/test_render_report.py ____
+import file mismatch:
+imported module 'test_render_report' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_render_report.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_render_report.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+______ ERROR collecting scratch/sa34/baseline_wt/tests/test_sa01_sa02.py ______
+import file mismatch:
+imported module 'test_sa01_sa02' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa01_sa02.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sa01_sa02.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________ ERROR collecting scratch/sa34/baseline_wt/tests/test_sa09.py _________
+import file mismatch:
+imported module 'test_sa09' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa09.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sa09.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________ ERROR collecting scratch/sa34/baseline_wt/tests/test_sa10.py _________
+import file mismatch:
+imported module 'test_sa10' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa10.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sa10.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________ ERROR collecting scratch/sa34/baseline_wt/tests/test_sa12.py _________
+import file mismatch:
+imported module 'test_sa12' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa12.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sa12.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________ ERROR collecting scratch/sa34/baseline_wt/tests/test_sa15.py _________
+import file mismatch:
+imported module 'test_sa15' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa15.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sa15.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+__ ERROR collecting scratch/sa34/baseline_wt/tests/test_settlement_safety.py __
+import file mismatch:
+imported module 'test_settlement_safety' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_settlement_safety.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_settlement_safety.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_______ ERROR collecting scratch/sa34/baseline_wt/tests/test_sutrana.py _______
+import file mismatch:
+imported module 'test_sutrana' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_sutrana.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_sutrana.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+____________________ ERROR collecting tests/test_batch2.py ____________________
+import file mismatch:
+imported module 'test_batch2' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_batch2.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_batch2.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+____________________ ERROR collecting tests/test_batch3.py ____________________
+import file mismatch:
+imported module 'test_batch3' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_batch3.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_batch3.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________________ ERROR collecting tests/test_catchup_bounds.py ________________
+import file mismatch:
+imported module 'test_catchup_bounds' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_catchup_bounds.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_catchup_bounds.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________________ ERROR collecting tests/test_exchange_specs.py ________________
+import file mismatch:
+imported module 'test_exchange_specs' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_exchange_specs.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_exchange_specs.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_______________ ERROR collecting tests/test_health_watchdog.py ________________
+import file mismatch:
+imported module 'test_health_watchdog' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_health_watchdog.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_health_watchdog.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___________________ ERROR collecting tests/test_hygiene.py ____________________
+import file mismatch:
+imported module 'test_hygiene' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_hygiene.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_hygiene.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+______________ ERROR collecting tests/test_one_minute_report.py _______________
+import file mismatch:
+imported module 'test_one_minute_report' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_one_minute_report.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_one_minute_report.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________________ ERROR collecting tests/test_priority_layer.py ________________
+import file mismatch:
+imported module 'test_priority_layer' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\enh19_source_20261215\test_priority_layer.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_priority_layer.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+________________ ERROR collecting tests/test_render_report.py _________________
+import file mismatch:
+imported module 'test_render_report' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_render_report.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_render_report.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+__________________ ERROR collecting tests/test_sa01_sa02.py ___________________
+import file mismatch:
+imported module 'test_sa01_sa02' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa01_sa02.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sa01_sa02.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_____________________ ERROR collecting tests/test_sa09.py _____________________
+import file mismatch:
+imported module 'test_sa09' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa09.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sa09.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_____________________ ERROR collecting tests/test_sa10.py _____________________
+import file mismatch:
+imported module 'test_sa10' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa10.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sa10.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_____________________ ERROR collecting tests/test_sa12.py _____________________
+import file mismatch:
+imported module 'test_sa12' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa12.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sa12.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_____________________ ERROR collecting tests/test_sa15.py _____________________
+import file mismatch:
+imported module 'test_sa15' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_sa15.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sa15.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+______________ ERROR collecting tests/test_settlement_safety.py _______________
+import file mismatch:
+imported module 'test_settlement_safety' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_sweep_20261216_101329\verify_clone\tests\test_settlement_safety.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_settlement_safety.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+___________________ ERROR collecting tests/test_sutrana.py ____________________
+import file mismatch:
+imported module 'test_sutrana' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\backups\pre_fmtfix_20261216_113348\test_sutrana.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_sutrana.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+_________________ ERROR collecting tests/test_v2_fit_email.py _________________
+import file mismatch:
+imported module 'test_v2_fit_email' has this __file__ attribute:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\scratch\sa34\baseline_wt\tests\test_v2_fit_email.py
+which is not the same as the test file we want to collect:
+  C:\Users\sunil\OneDrive\trade-analysis\latest\tests\test_v2_fit_email.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+=========================== short test summary info ===========================
+ERROR backups/pre_looptests_20261216_115121/test_catchup_bounds.py
+ERROR backups/pre_procleak_20261216_132609/test_catchup_bounds.py
+ERROR backups/pre_sweep_20261216_101329/verify_clone/tests/test_catchup_bounds.py
+ERROR backups/pre_sweep_20261216_101329/verify_clone/tests/test_priority_layer.py
+ERROR backups/pre_sweep_20261216_101329/verify_clone/tests/test_sutrana.py
+ERROR backups/sa_source_20261215/test_sa01_sa02.py
+ERROR scratch/sa34/baseline_wt/tests/test_batch2.py
+ERROR scratch/sa34/baseline_wt/tests/test_batch3.py
+ERROR scratch/sa34/baseline_wt/tests/test_catchup_bounds.py
+ERROR scratch/sa34/baseline_wt/tests/test_exchange_specs.py
+ERROR scratch/sa34/baseline_wt/tests/test_health_watchdog.py
+ERROR scratch/sa34/baseline_wt/tests/test_hygiene.py
+ERROR scratch/sa34/baseline_wt/tests/test_one_minute_report.py
+ERROR scratch/sa34/baseline_wt/tests/test_priority_layer.py
+ERROR scratch/sa34/baseline_wt/tests/test_render_report.py
+ERROR scratch/sa34/baseline_wt/tests/test_sa01_sa02.py
+ERROR scratch/sa34/baseline_wt/tests/test_sa09.py
+ERROR scratch/sa34/baseline_wt/tests/test_sa10.py
+ERROR scratch/sa34/baseline_wt/tests/test_sa12.py
+ERROR scratch/sa34/baseline_wt/tests/test_sa15.py
+ERROR scratch/sa34/baseline_wt/tests/test_settlement_safety.py
+ERROR scratch/sa34/baseline_wt/tests/test_sutrana.py
+ERROR tests/test_batch2.py
+ERROR tests/test_batch3.py
+ERROR tests/test_catchup_bounds.py
+ERROR tests/test_exchange_specs.py
+ERROR tests/test_health_watchdog.py
+ERROR tests/test_hygiene.py
+ERROR tests/test_one_minute_report.py
+ERROR tests/test_priority_layer.py
+ERROR tests/test_render_report.py
+ERROR tests/test_sa01_sa02.py
+ERROR tests/test_sa09.py
+ERROR tests/test_sa10.py
+ERROR tests/test_sa12.py
+ERROR tests/test_sa15.py
+ERROR tests/test_settlement_safety.py
+ERROR tests/test_sutrana.py
+ERROR tests/test_v2_fit_email.py
+!!!!!!!!!!!!!!!!!! Interrupted: 39 errors during collection !!!!!!!!!!!!!!!!!!!
+39 errors in 8.42s

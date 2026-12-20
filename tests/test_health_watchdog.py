@@ -1,5 +1,6 @@
 """SA-19: hermetic tests for health_watchdog (evaluate_health / tick semantics).
 No network, no real DB: temp paths + monkeypatched evaluate_health."""
+import json
 import os
 import sys
 from pathlib import Path

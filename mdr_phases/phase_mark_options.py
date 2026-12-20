@@ -1,5 +1,5 @@
 """SA-34 extracted seam: phase_mark_options."""
-import datetime
+from datetime import datetime
 import os
 from typing import Any, Dict, List
 

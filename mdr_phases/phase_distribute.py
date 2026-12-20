@@ -2,9 +2,6 @@
 import os
 import sys
 from typing import Any, Dict, List, Optional
-_run_phase_distribute
-
-
 def _run_phase_distribute(
     timestamp_str: str,
     interval_num: int,

@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SuTrAna Code Review &amp; Improvement Recommendations</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #121a2b;
+      --surface2: #1a2438;
+      --border: #2a3650;
+      --text: #e8eef8;
+      --muted: #9aabc4;
+      --accent: #3d8bfd;
+      --good: #3ecf8e;
+      --warn: #f0b429;
+      --bad: #f07178;
+      --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+      --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f4f6fa;
+        --surface: #ffffff;
+        --surface2: #eef2f8;
+        --border: #d0d8e6;
+        --text: #152033;
+        --muted: #5a6b82;
+        --accent: #1a6fd4;
+        --good: #0f8a54;
+        --warn: #b47a00;
+        --bad: #c0392b;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      font-size: 15.5px;
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    h1 {
+      font-size: 1.65rem;
+      margin: 0 0 0.4rem;
+      letter-spacing: -0.02em;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .meta a { color: var(--accent); }
+    h2 {
+      font-size: 1.2rem;
+      margin: 2rem 0 0.75rem;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--border);
+    }
+    h3 {
+      font-size: 1.05rem;
+      margin: 1.35rem 0 0.5rem;
+      color: var(--text);
+    }
+    p, li { color: var(--text); }
+    .muted { color: var(--muted); }
+    a { color: var(--accent); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.75rem 0 1.25rem;
+      font-size: 0.92rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface2);
+      font-weight: 600;
+      color: var(--muted);
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    tr:last-child td { border-bottom: none; }
+    code, .mono {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: var(--surface2);
+      padding: 0.1em 0.35em;
+      border-radius: 4px;
+    }
+    ul, ol { padding-left: 1.25rem; }
+    li { margin: 0.35rem 0; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.15rem;
+      margin: 1rem 0;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .badge-p0 { background: rgba(240,113,120,0.18); color: var(--bad); }
+    .badge-p1 { background: rgba(240,180,41,0.18); color: var(--warn); }
+    .badge-p2 { background: rgba(61,139,253,0.18); color: var(--accent); }
+    .badge-good { background: rgba(62,207,142,0.15); color: var(--good); }
+    .checklist { list-style: none; padding-left: 0; }
+    .checklist li {
+      padding: 0.35rem 0 0.35rem 1.6rem;
+      position: relative;
+    }
+    .checklist li::before {
+      content: "☐";
+      position: absolute;
+      left: 0;
+      color: var(--muted);
+    }
+    footer {
+      margin-top: 2.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SuTrAna (Trade_Analyzer) — Code Review &amp; Improvements</h1>
+      <p class="meta">
+        Repository: <a href="https://github.com/SN-1981/Trade_Analyzer">SN-1981/Trade_Analyzer</a> ·
+        Review date: 20 Dec 2026 ·
+        Baseline: latest <code>main</code> (post Round-2, 16–17 Dec 2026)
+      </p>
+      <p class="meta">Scope: bug fixes, architecture, UI/UX, performance, reliability, testing, security, maintainability</p>
+    </header>
+
+    <h2>1. Executive Summary</h2>
+    <p>
+      SuTrAna is a sophisticated, institutional-style <strong>read-only</strong> trading desk automation system
+      focused on NSE Nifty 50 / Bank Nifty derivatives and a 20-asset equity basket. Many original Critical/High
+      flaws from <code>FLAWS.md</code> (Nov 2026) have been closed through Phases A–P and Round-2 work.
+      The suite reports <strong>308/309</strong> tests passing.
+    </p>
+    <p>
+      Remaining work is less about “is the data fake?” and more about
+      <strong>operational resilience, modularity, dual code paths, watchdog honesty, and accessibility</strong>.
+    </p>
+
+    <table>
+      <thead>
+        <tr><th>Area</th><th>Assessment</th><th>Priority focus</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Data integrity &amp; staleness</td><td><span class="badge badge-good">Improved</span></td><td>Maintain + harden watchdog</td></tr>
+        <tr><td>Security (read-only, local server)</td><td><span class="badge badge-good">Largely fixed</span></td><td>Keep env isolation tight</td></tr>
+        <tr><td>Scheduler &amp; failure handling</td><td><span class="badge badge-good">Improved</span></td><td>Bounded retry + idempotency</td></tr>
+        <tr><td>Architecture / modularity</td><td>Growing pain</td><td>Split god-files (ADR-002)</td></tr>
+        <tr><td>Reporting / dual paths</td><td>Functional</td><td>Retire prototype one-minute path</td></tr>
+        <tr><td>Dashboard UX / a11y</td><td>Basic live</td><td>ARIA, empty states, theme</td></tr>
+        <tr><td>Performance</td><td>Acceptable (network-bound)</td><td>Bridge budget, email CSS</td></tr>
+        <tr><td>Testing</td><td>Good volume, some gaps</td><td>Synthetic fixtures, coverage</td></tr>
+      </tbody>
+    </table>
+
+    <h2>2. What Is Already in Good Shape</h2>
+    <ul>
+      <li>Unconditional read-only Kite path and explicit <code>[STALE]</code> / source provenance labeling.</li>
+      <li>First-class options schema in SQLite (<code>underlying</code>, <code>expiry</code>, <code>strike</code>, <code>option_type</code>, <code>lots</code>, <code>lot_size</code>).</li>
+      <li>WAL mode, indexes, and data-loss invariants in portfolio persistence.</li>
+      <li>Round-2 dashboard fix (SA-26): live data only; empty states instead of sticky sample rows.</li>
+      <li>Email body fitting (SA-27): ~98 KB budget to avoid Gmail clipping; full report attached.</li>
+      <li>Failure alerting (SA-28): critical intervals alert on first failure.</li>
+      <li>IST clock discipline in tests and runtime.</li>
+      <li>Phase modularization under <code>mdr_phases/</code>.</li>
+      <li>Strong documentation: HLD, strategy/LLD, enhancement plans, fix-status roadmap.</li>
+    </ul>
+
+    <h2>3. Open Issues from Round-2 Review</h2>
+    <p class="muted">From <code>docs/REVIEW_ROUND2_2026-12-17.md</code>:</p>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Sev</th><th>Finding</th><th>Recommended action</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>SA-31</code></td>
+          <td>Medium</td>
+          <td>Watchdog readiness ignores feed/interval age; in-process only</td>
+          <td>Age checks + external dead-man’s switch</td>
+        </tr>
+        <tr>
+          <td><code>SA-32</code></td>
+          <td>Medium</td>
+          <td>Silent test skips; coverage gaps on critical modules</td>
+          <td>Synthetic fixtures; fail CI on unexpected skips</td>
+        </tr>
+        <tr>
+          <td><code>SA-33</code></td>
+          <td>Medium</td>
+          <td>Two one-minute implementations (prototype scraper vs ViewModel)</td>
+          <td>Retire prototype; ViewModel only</td>
+        </tr>
+        <tr>
+          <td><code>SA-34</code></td>
+          <td>Low</td>
+          <td>Complexity growth; large runner and megafunctions</td>
+          <td>Execute ADR-002 modularization</td>
+        </tr>
+        <tr>
+          <td><code>SA-35</code></td>
+          <td>Low</td>
+          <td>Headline “Aggregate Post-Tax Net Take-Home” scope ambiguous</td>
+          <td>Lock definition; align all surfaces</td>
+        </tr>
+        <tr>
+          <td><code>SA-37</code></td>
+          <td>Low</td>
+          <td>Dashboard lacks ARIA, reduced-motion, captions</td>
+          <td>Accessibility pass</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Recommended Improvements by Category</h2>
+
+    <h3>4.1 Bug Fixes &amp; Correctness</h3>
+    <ol>
+      <li><strong>Watchdog honesty (SA-31)</strong> — Require bridge <code>as_of</code> age and last successful interval age; external probe preferred.</li>
+      <li><strong>Bounded retry</strong> — One retry for critical failures only with idempotency (date + interval tag + report hash).</li>
+      <li><strong>Headline consistency (SA-35)</strong> — Explicit session vs cumulative vs MTD definition shared by Markdown, HTML, email, dashboard.</li>
+      <li><strong>Soft-fail over assert</strong> — Prefer trim + log for size limits; avoid aborting whole intervals.</li>
+      <li><strong>Single source of truth</strong> for holiday calendar and NSE lot sizes (consume from <code>exchange_specs</code> everywhere).</li>
+    </ol>
+
+    <h3>4.2 Architectural Changes</h3>
+    <ol>
+      <li><strong>ADR-002 modularization</strong> — Extract from the runner: <code>scheduler</code>, <code>mcp_bridge</code>, <code>email_dispatch</code>, <code>dashboard_server</code>.</li>
+      <li><strong>Unify reporting (SA-33)</strong> — One ViewModel → Markdown / HTML / JSON / one-minute / email.</li>
+      <li>Reduce function-level imports; warm heavy modules at process start.</li>
+      <li>Keep strict boundary: directives / paper books only; any write path must be a separate gated binary.</li>
+    </ol>
+
+    <h3>4.3 UI / UX</h3>
+    <ol>
+      <li>ARIA landmarks, table captions, reduced-motion, color-scheme support (SA-37).</li>
+      <li>Show <code>source</code> + <code>as_of</code> next to index and option prints.</li>
+      <li>Email: extract repeated inline styles to classes (~14 KB savings noted in Round-2).</li>
+      <li>Shared design tokens across cockpit, email, and Markdown tables.</li>
+      <li>One-minute and full report must share the same ViewModel fields.</li>
+    </ol>
+
+    <h3>4.4 Performance</h3>
+    <ul>
+      <li>Bridge refresh remains the main cost — keep timeouts tight; day-cache instrument master.</li>
+      <li>Process warm-up to avoid first-interval import tax.</li>
+      <li>Email CSS dedup + optional lighter bodies for non-milestone sends.</li>
+      <li>SQLite already solid; avoid new connect sites.</li>
+    </ul>
+
+    <h3>4.5 Reliability &amp; Observability</h3>
+    <ul>
+      <li>External dead-man’s switch for the scheduler.</li>
+      <li>Prometheus: interval outcome, bridge age, LLM latency/quota, email result, phase timings.</li>
+      <li>One structured JSON summary line per interval for ops grepping.</li>
+    </ul>
+
+    <h3>4.6 Testing</h3>
+    <ul>
+      <li>Ship synthetic fixtures; eliminate silent skips (SA-32).</li>
+      <li>Raise coverage on bridge failover, tax/realized, email fitting, scheduler.</li>
+      <li>Invariant tests: stale never labeled LIVE; expired never ACTIVE without quotes; tax only on realized.</li>
+    </ul>
+
+    <h3>4.7 Security (Ongoing)</h3>
+    <ul>
+      <li>Bind local server to <code>127.0.0.1</code>; allowlist; block secrets.</li>
+      <li>No API keys in query strings; Firebase opt-in and authenticated.</li>
+      <li>Gitignore for <code>.env</code>, local DB, sensitive reports; history cleanup if needed (SA-30).</li>
+    </ul>
+
+    <h2>5. Prioritized Backlog</h2>
+
+    <div class="card">
+      <p><span class="badge badge-p0">P0</span> <strong>Operational safety</strong></p>
+      <ul class="checklist">
+        <li>SA-31: Honest readiness + external heartbeat / dead-man</li>
+        <li>Bounded retry with idempotency for critical interval failures</li>
+        <li>Confirm single holiday calendar + current lot sizes everywhere</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <p><span class="badge badge-p1">P1</span> <strong>Architecture &amp; consistency</strong></p>
+      <ul class="checklist">
+        <li>SA-33: Retire prototype one-minute path; ViewModel only</li>
+        <li>ADR-002: Split <code>mobile_desktop_runner.py</code></li>
+        <li>SA-35: Lock headline definition; align all surfaces</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <p><span class="badge badge-p2">P2</span> <strong>UX &amp; observability</strong></p>
+      <ul class="checklist">
+        <li>SA-37: Dashboard accessibility + provenance badges</li>
+        <li>Email CSS deduplication</li>
+        <li>Prometheus metrics for critical paths</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <p><span class="badge badge-p2">P3</span> <strong>Quality bar</strong></p>
+      <ul class="checklist">
+        <li>Synthetic fixtures; no silent test skips</li>
+        <li>Coverage targets for bridge, tax, render, scheduler</li>
+        <li>Reduce megafunctions in render/assemble phases</li>
+      </ul>
+    </div>
+
+    <h2>6. File-Level Hotspots</h2>
+    <table>
+      <thead>
+        <tr><th>File</th><th>Approx. size</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>mobile_desktop_runner.py</code></td><td>~3k–5k lines</td><td>Primary modularization target</td></tr>
+        <tr><td><code>portfolio_manager.py</code></td><td>~4k lines</td><td>Ledger, lifecycle, tax</td></tr>
+        <tr><td><code>trading_automation_engine.py</code></td><td>~2.3k lines</td><td>Report assembly, radar, providers</td></tr>
+        <tr><td><code>kite_mcp_server.py</code></td><td>~2.3k lines</td><td>Multi-MCP cascade; keep failover tests strong</td></tr>
+        <tr><td><code>report_html_renderer*.py</code></td><td>~1.1–1.2k each</td><td>Prefer single renderer + ViewModel</td></tr>
+        <tr><td><code>forecast_engine.py</code></td><td>~1.4k lines</td><td>Deterministic models; good isolation</td></tr>
+        <tr><td><code>mdr_phases/*</code></td><td>Split</td><td>Good pattern — extend it</td></tr>
+      </tbody>
+    </table>
+
+    <h2>7. Non-Goals</h2>
+    <ul>
+      <li>This review does not evaluate trading edge or strategy profitability.</li>
+      <li>SuTrAna is decision support + audit, not autonomous execution.</li>
+      <li>Do not add more forecast/LLM narrative until reliability items above are closed.</li>
+    </ul>
+
+    <h2>8. Conclusion</h2>
+    <p>
+      SuTrAna has moved from “convincing fiction around seed data” (Nov 2026) to a disciplined,
+      provenance-aware desk system. Highest-value next steps:
+    </p>
+    <ol>
+      <li>Make the <strong>watchdog and failure path</strong> as honest as the quote labels.</li>
+      <li><strong>Collapse dual implementations</strong> (one-minute report; single HTML path).</li>
+      <li><strong>Modularize the runner</strong> so new features do not inflate god-files further.</li>
+      <li>Raise the <strong>test/fixture and accessibility</strong> baseline.</li>
+    </ol>
+
+    <footer>
+      Generated from latest public <code>main</code> of SN-1981/Trade_Analyzer and project docs
+      (<code>FLAWS.md</code>, <code>ENHANCEMENTS.md</code>, <code>sutrana_fix_status_and_todo.md</code>,
+      <code>docs/REVIEW_ROUND2_2026-12-17.md</code>, <code>docs/ARCHITECTURE_HLD.md</code>, and source structure).
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,667 @@
+diff --git a/kite_mcp_server.py b/kite_mcp_server.py
+index 415a346..c32b24b 100644
+--- a/kite_mcp_server.py
++++ b/kite_mcp_server.py
+@@ -895,12 +895,12 @@ def fetch_kite_historical_candles(
+         List of dicts with keys: date, open, high, low, close, volume, oi (optional)
+         Empty list on failure (never raises).
+     """
+-    connector = _get_connector()
+-    if not connector.is_kite_connected():
++    connector_ = globals()["connector"]  # module-level MultiMCPConnector singleton
++    if not connector_.is_kite_connected():
+         _logger.debug("Kite not connected, historical candles unavailable")
+         return []
+     
+-    kite = connector.kite
++    kite = connector_.kite
+     if kite is None:
+         return []
+     
+diff --git a/mdr_phases/phase_distribute.py b/mdr_phases/phase_distribute.py
+index d8379d1..7ba786b 100644
+--- a/mdr_phases/phase_distribute.py
++++ b/mdr_phases/phase_distribute.py
+@@ -1,8 +1,8 @@
+ """SA-34 extracted seam: phase_distribute."""
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
+ import os
+ import sys
+ from typing import Any, Dict, List, Optional
+-_run_phase_distribute
+ 
+ 
+ def _run_phase_distribute(
+@@ -32,10 +32,10 @@ def _run_phase_distribute(
+     macro_vix_regime: Optional[Dict[str, Any]] = None,
+ ):
+     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
+-    dispatch_native_alert(push_alert)
++    _mdr.dispatch_native_alert(push_alert)
+     _mdr.log_telemetry("PUSH_ALERT", push_alert)
+     try:
+-        _ev_alerts = evaluate_event_alerts(
++        _ev_alerts = _mdr.evaluate_event_alerts(
+             nifty_spot=nifty_spot,
+             banknifty_spot=banknifty_spot,
+             options_legs=options_legs,
+@@ -50,15 +50,15 @@ def _run_phase_distribute(
+         )
+         for _ev in _ev_alerts:
+             _mdr.log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
+-            dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
++            _mdr.dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
+     except (OSError, ValueError, TypeError, KeyError) as _ev_exc:
+         _mdr.log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
+ 
+     force_test_flag = any(arg in sys.argv for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
+     no_email_flag = "--no-email" in sys.argv
+     email_every = os.getenv("EMAIL_EVERY_INTERVAL", "false").lower() in ("true", "1", "yes")
+-    if not no_email_flag and (force_test_flag or email_every or is_email_milestone(timestamp_str)):
+-        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
++    if not no_email_flag and (force_test_flag or email_every or _mdr.is_email_milestone(timestamp_str)):
++        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not _mdr.is_email_milestone(timestamp_str) else ""
+         # Regression guard (9638413): kpis must come from the parameter, never an
+         # undefined name; and any subject-build failure must fall back, not abort.
+         # Protocol (2026-12-11): subject must carry the same ACTION headline as
+@@ -69,7 +69,7 @@ def _run_phase_distribute(
+         if _pa.upper().startswith("ACTION:"):
+             _act_headline = _pa.split("|", 1)[0].strip()
+         try:
+-            sub = build_email_subject(
++            sub = _mdr.build_email_subject(
+                 timestamp_str=timestamp_str,
+                 nifty_spot=nifty_spot,
+                 interval_num=interval_num,
+@@ -81,12 +81,12 @@ def _run_phase_distribute(
+                 tech_bundle=tech_bundle,
+                 stock_decisions=stock_decisions,
+                 action_headline=_act_headline,
+-                data_degraded=_is_degraded_source(data_source_label),
++                data_degraded=_mdr._is_degraded_source(data_source_label),
+                 kpis=interval_kpis,
+             )
+         except Exception as _sub_exc:
+             _mdr.log_telemetry("EMAIL_SUBJECT_FALLBACK", f"build_email_subject failed ({_sub_exc}); retrying without KPIs.", level="WARN")
+-            sub = build_email_subject(
++            sub = _mdr.build_email_subject(
+                 timestamp_str=timestamp_str,
+                 nifty_spot=nifty_spot,
+                 interval_num=interval_num,
+@@ -97,7 +97,7 @@ def _run_phase_distribute(
+                 pre_market_audit=pre_market_audit,
+                 tech_bundle=tech_bundle,
+                 stock_decisions=stock_decisions,
+-                data_degraded=_is_degraded_source(data_source_label),
++                data_degraded=_mdr._is_degraded_source(data_source_label),
+             )
+         _mdr.log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
+         # ENH-16 §7.1 Phase 3/5: attach one-minute view only when attach/primary
+@@ -105,8 +105,8 @@ def _run_phase_distribute(
+         _om_attach_path = None
+         _om_primary = False
+         try:
+-            _om_attach_on = bool(_one_minute_attach_enabled and _one_minute_attach_enabled())
+-            _om_primary_on = bool(_one_minute_primary_enabled and _one_minute_primary_enabled())
++            _om_attach_on = bool(_mdr._one_minute_attach_enabled and _mdr._one_minute_attach_enabled())
++            _om_primary_on = bool(_mdr._one_minute_primary_enabled and _mdr._one_minute_primary_enabled())
+         except Exception:
+             _om_attach_on = _om_primary_on = False
+         if one_minute and one_minute.get("ok") and one_minute.get("html_path"):
+@@ -115,7 +115,7 @@ def _run_phase_distribute(
+                 _om_primary = True
+             elif _om_attach_on and one_minute.get("attach"):
+                 _om_attach_path = one_minute["html_path"]
+-        send_milestone_report(
++        _mdr.send_milestone_report(
+             sub, report_md, html_content,
+             attachments=[out_md, out_html],
+             event_alerts=_ev_alerts,
+@@ -133,11 +133,11 @@ def _run_phase_distribute(
+             _rm = _mdr.portfolio.compute_trade_review_metrics(_ledger)
+             _dlog_count = len(_mdr.portfolio.get_decision_logs(limit=500) or [])
+             _digest_notes = [f"Decision log entries replayable this week: {_dlog_count}"]
+-            _digest_md = CanonicalReportAssembler.build_weekly_digest(
++            _digest_md = _mdr.CanonicalReportAssembler.build_weekly_digest(
+                 _ledger, _rm, rule_adherence_notes=_digest_notes,
+             )
+             _digest_html = f"<html><body><pre>{_html_escape.escape(_digest_md)}</pre></body></html>"
+-            send_milestone_report(
++            _mdr.send_milestone_report(
+                 f"SuTrAna Weekly Review — {current_date_str} "
+                 f"(Net ₹{_rm.get('total_net_pnl_inr', 0.0):+,.0f}, {int(_rm.get('n_trades', 0))} trades)",
+                 _digest_md, _digest_html, attachments=[],
+diff --git a/mdr_phases/phase_execute_and_render.py b/mdr_phases/phase_execute_and_render.py
+index cbb4fb7..29ab4eb 100644
+--- a/mdr_phases/phase_execute_and_render.py
++++ b/mdr_phases/phase_execute_and_render.py
+@@ -1,4 +1,5 @@
+ """SA-34 extracted seam: phase_execute_and_render."""
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
+ from typing import Any, Dict
+ 
+ 
+@@ -56,7 +57,7 @@ def _run_phase_execute_and_render(
+     effective_width_scale = df["effective_width_scale"]
+     feedback_md = df["feedback_md"]
+ 
+-    options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _run_phase_options_defense_and_rolls(
++    options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _mdr._run_phase_options_defense_and_rolls(
+         options_legs=options_legs,
+         feedback=feedback,
+         portfolio_greeks=portfolio_greeks,
+@@ -73,7 +74,7 @@ def _run_phase_execute_and_render(
+         feedback_loop=feedback_loop,
+     )
+ 
+-    live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _run_phase_oi_and_snapshot(
++    live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _mdr._run_phase_oi_and_snapshot(
+         chain_data=chain_data,
+         strike_oi_analysis=strike_oi_analysis,
+         mcp_data=mcp_data,
+@@ -94,7 +95,7 @@ def _run_phase_execute_and_render(
+     )
+ 
+     n_vwap_spread = float(nifty_tech.get("vwap_spread_pct", 0.0)) if nifty_tech else 0.0
+-    active_thresholds, stock_decisions, swing_assets, latest_eval, pre_market_audit = _run_phase_stocks_and_morning_reconcile(
++    active_thresholds, stock_decisions, swing_assets, latest_eval, pre_market_audit = _mdr._run_phase_stocks_and_morning_reconcile(
+         current_date_str=current_date_str,
+         timestamp_str=timestamp_str,
+         interval_num=interval_num,
+@@ -123,7 +124,7 @@ def _run_phase_execute_and_render(
+         horizon_feedback_stats,
+         horizon_fb_eval,
+         options_legs,
+-    ) = _run_phase_forecasts_and_paper_horizons(
++    ) = _mdr._run_phase_forecasts_and_paper_horizons(
+         current_date_str=current_date_str,
+         timestamp_str=timestamp_str,
+         interval_num=interval_num,
+@@ -148,7 +149,7 @@ def _run_phase_execute_and_render(
+         data_is_stale=data_is_stale,
+     )
+ 
+-    _run_phase_render_and_dispatch(
++    _mdr._run_phase_render_and_dispatch(
+         timestamp_str=timestamp_str,
+         interval_num=interval_num,
+         nifty_spot=nifty_spot,
+diff --git a/mdr_phases/phase_forecasts_and_paper_horizons.py b/mdr_phases/phase_forecasts_and_paper_horizons.py
+index c4b1b26..94e6204 100644
+--- a/mdr_phases/phase_forecasts_and_paper_horizons.py
++++ b/mdr_phases/phase_forecasts_and_paper_horizons.py
+@@ -1,4 +1,5 @@
+ """SA-34 extracted seam: phase_forecasts_and_paper_horizons."""
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
+ import os
+ import sys
+ from typing import Any, Dict, List, Optional, Tuple
+@@ -90,7 +91,7 @@ def _run_phase_forecasts_and_paper_horizons(
+                 if ols_cal:
+                     latest_forecast["ols_calibration"] = ols_cal
+             except (ValueError, TypeError, KeyError) as _e:
+-                _logger.debug("OLS calibration skipped: %s", _e)
++                _mdr._logger.debug("OLS calibration skipped: %s", _e)
+ 
+             if is_overnight_prod:
+                 try:
+@@ -258,7 +259,7 @@ def _run_phase_forecasts_and_paper_horizons(
+                             f"₹{_cr.get('excess_expectancy_inr', 0.0):+,.2f} (n={_cr.get('sample_count')})",
+                         )
+             except Exception as _cmp_exc:
+-                _logger.debug("WP-G baseline comparison skipped: %s", _cmp_exc)
++                _mdr._logger.debug("WP-G baseline comparison skipped: %s", _cmp_exc)
+             for _psig in horizon_fb_eval.get("promotion_signals", []):
+                 _mdr.log_telemetry("HORIZON_PROMOTION_READY", _psig["reason"], level="WARN")
+                 if os.getenv("ENABLE_AUTO_PROMOTION", "false").lower() in ("true", "1", "yes") and "--test" not in sys.argv:
+diff --git a/mdr_phases/phase_ingest.py b/mdr_phases/phase_ingest.py
+index 5bfb0ec..b560aaf 100644
+--- a/mdr_phases/phase_ingest.py
++++ b/mdr_phases/phase_ingest.py
+@@ -1,8 +1,8 @@
+ """SA-34 extracted seam: phase_ingest."""
+-import datetime
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
++from datetime import datetime
+ import sys
+ from typing import Any, Dict, Optional
+-_run_phase_ingest
+ 
+ 
+ def _run_phase_ingest(
+@@ -22,34 +22,34 @@ def _run_phase_ingest(
+         # within 120s today; anything else still refreshes as before.
+         _bridge_fresh = False
+         try:
+-            _snap = read_mcp_bridge_data(max_age_sec=None) or {}
++            _snap = _mdr.read_mcp_bridge_data(max_age_sec=None) or {}
+             _sec_ts = (_snap.get("section_timestamps") or {}).get("indices") \
+                 or _snap.get("timestamp", "")
+             _sec_dt = datetime.fromisoformat(str(_sec_ts))
+             if _sec_dt.tzinfo is None:
+-                _sec_dt = _sec_dt.replace(tzinfo=IST_OFFSET)
++                _sec_dt = _sec_dt.replace(tzinfo=_mdr.IST_OFFSET)
+             _bridge_fresh = (
+                 _sec_dt.date() == _mdr.get_ist_now().date()
+                 and 0 <= (_mdr.get_ist_now() - _sec_dt).total_seconds() < 120)
+         except (ValueError, TypeError, AttributeError) as _fresh_e:
+-            _logger.debug("JIT bridge freshness probe skipped: %s", _fresh_e)
++            _mdr._logger.debug("JIT bridge freshness probe skipped: %s", _fresh_e)
+         if _bridge_fresh:
+             _mdr.log_telemetry("MCP_JIT", "Bridge indices fresh (<120s from pre-fetch); skipping JIT refresh to protect milestone timing.")
+         else:
+             _mdr.log_telemetry("MCP_JIT", f"Triggering Just-in-Time (JIT) live tick ingest at interval execution time {timestamp_str}...")
+             try:
+-                refresh_mcp_bridge()
++                _mdr.refresh_mcp_bridge()
+             except (OSError, ValueError, RuntimeError) as e:
+                 _mdr.log_telemetry("MCP_JIT", f"JIT refresh non-blocking warning: {e}", level="WARN")
+ 
+-    mcp_data = get_spot_indices_impl(logger=_mdr.log_telemetry)
++    mcp_data = _mdr.get_spot_indices_impl(logger=_mdr.log_telemetry)
+     if nifty_spot is None:
+         nifty_spot = mcp_data.get("nifty_50")
+     if banknifty_spot is None:
+         banknifty_spot = mcp_data.get("bank_nifty")
+ 
+     if nifty_spot is None or banknifty_spot is None:
+-        bridge_snap = read_mcp_bridge_data(max_age_sec=86400 * 30) or {}
++        bridge_snap = _mdr.read_mcp_bridge_data(max_age_sec=86400 * 30) or {}
+         if nifty_spot is None:
+             nifty_spot = float(bridge_snap.get("nifty_50") or 0.0)
+         if banknifty_spot is None:
+@@ -72,8 +72,8 @@ def _run_phase_ingest(
+     else:
+         data_source_label = mcp_source_label
+ 
+-    _mdr.log_telemetry("EXECUTION_START", f"Interval #{interval_num}/{DAY_INTERVAL_TOTAL} ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
+-    is_trading_day, session_desc = evaluate_market_calendar(_mdr.get_ist_now())
++    _mdr.log_telemetry("EXECUTION_START", f"Interval #{interval_num}/{_mdr.DAY_INTERVAL_TOTAL} ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
++    is_trading_day, session_desc = _mdr.evaluate_market_calendar(_mdr.get_ist_now())
+ 
+     options_legs = _mdr.portfolio.get_options_legs()
+     heavyweights = _mdr.portfolio.get_heavyweights()
+diff --git a/mdr_phases/phase_mark_options.py b/mdr_phases/phase_mark_options.py
+index edbad75..2a2da96 100644
+--- a/mdr_phases/phase_mark_options.py
++++ b/mdr_phases/phase_mark_options.py
+@@ -1,5 +1,6 @@
+ """SA-34 extracted seam: phase_mark_options."""
+-import datetime
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
++from datetime import datetime
+ import os
+ from typing import Any, Dict, List
+ 
+@@ -41,7 +42,7 @@ def _run_phase_mark_options(
+                     _name_counts[_r.get("name", "")] = _name_counts.get(_r.get("name", ""), 0) + 1
+                 for leg in active_rows:
+                     l_name, l_inst = leg.get("name", ""), leg.get("instrument_id", "")
+-                    found_quote = _select_option_quote(mcp_options, leg, _name_counts)
++                    found_quote = _mdr._select_option_quote(mcp_options, leg, _name_counts)
+                     if found_quote is not None:
+                         c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
+                         p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
+@@ -49,8 +50,8 @@ def _run_phase_mark_options(
+                             # SA-09: a bridge quote tagged BLACK_SCHOLES_THEORETICAL is a
+                             # modelled premium (secondary-index fallback) -- persist THAT
+                             # tag, never dress it up as a live Kite quote.
+-                            _qsrc = str(found_quote.get("source") or QUOTE_SOURCE_BRIDGE) if isinstance(found_quote, dict) else QUOTE_SOURCE_BRIDGE
+-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, _qsrc, l_name, leg.get("entered_at", "")))
++                            _qsrc = str(found_quote.get("source") or _mdr.QUOTE_SOURCE_BRIDGE) if isinstance(found_quote, dict) else _mdr.QUOTE_SOURCE_BRIDGE
++                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, _qsrc, l_name, leg.get("entered_at", "")))
+                             updated_count += 1
+                     else:
+                         missing_legs.append(leg)
+@@ -61,7 +62,7 @@ def _run_phase_mark_options(
+                     direct_quotes = {}
+                     if inst_list:
+                         try:
+-                            direct_quotes = query_kite_remote_mcp(inst_list, timeout=6)
++                            direct_quotes = _mdr.query_kite_remote_mcp(inst_list, timeout=6)
+                         except (OSError, ValueError, RuntimeError):
+                             direct_quotes = {}
+                     for leg in missing_legs:
+@@ -69,7 +70,7 @@ def _run_phase_mark_options(
+                         c_prem = direct_quotes.get(l_inst) if l_inst else None
+                         if c_prem is not None:
+                             p_prem = float(leg.get("curr_prem") or c_prem)
+-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, QUOTE_SOURCE_DIRECT, l_name, leg.get("entered_at", "")))
++                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, _mdr.QUOTE_SOURCE_DIRECT, l_name, leg.get("entered_at", "")))
+                             updated_count += 1
+                         elif OptionGreeksEngine is not None:
+                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
+@@ -83,7 +84,7 @@ def _run_phase_mark_options(
+                             p_prem = float(leg.get("curr_prem") or bs_prem)
+                             # SA-09: theoretical premium — persist the provenance tag on
+                             # the leg row itself (in addition to the WARN log below).
+-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, QUOTE_SOURCE_THEORETICAL, l_name, leg.get("entered_at", "")))
++                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, _mdr.QUOTE_SOURCE_THEORETICAL, l_name, leg.get("entered_at", "")))
+                             updated_count += 1
+                             bsm_fallback_legs.append(l_name)
+                 _conn.commit()
+@@ -106,7 +107,7 @@ def _run_phase_mark_options(
+     _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= _fno_exp_min)]
+     if _expiring_now:
+         try:
+-            for _d, _per in _load_settlement_file().items():
++            for _d, _per in _mdr._load_settlement_file().items():
+                 for _u, _px in _per.items():
+                     _mdr.portfolio.record_expiry_settlement(_d, _u, _px, 'MANUAL_PUBLISHED_FILE', 'FINAL')
+             _oc = _official_close_time(_today_iso)
+@@ -114,8 +115,8 @@ def _run_phase_mark_options(
+             _settled = _mdr.portfolio.settle_expiring_options(
+                 nifty_spot=nifty_spot, banknifty_spot=banknifty_spot, session_date=_today_iso,
+                 is_post_close=(_now_hhmm >= _oc_min or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
+-                settlement_prices=_parse_settlement_prices(),
+-                data_ok=not _is_degraded_source(mcp_data.get("source")),
++                settlement_prices=_mdr._parse_settlement_prices(),
++                data_ok=not _mdr._is_degraded_source(mcp_data.get("source")),
+             )
+             for _p in getattr(_mdr.portfolio, "last_settlement_pending", []) or []:
+                 _mdr.log_telemetry(
+@@ -123,7 +124,7 @@ def _run_phase_mark_options(
+                     f"{_p['leg_name']} (expiry {_p['expiry_date']}) NOT booked: {_p['reason']}. Supply the published final settlement price with --settlement-price {_p['underlying']}=<value>.",
+                     level="WARN",
+                 )
+-                dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
++                _mdr.dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
+             for _s in _settled:
+                 if _s.get("settlement_source") == "CLOSING_PRICE_PROVISIONAL":
+                     _mdr.log_telemetry("EXPIRY_SETTLEMENT_WARN", f"Provisional settlement price used for {_s['leg_name']}: {_s['settlement_price']} (closing price, not VWAP settlement), flagged CLOSING_PRICE_PROVISIONAL", level="WARN")
+diff --git a/mdr_phases/phase_mark_stocks.py b/mdr_phases/phase_mark_stocks.py
+index e549697..700f7b8 100644
+--- a/mdr_phases/phase_mark_stocks.py
++++ b/mdr_phases/phase_mark_stocks.py
+@@ -1,7 +1,7 @@
+ """SA-34 extracted seam: phase_mark_stocks."""
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
+ import sys
+ from typing import Any, Dict, List
+-_run_phase_mark_stocks
+ 
+ 
+ def _run_phase_mark_stocks(
+@@ -21,7 +21,7 @@ def _run_phase_mark_stocks(
+     for _ticker in sorted(_all_tickers):
+         _ltp = mcp_stocks.get(_ticker)
+         if _ltp is None:
+-            _ltp = fetch_stock_ltp(_ticker)
++            _ltp = _mdr.fetch_stock_ltp(_ticker)
+         if _ltp is not None:
+             try:
+                 _mdr.portfolio.update_spot(_ticker, _ltp)
+diff --git a/mdr_phases/phase_oi_and_snapshot.py b/mdr_phases/phase_oi_and_snapshot.py
+index e1d2d8b..d4f549a 100644
+--- a/mdr_phases/phase_oi_and_snapshot.py
++++ b/mdr_phases/phase_oi_and_snapshot.py
+@@ -1,5 +1,5 @@
+ """SA-34 extracted seam: phase_oi_and_snapshot."""
+-import datetime
++from datetime import datetime
+ import logging
+ from typing import Any, Dict, List, Optional, Tuple
+ 
+diff --git a/mdr_phases/phase_render_and_dispatch.py b/mdr_phases/phase_render_and_dispatch.py
+index 3badf28..268aff4 100644
+--- a/mdr_phases/phase_render_and_dispatch.py
++++ b/mdr_phases/phase_render_and_dispatch.py
+@@ -1,4 +1,5 @@
+ """SA-34 extracted seam: phase_render_and_dispatch."""
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
+ import json
+ import os
+ from typing import Any, Dict, List, Optional
+@@ -59,7 +60,7 @@ def _run_phase_render_and_dispatch(
+                 f"(dropped_invalid={_dropped_wf})",
+             )
+         except Exception as _wf_exc:
+-            _logger.debug("WP-C walk-forward skipped: %s", _wf_exc)
++            _mdr._logger.debug("WP-C walk-forward skipped: %s", _wf_exc)
+             _dist_wf = None
+     _gov_sc = ForecastEngine.build_governance_scorecard(
+         dist_backtest=_dist_wf, horizon_stats=horizon_feedback_stats
+@@ -79,7 +80,7 @@ def _run_phase_render_and_dispatch(
+     except (ImportError, OSError, ValueError, TypeError):
+         _settlement_ctx = None
+     try:
+-        report_md, push_alert = CanonicalReportAssembler.assemble_report(
++        report_md, push_alert = _mdr.CanonicalReportAssembler.assemble_report(
+             timestamp_str=timestamp_str,
+             interval_num=interval_num,
+             nifty_spot=nifty_spot,
+@@ -113,7 +114,7 @@ def _run_phase_render_and_dispatch(
+         _mdr.log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
+         short_note = base_push_note[:80]
+         try:
+-            report_md, push_alert = CanonicalReportAssembler.assemble_report(
++            report_md, push_alert = _mdr.CanonicalReportAssembler.assemble_report(
+                 timestamp_str=timestamp_str,
+                 interval_num=interval_num,
+                 nifty_spot=nifty_spot,
+@@ -138,7 +139,7 @@ def _run_phase_render_and_dispatch(
+             )
+         except AssertionError as _ae2:
+             _mdr.log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
+-            report_md, push_alert = CanonicalReportAssembler.assemble_report(
++            report_md, push_alert = _mdr.CanonicalReportAssembler.assemble_report(
+                 timestamp_str=timestamp_str,
+                 interval_num=interval_num,
+                 nifty_spot=nifty_spot,
+@@ -162,7 +163,7 @@ def _run_phase_render_and_dispatch(
+                 realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str)
+             )
+ 
+-    analyst = LLMMarketAnalyst(logger=_mdr.log_telemetry)
++    analyst = _mdr.LLMMarketAnalyst(logger=_mdr.log_telemetry)
+     llm_commentary = analyst.synthesize_interval(
+         report_md,
+         timestamp_str,
+@@ -170,8 +171,8 @@ def _run_phase_render_and_dispatch(
+     )
+     report_md = report_md + llm_commentary
+ 
+-    daily_dir = get_or_create_daily_output_dir()
+-    time_tag = get_24h_time_tag(timestamp_str)
++    daily_dir = _mdr.get_or_create_daily_output_dir()
++    time_tag = _mdr.get_24h_time_tag(timestamp_str)
+     out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
+     out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
+     out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
+@@ -184,16 +185,16 @@ def _run_phase_render_and_dispatch(
+     with open("current_interval.md", "w", encoding="utf-8") as f:
+         f.write(report_md)
+ 
+-    _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(options_legs)
+-    _, swing_sum = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
+-    _, heavy_sum = CanonicalReportAssembler.build_heavyweights_table(heavyweights)
++    _, opt_sum = _mdr.CanonicalReportAssembler.build_options_matrix_table(options_legs)
++    _, swing_sum = _mdr.CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
++    _, heavy_sum = _mdr.CanonicalReportAssembler.build_heavyweights_table(heavyweights)
+ 
+-    n_g = CanonicalReportAssembler.format_index_gap_strings(nifty_spot, nifty_ohlc)
++    n_g = _mdr.CanonicalReportAssembler.format_index_gap_strings(nifty_spot, nifty_ohlc)
+     n_open = n_g["open_val"]
+     n_move_open_pts, n_move_open_pct = n_g["open_diff"], n_g["open_diff_pct"]
+     n_change_str, n_open_str = n_g["change_str"], n_g["open_str"]
+ 
+-    bn_g = CanonicalReportAssembler.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
++    bn_g = _mdr.CanonicalReportAssembler.format_index_gap_strings(banknifty_spot, banknifty_ohlc)
+     bn_open = bn_g["open_val"]
+     bn_move_open_pts, bn_move_open_pct = bn_g["open_diff"], bn_g["open_diff_pct"]
+     bn_change_str, bn_open_str = bn_g["change_str"], bn_g["open_str"]
+@@ -225,7 +226,7 @@ def _run_phase_render_and_dispatch(
+     interval_kpis = {
+         "timestamp": timestamp_str,
+         "interval_num": interval_num,
+-        "session_date": now_ist().strftime("%A, %d-%B-%Y"),
++        "session_date": _mdr.now_ist().strftime("%A, %d-%B-%Y"),
+         "nifty_spot": nifty_spot,
+         "nifty_open": n_open,
+         "nifty_change": n_change_str,
+@@ -294,9 +295,9 @@ def _run_phase_render_and_dispatch(
+         "pre_market_audit": pre_market_audit,
+         "paper_horizon_book": paper_horizon_legs,
+         "horizon_feedback_stats": horizon_feedback_stats,
+-        "updated_at": now_ist().strftime("%Y-%m-%d %H:%M:%S")
++        "updated_at": _mdr.now_ist().strftime("%Y-%m-%d %H:%M:%S")
+     }
+-    atomic_write_json(out_json, interval_kpis)
++    _mdr.atomic_write_json(out_json, interval_kpis)
+     size_json = round(os.path.getsize(out_json) / 1024, 1)
+     _mdr.log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
+ 
+@@ -310,9 +311,9 @@ def _run_phase_render_and_dispatch(
+     if prev_kpis and isinstance(prev_kpis, dict):
+         interval_kpis.setdefault("prev_kpis", prev_kpis)
+ 
+-    atomic_write_json("current_interval.json", interval_kpis)
++    _mdr.atomic_write_json("current_interval.json", interval_kpis)
+ 
+-    html_content = convert_report_markdown_to_html(
++    html_content = _mdr.convert_report_markdown_to_html(
+         report_md,
+         filename_hint=f"{timestamp_str} Report",
+         kpis=interval_kpis,
+@@ -330,9 +331,9 @@ def _run_phase_render_and_dispatch(
+     # ENH-16 §7.1 Phase 1: shadow one-minute generation. Production artifacts
+     # above are already persisted, so a failure here can never block dispatch.
+     _one_minute_result = None
+-    if _one_minute_generate is not None:
++    if _mdr._one_minute_generate is not None:
+         try:
+-            _one_minute_result = _one_minute_generate(daily_dir)
++            _one_minute_result = _mdr._one_minute_generate(daily_dir)
+             if _one_minute_result.get("ok"):
+                 _mdr.log_telemetry(
+                     "ONE_MINUTE_VIEW",
+@@ -356,9 +357,9 @@ def _run_phase_render_and_dispatch(
+             actions_list=[{"push_alert": push_alert}],
+         )
+     except (ValueError, TypeError, OSError) as _dle:
+-        _logger.debug("decision_log skipped: %s", _dle)
++        _mdr._logger.debug("decision_log skipped: %s", _dle)
+ 
+-    _run_phase_distribute(
++    _mdr._run_phase_distribute(
+         timestamp_str=timestamp_str,
+         interval_num=interval_num,
+         nifty_spot=nifty_spot,
+@@ -463,7 +464,7 @@ def _run_phase_derivatives_and_feedback(
+     from stock_action_engine import stock_action_engine
+ 
+     current_date_str = _mdr.get_ist_now().strftime("%Y-%m-%d")
+-    time_tag = get_24h_time_tag(timestamp_str)
++    time_tag = _mdr.get_24h_time_tag(timestamp_str)
+ 
+     nifty_fut_val = mcp_data.get("nifty_fut", round(nifty_spot + 35.0, 2))
+     bn_fut_val = mcp_data.get("banknifty_fut", round(banknifty_spot + 110.0, 2))
+@@ -497,8 +498,8 @@ def _run_phase_derivatives_and_feedback(
+         "tech_bias": (tech_bundle.get("nifty") or {}).get("bias_badge", "NEUTRAL")
+     }
+ 
+-    _, opt_sum_pre = CanonicalReportAssembler.build_options_matrix_table(options_legs)
+-    _, swing_sum_pre = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
++    _, opt_sum_pre = _mdr.CanonicalReportAssembler.build_options_matrix_table(options_legs)
++    _, swing_sum_pre = _mdr.CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
+     hist_closes = []
+     try:
+         hist_closes = _mdr.portfolio.get_historical_nifty_closes(limit=180)
+@@ -517,9 +518,9 @@ def _run_phase_derivatives_and_feedback(
+                 try:
+                     _mdr.portfolio.backfill_daily_market_snapshots(bhav_bars)
+                 except Exception as _bfe:
+-                    _logger.debug("bhavcopy persistence skipped: %s", _bfe)
++                    _mdr._logger.debug("bhavcopy persistence skipped: %s", _bfe)
+         except (ImportError, ValueError, TypeError, OSError) as _e:
+-            _logger.debug("bhavcopy history seed skipped: %s", _e)
++            _mdr._logger.debug("bhavcopy history seed skipped: %s", _e)
+     if not hist_closes or hist_closes[-1] != nifty_spot:
+         hist_closes.append(float(nifty_spot))
+ 
+@@ -568,7 +569,7 @@ def _run_phase_derivatives_and_feedback(
+         )
+     except (ValueError, TypeError, KeyError, OSError) as _vce:
+         _vix_hist = []
+-        _logger.debug("WP-B volatility_context skipped: %s", _vce)
++        _mdr._logger.debug("WP-B volatility_context skipped: %s", _vce)
+     if live_vix_val is not None:
+         try:
+             macro_vix_regime = derivatives_engine.evaluate_macro_regime(india_vix=live_vix_val, vix_history=_vix_hist)
+@@ -580,7 +581,7 @@ def _run_phase_derivatives_and_feedback(
+                 level="INFO",
+             )
+         except (ValueError, TypeError, KeyError) as _e:
+-            _logger.debug("macro VIX regime eval skipped: %s", _e)
++            _mdr._logger.debug("macro VIX regime eval skipped: %s", _e)
+     feedback["self_healing"] = self_healing
+     if self_healing.get("reasons"):
+         _mdr.log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(self_healing["reasons"]))
+diff --git a/mdr_phases/phase_stocks_and_morning_reconcile.py b/mdr_phases/phase_stocks_and_morning_reconcile.py
+index 84be611..2540248 100644
+--- a/mdr_phases/phase_stocks_and_morning_reconcile.py
++++ b/mdr_phases/phase_stocks_and_morning_reconcile.py
+@@ -1,5 +1,6 @@
+ """SA-34 extracted seam: phase_stocks_and_morning_reconcile."""
+-import datetime
++import mobile_desktop_runner as _mdr  # circular facade; resolved lazily at call time
++from datetime import datetime
+ import sys
+ from typing import Any, Dict, List, Optional, Tuple
+ 
+@@ -66,7 +67,7 @@ def _run_phase_stocks_and_morning_reconcile(
+     # without re-parsing markdown (ENH-17: expose risk_bucket via KPI dict)
+     if stock_decisions:
+         for _d in stock_decisions:
+-            _d["risk_bucket"] = classify_risk(_d).name
++            _d["risk_bucket"] = _mdr.classify_risk(_d).name
+ 
+     if stock_decisions and not mcp_data.get("stock_derivatives") and not mcp_data.get("stocks_ltp"):
+         _mdr.log_telemetry("SELF_AUDIT_WARN", "STOCK_FNO derivatives map is empty while stock_decisions contains active tickers.", level="WARN")
+diff --git a/mobile_desktop_runner.py b/mobile_desktop_runner.py
+index a1c9343..39315fe 100644
+--- a/mobile_desktop_runner.py
++++ b/mobile_desktop_runner.py
+@@ -2628,7 +2628,7 @@ def run_scheduler_loop():
+             seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
+ 
+             _now_min = now_ist.hour * 60 + now_ist.minute
+-            if not is_trading_day:
++            if not trading_day:
+                 status_tag = "CLOSED_STANDBY"
+             elif _now_min < 9 * 60 + 2:
+                 status_tag = "PRE_OPEN"
+@@ -2656,7 +2656,7 @@ def run_scheduler_loop():
+                 # forecast engine never starts from an overnight-stale snapshot.
+                 # Intraday-hours only: after 04:30 PM the 08:45 PM pre-warm (~20:43)
+                 # is the refresh point; evening proactive refreshes are wasted MCP calls.
+-                if is_trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
++                if trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
+                     try:
+                         bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
+                         if bridge_data is None:
+@@ -2677,7 +2677,7 @@ def run_scheduler_loop():
+                 # 12:15 slot entirely (the latch runs after this branch). Past
+                 # the point of fit, skip straight to the capped countdown; the
+                 # in-interval ingest uses the bridge as-is (JIT freshness rule).
+-                if is_trading_day and bridge_refreshed_for != next_dt:
++                if trading_day and bridge_refreshed_for != next_dt:
+                     bridge_refreshed_for = next_dt
+                     if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
+                         log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
+@@ -3030,14 +3030,3 @@ def main():
+ 
+ if __name__ == "__main__":
+     main()
+-
+-from mdr_phases.phase_derivatives_and_feedback import (
+-)
+-
+-
+-from mdr_phases.phase_execute_and_render import (
+-)
+-
+-
+-from mdr_phases.phase_execute_and_render import (
+-)
+\ No newline at end of file

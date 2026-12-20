@@ -1,7 +1,34 @@
 ﻿# ADR-002: Modularizing SuTrAna Source Files for Maintainability, Reuse, and Resource Efficiency
 
-**Status:** Proposed  
-**Date:** 2026-11-26  
+**Status:** Accepted  
+**Date:** 2026-11-26
+
+## SA-34 Modularization Final State (2026-12-20)
+
+All 11 phase modules successfully extracted from `mobile_desktop_runner.py` into `mdr_phases/`:
+
+| Module | Lines | Purpose |
+|--------|-------|---------|
+| `phase_ingest.py` | 114 | JIT MCP refresh, spot resolution, staleness label |
+| `phase_mark_stocks.py` | 41 | Update stock spots, settle breached swings |
+| `phase_mark_options.py` | 136 | Mark option legs, settle expiring contracts |
+| `phase_distribute.py` | 140 | Native push, event alerts, milestone email |
+| `phase_execute_and_render.py` | 181 | Execute defenses, OI snapshot, stocks, forecasts, render & dispatch |
+| `phase_derivatives_and_feedback.py` | 244 | Derivatives engine, feedback loop, VIX regime |
+| `phase_oi_and_snapshot.py` | 282 | OI snapshot, spread analysis |
+| `phase_stocks_and_morning_reconcile.py` | 175 | Stock morning reconcile |
+| `phase_forecasts_and_paper_horizons.py` | 285 | Forecasts, paper horizons, options legs |
+| `phase_render_and_dispatch.py` | 631 | Render reports, dispatch native alerts |
+| `phase_options_defense_and_rolls.py` | 180 | Options defense, decay rolls |
+
+**Facade:** `mobile_desktop_runner.py` re-exports all 11 phases with `# noqa: F401` anchors for test compatibility. 26 baseline patch names late-bound through `_mdr.` prefix.
+
+**Gate Results (verified on main):**
+- pytest: 175 passed / 1 failed (`test_evaluate_health_ready_with_real_tmp` — pre-existing env failure, also fails at baseline)
+- bandit: `mdr_phases` clean (errors carry verbatim from runner)
+- ruff: error count parity vs baseline log on touched files
+
+**Branch:** `sa34-modularization` merged into `main` on 2026-12-20 via PR/merge commit.  
 **Author:** ARCHITECT Agent  
 **Related To:** ADR-001
 

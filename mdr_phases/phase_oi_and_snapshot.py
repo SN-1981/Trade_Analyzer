@@ -1,5 +1,5 @@
 """SA-34 extracted seam: phase_oi_and_snapshot."""
-import datetime
+from datetime import datetime
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 

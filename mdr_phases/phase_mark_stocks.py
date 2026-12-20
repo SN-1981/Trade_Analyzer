@@ -1,9 +1,6 @@
 """SA-34 extracted seam: phase_mark_stocks."""
 import sys
 from typing import Any, Dict, List
-_run_phase_mark_stocks
-
-
 def _run_phase_mark_stocks(
     heavyweights: List[Dict[str, Any]],
     swing_assets: List[Dict[str, Any]],
