@@ -13,7 +13,15 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
-from exchange_specs import roll_threshold_nifty, roll_threshold_banknifty  # SA-43: thresholds from shared config
+
+# SA-43: roll thresholds from shared config (exchange_specs)
+try:
+    from exchange_specs import roll_threshold_nifty as _rtn, roll_threshold_banknifty as _rtnbn  # type: ignore
+except ImportError:  # pragma: no cover - legacy baseline
+    _rtn = 125.0   # default: 125-point Nifty buffer
+    _rtnbn = 350.0  # default: 350-point BN buffer
+roll_threshold_nifty = _rtn  # noqa: F811 re-assign after try/except
+roll_threshold_banknifty = _rtnbn  # noqa: F811 re-assign after try/except
 
 from ist_clock import now_ist  # sweep: single IST clock
 

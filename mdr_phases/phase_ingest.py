@@ -69,7 +69,6 @@ class IngestOutput:
     # Context-reference fields (populated by caller, not set inside function):
     # ctx.get_ist_now, ctx.read_mcp_bridge_data, ctx.get_spot_indices_impl,
     # ctx.evaluate_market_calendar, ctx.portfolio, ctx.logger, ctx.argv
-EOF
 
 
 def _run_phase_ingest(

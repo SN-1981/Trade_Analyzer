@@ -167,7 +167,113 @@ def save_executed_milestones(date_str: str, executed: set) -> bool:
     # atomic_write_json retries with exponential backoff and emits STATE_WRITE_RETRY/STATE_WRITE_FAILED
     return atomic_write_json(p, data)
 
-# --- V-62: critical interval tags that must run even if missed on restart
+# --- V-62: state file for executed milestones
+STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
+os.makedirs(STATE_DIR, exist_ok=True)
+
+def _state_file_for(date_str: str) -> str:
+    return os.path.join(STATE_DIR, f"executed_milestones_{date_str}.json")
+
+def load_executed_milestones(date_str: str) -> set:
+    """Load previously executed milestone tags for a given date."""
+    p = _state_file_for(date_str)
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return set(data.get("executed", []))
+        except Exception:
+            return set()
+    return set()
+
+def save_executed_milestones(date_str: str, executed: set) -> bool:
+    """Atomically save executed milestone tags for a given date.
+
+    Returns True on success, False on failure (logs error, does not raise).
+    Retries up to 3 times with backoff to survive transient OneDrive locks.
+    Delegates to the shared ``atomic_write_json`` helper (state_io.py).
+    """
+    p = _state_file_for(date_str)
+    data = {"executed": sorted(executed), "updated": now_ist().isoformat()}
+    # atomic_write_json retries with exponential backoff and emits STATE_WRITE_RETRY/STATE_WRITE_FAILED
+    return atomic_write_json(p, data)
+
+# --- SA-44: idempotency outbox ---
+# Each interval gets a stable idempotency key (trading_date, interval_id, report_version).
+# The outbox records delivery state so that retry never duplicates notifications.
+
+def _idempotency_key(trading_date: str, interval_id: int, report_version: str = "1.0") -> str:
+    """Generate stable idempotency key for an interval.
+
+    Format: "{trading_date}|{interval_id}|{report_version}"
+    Example: "2026-12-16|3|1.0"
+    """
+    return f"{trading_date}|{interval_id}|{report_version}"
+
+def _load_outbox(date_str: str) -> Dict[str, Dict[str, Any]]:
+    """Load outbox records for a given date.
+
+    Returns dict keyed by idempotency key, each value is:
+    {"state": "PENDING"|"SENT"|"RETRYABLE_FAILURE"|"PERMANENT_FAILURE",
+     "attempt": int, "provider_message_id": str|None, "error": str|None}
+    """
+    p = os.path.join(STATE_DIR, f"outbox_{date_str}.json")
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def _save_outbox(date_str: str, outbox: Dict[str, Dict[str, Any]]) -> bool:
+    """Atomically save outbox records for a given date."""
+    p = os.path.join(STATE_DIR, f"outbox_{date_str}.json")
+    data = {k: {"state": v["state"], "attempt": v.get("attempt", 0),
+                  "provider_message_id": v.get("provider_message_id"),
+                  "error": v.get("error")} for k, v in outbox.items()}
+    try:
+        atomic_write_json(p, data)
+        return True
+    except Exception as e:
+        _logger.exception("Failed to save outbox for %s", date_str)
+        return False
+
+def _run_interval_with_outbox(trading_date: str, interval_id: int,
+                               dispatch_fn, *dispatch_args, **dispatch_kwargs) -> None:
+    """Run a single interval with idempotent outbox tracking.
+
+    Steps:
+    1. Generate idempotency key.
+    2. If outbox already SENT/PERMANENT_FAILURE -> skip dispatch.
+    3. Otherwise set state PENDING, call dispatch_fn, then update state.
+    4. Save outbox state atomically.
+    """
+    key = _idempotency_key(trading_date, interval_id)
+    outbox = _load_outbox(trading_date)
+    if key in outbox:
+        state = outbox[key].get("state", "PENDING")
+        if state in ("SENT", "PERMANENT_FAILURE"):
+            # Already delivered or permanently failed; skip dispatch.
+            return
+    # Set PENDING before dispatch so a crash before dispatch is safely retryable.
+    outbox[key] = {"state": "PENDING", "attempt": outbox.get(key, {}).get("attempt", 0) + 1,
+                   "provider_message_id": None, "error": None}
+    _save_outbox(trading_date, outbox)
+    try:
+        dispatch_fn(*dispatch_args, **dispatch_kwargs)
+        # Dispatch succeeded.
+        outbox[key]["state"] = "SENT"
+        outbox[key]["provider_message_id"] = dispatch_native_alert.__name__
+        outbox[key]["error"] = None
+    except Exception as e:
+        # Dispatch failed; increment attempt count, record error.
+        outbox[key]["state"] = "RETRYABLE_FAILURE" if outbox[key]["attempt"] < 3 else "PERMANENT_FAILURE"
+        outbox[key]["attempt"] = outbox[key].get("attempt", 0) + 1
+        outbox[key]["error"] = str(e)
+    _save_outbox(trading_date, outbox)
+
+# --- SA-44: critical interval tags that must run even if missed on restart
 CRITICAL_TAGS = {
     "04:30 PM",   # post-market settlement
     "08:45 PM",   # overnight macro / next-day forecast
@@ -2537,7 +2643,7 @@ def run_scheduler_loop():
                                 if trigger_minutes < now_minutes:
                                     log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
                                     try:
-                                        run_interval(idx, tag)
+                                        _run_interval_with_outbox(today_str, idx, run_interval, idx, tag)
                                         executed_today.add(tag)
                                         save_executed_milestones(today_str, executed_today)
                                         log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
@@ -2599,7 +2705,7 @@ def run_scheduler_loop():
                     if (now_minutes >= trigger_minutes and tag not in executed_today) and is_runnable_milestone(tag):
                         log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
                         try:
-                            run_interval(idx, tag)
+                            _run_interval_with_outbox(today_str, idx, run_interval, idx, tag)
                             executed_today.add(tag)
                             save_executed_milestones(today_str, executed_today)
                             consecutive_failures = 0
@@ -3016,7 +3122,7 @@ def main():
             refresh_mcp_bridge()
         else:
             log_telemetry("MCP_BRIDGE", f"Skipping live bridge refresh (Exchange Closed: {session_desc}). Prior closing settlement tape active.")
-        run_interval(target_idx, target_tag)
+        _run_interval_with_outbox(ist_now.strftime("%Y-%m-%d"), target_idx, run_interval, target_idx, target_tag)
         log_telemetry("TEST_MODE", f"Diagnostic interval ({target_tag}) completed successfully.", level="SUCCESS")
         sys.exit(0)
 
@@ -3030,14 +3136,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-from mdr_phases.phase_derivatives_and_feedback import (
-)
-
-
-from mdr_phases.phase_execute_and_render import (
-)
-
-
-from mdr_phases.phase_execute_and_render import (
-)

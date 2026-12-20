@@ -1,7 +1,8 @@
 """SA-19: hermetic tests for health_watchdog (evaluate_health / tick semantics).
 No network, no real DB: temp paths + monkeypatched evaluate_health."""
-import json
+import json, time
 import os
+from datetime import datetime, timezone
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -23,9 +24,37 @@ def test_evaluate_health_ready_with_real_tmp(tmp_path):
     db = tmp_path / "t.db"
     db.write_bytes(b"")  # sqlite can open an empty file lazily; SELECT 1 works
     bridge = tmp_path / "mcp_live_feed.json"
+    interval = tmp_path / "current_interval.json"
+    # Include freshness timestamps so bridge/file are NOT stale:
+    # feed_fresh checks bridge timestamp age <= 900s; interval_fresh checks interval age <= 1800s
+    import time, json, datetime
+    now = datetime.now(timezone.utc)
+    with open(bridge, "w", encoding="utf-8") as bf:
+        json.dump({
+            "timestamp": now.isoformat(),
+            "feed_fresh": True,
+            "interval_fresh": True,
+        }, bf)
+    with open(interval, "w", encoding="utf-8") as ifl:
+        json.dump({
+            "updated_at": now.isoformat(),
+        }, ifl)
+    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge))
+    assert h["ready"] is True and h["checks"]["db"] is True and h["checks"]["bridge"] is True and h["checks"]["feed_fresh"] is True and h["checks"]["interval_fresh"] is True
+
+
+def test_evaluate_health_stale_bridge_tmp(tmp_path):
+    """Stale bridge file ({} without timestamps) correctly fails feed/interval freshness."""
+    db = tmp_path / "t.db"
+    db.write_bytes(b"")
+    bridge = tmp_path / "mcp_live_feed.json"
     bridge.write_text("{}", encoding="utf-8")
     h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge))
-    assert h["ready"] is True and h["checks"]["db"] is True and h["checks"]["bridge"] is True
+    assert h["ready"] is False
+    assert h["checks"]["db"] is True
+    assert h["checks"]["bridge"] is False
+    assert h["checks"]["feed_fresh"] is False
+    assert h["checks"]["interval_fresh"] is False
 
 
 def test_evaluate_health_unready_missing_bridge(tmp_path):
