@@ -638,11 +638,13 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
                           push_text: str = "", extra_text: str = "", history_path: Optional[str] = None) -> str:
     """Build the priority-layer HTML, or "" if the report has no recognisable ledger tables or on any error."""
     try:
-        # SA-15: typed ViewModel first (interval JSON), markdown parse as the
-        # fallback / enrichment for text-only extras (state block, ladders,
-        # floor map). VM fields override parsed ones only where the VM has
-        # real structured data (non-empty), so titles/spots/text-scraped
-        # sections keep working when kpis is thin.
+        # SA-15 / SA-42: typed ViewModel first (interval JSON).
+        # ViewModel fields override markdown-parsed ones where the VM has
+        # real structured data (non-empty). The markdown parse (parse_report)
+        # remains the authoritative fallback for text-scraped extras (state
+        # block, ladders, floor map, engine directives) so that reports never
+        # go empty when kpis is thin; but the canonical source of truth for
+        # numeric KPI totals is the ViewModel.
         _vm = None
         try:
             from report_view_model import build_view_model as _bvm
@@ -650,6 +652,8 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
         except Exception:
             _vm = None
         D = parse_report(md, extra_text, title, session_date, push_text)
+        # SA-42: ViewModel is the canonical source for numeric KPI fields.
+        # Populate D from VM where data exists; otherwise keep markdown-parsed.
         if _vm is not None:
             for _k in ("net", "roi", "cap", "gross", "tax", "pil", "sw", "fno",
                        "fno_open", "dn", "theta", "vix", "vixp", "mv", "score",
@@ -657,9 +661,12 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
                        "ct", "mat", "paper", "greek", "dirs"):
                 _v = _vm.get(_k)
                 if _v not in (None, "", [], {}, 0.0):
-                    D[_k] = _v
+                    D[_k] = _v  # VM is source of truth for numeric fields
             if _vm.get("flash"):
                 D["flash"] = _vm["flash"]
+        else:
+            # No VM available — keep fully markdown-parsed report
+            pass
         for key, sk, ck in (("nifty", "nifty_spot", "nifty_change"), ("bank", "banknifty_spot", "banknifty_change")):
             if not D[key][0] and kpis and kpis.get(sk):
                 D[key] = (float(kpis[sk]), _num(kpis.get(ck, 0)))

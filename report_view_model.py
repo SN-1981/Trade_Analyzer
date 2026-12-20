@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
+from exchange_specs import roll_threshold_nifty, roll_threshold_banknifty  # SA-43: thresholds from shared config
+
 from ist_clock import now_ist  # sweep: single IST clock
 
 _LEDGER_KEYS = ("options_legs", "heavyweights", "swing_assets")
@@ -62,13 +64,13 @@ def _days_active(asset: Dict[str, Any]) -> int:
 
 
 def _roll_trigger_text(spot: float, opt_type: str) -> str:
-    # Mirrors build_options_matrix_table barriers (125pt NIFTY / 350pt BN
-    # buffers are applied by the renderer from the WING only in md path;
-    # here we use the fixed 125pt NIFTY buffer and 350 for BANKNIFTY).
+    # SA-43: roll thresholds from shared exchange_specs config (not hard-coded).
+    nifty_thresh = roll_threshold_nifty  # e.g. 125.0
+    bn_thresh = roll_threshold_banknifty  # e.g. 350.0
     if opt_type == "CE" and spot > 0:
-        return f"Roll if Spot ≥ ₹{spot + 125.0:,.0f} / Δ≥0.35)"
+        return f"Roll if Spot ≥ ₹{spot + nifty_thresh:,.0f} / Δ≥0.35)"
     if opt_type == "PE" and spot > 0:
-        return f"Roll if Spot ≤ ₹{spot - 125.0:,.0f} / Δ≥0.35)"
+        return f"Roll if Spot ≤ ₹{spot - nifty_thresh:,.0f} / Δ≥0.35)"
     return "Roll if Spot ≥ ₹0 / Δ≥0.35)"
 
 
@@ -166,7 +168,9 @@ def build_view_model(kpis: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
             _inr(opt_net), "ACTIVE_STRANGLE",
         ]
         return _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net)
-    except Exception:
+    except (TypeError, ValueError, KeyError) as e:
+        # SA-43: specific exception handling - do not silently swallow programming defects
+        _log.exception("build_view_model: data parsing error, falling back to markdown")
         return None
 
 

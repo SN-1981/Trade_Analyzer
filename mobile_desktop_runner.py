@@ -1,3 +1,3043 @@
+#!/usr/bin/env python3
+"""
+========================================================================================
+UNIFIED MOBILE & DESKTOP PROTOCOL RUNNER (V19 MULTI-MCP & SEPARATE DATED LOG ARCHIVE)
+========================================================================================
+Features:
+1. Dedicated Date-Timestamped Log Archive: Stores logs under 'logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log'.
+   Allows effortless reversion, backup, and deletion of older session logs without touching reports.
+2. Dual NSE MCP Ingestion: Seamlessly cascades across Zerodha Kite MCP -> NSE MCP #1 -> NSE MCP #2.
+3. Telemetry Log Pruning Utility: Built-in '--clean-logs [DAYS]' CLI command for easy maintenance.
+4. Active Process Heartbeat & Countdown: Displays PID, market state, and countdown to next run.
+5. Real-Time IST Market Clock: Executes strictly at scheduled milestones (09:02 AM to 08:45 PM).
+6. Anti-Simulation Calendar Guard: Detects Weekends (Sat/Sun) and official NSE holidays.
+7. Seamless Day Transition: Automatically rolls over from weekends into Monday trading hours.
+========================================================================================
+"""
+
+import os
+import re
+import sys
+from state_io import atomic_write_json
+import logging
+from ist_clock import now_ist
+
+_logger = logging.getLogger("sutrana.runner")
+
+
+def inr(v, d=0):
+    """Return '+' if v >= 0 else '-' + '₹' + formatted absolute value."""
+    return ("+" if v >= 0 else "−") + "₹" + f"{abs(v):,.{d}f}"
+
+
+def pc(v, d=1):
+    """Return '+' if v >= 0 else '-' + formatted percentage."""
+    return ("+" if v >= 0 else "−") + f"{abs(v):.{d}f}%"
+
+
+# Auto-load environment variables from .env
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    env_file = os.path.join(os.path.dirname(__file__), ".env")
+    if os.path.exists(env_file):
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k not in os.environ:
+                        os.environ[k] = v
+
+import time
+import math
+import glob
+from typing import Optional, Dict, Any, List, Tuple
+import shutil
+import smtplib
+import json
+import urllib.request
+import urllib.error
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.application import MIMEApplication
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+from llm_market_analyst import LLMMarketAnalyst
+from report_html_renderer_v2 import fit_email_body  # SA-28 / P3: email body size budget (modularized v2)
+import http.server
+import http.cookiejar
+import threading
+
+# Global thread exception hook: log unhandled thread exceptions instead of crashing the daemon.
+# Background threads (dashboard server, email sender, resource/health/config watchdogs)
+# can raise exceptions that would otherwise silently kill the process.
+def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+    import traceback
+    log_telemetry(
+        "THREAD_ERROR",
+        f"Unhandled exception in thread {args.thread.name}: {args.exc_type.__name__}: {args.exc_value}\n{''.join(traceback.format_tb(args.exc_traceback))}",
+        level="ERROR"
+    )
+
+threading.excepthook = _thread_excepthook
+
+# Import core engine, HTML renderer, and Multi-MCP connector
+# (sweep 2026-12-16: dead imports removed -- FullSpectrumTradingEngine,
+# structured_logger aliases, correlation helpers, rate-limiter and
+# resource-monitor classes were imported but never referenced here;
+# new_correlation_context is still used.)
+from trading_automation_engine import (
+    CanonicalReportAssembler,
+    dispatch_native_alert
+)
+
+# P2/P3: Structured logging, config validation, rate limiting
+from structured_logging import (
+    log_telemetry as structured_log_telemetry,
+    new_correlation_context,
+)
+from config_validator import validate_config, ConfigValidationError
+from resource_monitor import stop_resource_monitoring
+
+# DB path constant (mirrors portfolio_manager.py)
+DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__), "portfolio.db"))
+from report_html_renderer_v2 import convert_report_markdown_to_html, convert_file
+from kite_mcp_server import (
+    connector as mcp_connector, 
+    get_spot_indices_impl, 
+    query_kite_remote_mcp,
+    build_option_symbol,
+    read_mcp_bridge_data,
+)
+from portfolio_manager import portfolio
+from trade_classifier import classify_risk
+
+# ENH-16 §7.1: one-minute shadow view (flag-gated, never on the critical path).
+# Import is guarded so a missing/broken wrapper can never block startup.
+try:
+    from one_minute_report import (
+        generate_for_interval as _one_minute_generate,
+        one_minute_attach_enabled as _one_minute_attach_enabled,
+        one_minute_primary_enabled as _one_minute_primary_enabled,
+        one_minute_email_inline_enabled as _one_minute_email_inline_enabled,
+    )
+except Exception:  # pragma: no cover - defensive
+    _one_minute_generate = None
+    _one_minute_attach_enabled = None
+    _one_minute_primary_enabled = None
+    _one_minute_email_inline_enabled = None
+
+PORT = 8080
+IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
+LOGS_BASE_DIR = os.getenv("LOGS_BASE_DIR", "logs")
+REPORTS_BASE_DIR = os.getenv("REPORTS_BASE_DIR", "reports")
+
+# --- V-62: state file for executed milestones
+STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
+os.makedirs(STATE_DIR, exist_ok=True)
+
+def _state_file_for(date_str: str) -> str:
+    return os.path.join(STATE_DIR, f"executed_milestones_{date_str}.json")
+
+def load_executed_milestones(date_str: str) -> set:
+    """Load previously executed milestone tags for a given date."""
+    p = _state_file_for(date_str)
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return set(data.get("executed", []))
+        except Exception:
+            return set()
+    return set()
+
+def save_executed_milestones(date_str: str, executed: set) -> bool:
+    """Atomically save executed milestone tags for a given date.
+
+    Returns True on success, False on failure (logs error, does not raise).
+    Retries up to 3 times with backoff to survive transient OneDrive locks.
+    Delegates to the shared ``atomic_write_json`` helper (state_io.py).
+    """
+    p = _state_file_for(date_str)
+    data = {"executed": sorted(executed), "updated": now_ist().isoformat()}
+    # atomic_write_json retries with exponential backoff and emits STATE_WRITE_RETRY/STATE_WRITE_FAILED
+    return atomic_write_json(p, data)
+
+# --- V-62: critical interval tags that must run even if missed on restart
+CRITICAL_TAGS = {
+    "04:30 PM",   # post-market settlement
+    "08:45 PM",   # overnight macro / next-day forecast
+}
+
+# --- SA-28: first-failure alert tags (09:20 AM, 03:30 PM, 04:30 PM, 08:45 PM)
+# These milestones alert on the FIRST failure (not just after threshold)
+FIRST_FAILURE_ALERT_TAGS = {"09:20 AM", "03:30 PM", "04:30 PM", "08:45 PM"}
+
+
+def _should_alert_failure(tag: str, consecutive_failures: int) -> bool:
+    """True when a failed interval must raise a native alert.
+    
+    Alerts on:
+    - First failure for FIRST_FAILURE_ALERT_TAGS (09:20, 03:30, 04:30, 08:45)
+    - Any failure for CRITICAL_TAGS (04:30 PM, 08:45 PM)
+    - Second+ consecutive failure for any other tag
+    """
+    return consecutive_failures >= 2 or tag in CRITICAL_TAGS or tag in FIRST_FAILURE_ALERT_TAGS
+
+# 2026-12-16 bounded catch-up (15-Dec 22:22 incident): critical milestones
+# may catch up only within CRITICAL_CATCHUP_GRACE_MINUTES after their
+# trigger. Previously 08:45 PM fired however late it was (daemon started
+# 22:19 -> overnight run + ACTION email at 22:22) and the 04:30 PM 16:31
+# gate never persisted its skip, so the now>=trigger latch fired it anyway.
+# Beyond the grace window the slot is marked executed (skipped for the
+# day); the next day's runs use fresh data regardless.
+CRITICAL_CATCHUP_GRACE_MINUTES = 60
+
+
+def _critical_catchup_still_valid(trigger_hm, now_minutes) -> bool:
+    """True if a critical milestone triggered at trigger_hm (24h "HH:MM")
+    may still run at now_minutes (minutes since midnight).
+
+    Lateness is measured from the trigger; future triggers are trivially
+    valid. Fail-soft: unparseable input returns True (legacy behaviour)
+    so a malformed clock can never silently drop the overnight run."""
+    try:
+        t_h, t_m = int(str(trigger_hm).split(":")[0]), int(str(trigger_hm).split(":")[1])
+        return (int(now_minutes) - (t_h * 60 + t_m)) <= CRITICAL_CATCHUP_GRACE_MINUTES
+    except (TypeError, ValueError, IndexError):
+        return True
+
+
+def _critical_trigger_elapsed(trigger_hm, now_ist) -> bool:
+    """True if the 24h "HH:MM" trigger time has passed by now_ist.
+    Fail-soft False on unparseable input (never skip on a bad clock)."""
+    try:
+        t_h, t_m = int(str(trigger_hm).split(":")[0]), int(str(trigger_hm).split(":")[1])
+        return (now_ist.hour * 60 + now_ist.minute) > (t_h * 60 + t_m)
+    except (TypeError, ValueError, IndexError, AttributeError):
+        return False
+
+
+def is_trading_day(dt=None) -> bool:
+    """Return True if dt (default: now IST) is a trading day (Mon-Fri, not a known holiday)."""
+    if dt is None:
+        dt = get_ist_now()
+    try:
+        trade, _ = evaluate_market_calendar(dt)
+        return bool(trade)
+    except Exception:
+        # Default to a trading day on evaluation errors (same as the main loop).
+        return True
+
+
+def get_ist_now() -> datetime:
+    """Returns current time strictly in Indian Standard Time (UTC+5:30)."""
+    return datetime.now(IST_OFFSET)
+
+MCP_BRIDGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_live_feed.json")
+# NSE API endpoints for direct HTTP bridge refresh
+_NSE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com",
+}
+
+def fetch_stock_ltp(ticker: str) -> Optional[float]:
+    """
+    Fetches the last traded price for an NSE-listed equity.
+    First checks mcp_live_feed.json (MCP Bridge cache).
+    Falls back to NSE India quote-equity API with session cookie handshake.
+    Returns float price on success, None on failure.
+    """
+    ticker_clean = ticker.upper().strip()
+    # 1. Check MCP bridge cache first
+    try:
+        if os.path.exists(MCP_BRIDGE_PATH):
+            with open(MCP_BRIDGE_PATH, "r", encoding="utf-8") as _f:
+                _data = json.load(_f)
+                stocks = _data.get("stocks_ltp", {})
+                if ticker_clean in stocks and stocks[ticker_clean] is not None:
+                    return float(stocks[ticker_clean])
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as _e:
+        _logger.debug("MCP bridge cache read skipped: %s", _e)
+
+    # 2. Query NSE India quote API with session handshake
+    try:
+        cookie_jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+        # Warm session cookie
+        req_home = urllib.request.Request("https://www.nseindia.com", headers=_NSE_HEADERS)
+        try:
+            with opener.open(req_home, timeout=4) as _:
+                pass
+        except (urllib.error.URLError, OSError, TimeoutError) as _e:
+            _logger.debug("NSE homepage cookie handshake failed: %s", _e)
+
+        url = f"https://www.nseindia.com/api/quote-equity?symbol={ticker_clean}"
+        req = urllib.request.Request(url, headers=_NSE_HEADERS)
+        with opener.open(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        price = data.get("priceInfo", {}).get("lastPrice")
+        if price is not None:
+            return float(price)
+        return None
+    except Exception as exc:
+        log_telemetry("STOCK_LTP_FETCH", f"FAILED for {ticker_clean}: {exc}", level="WARN")
+        return None
+
+
+def _bridge_fetch_secondary_indices_and_stocks(
+    nifty: Optional[float],
+    bnifty: Optional[float],
+    nifty_ohlc: Optional[Dict[str, Any]],
+    bnifty_ohlc: Optional[Dict[str, Any]],
+    gift_nifty: Optional[float],
+    stock_tickers: set,
+    stocks_ltp: Dict[str, float],
+    stocks_ltp_fresh: bool,
+    remote_quotes: Dict[str, Any],
+    opt_sym_map: Dict[str, Any],
+    options_data: Dict[str, Any],
+    india_vix: Optional[float] = None,
+) -> tuple:
+    """V-28: Secondary NSE CM-Market, Bhavcopy, NSE allIndices HTTP, and BSM option fallbacks."""
+    if nifty is None or bnifty is None or gift_nifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
+        try:
+            from kite_mcp_server import query_nse_cmmkt_mcp, query_nse_gift_nifty_mcp
+            if nifty is None or bnifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
+                cmmkt_res = query_nse_cmmkt_mcp(timeout=8)
+                if cmmkt_res.get("nifty_50") is not None:
+                    if nifty is None:
+                        nifty = float(cmmkt_res["nifty_50"])
+                    if nifty_ohlc is None:
+                        nifty_ohlc = cmmkt_res.get("nifty_ohlc")
+                if cmmkt_res.get("bank_nifty") is not None:
+                    if bnifty is None:
+                        bnifty = float(cmmkt_res["bank_nifty"])
+                    if bnifty_ohlc is None:
+                        bnifty_ohlc = cmmkt_res.get("banknifty_ohlc")
+                if cmmkt_res.get("gift_nifty") is not None:
+                    gift_nifty = float(cmmkt_res["gift_nifty"])
+                if india_vix is None and cmmkt_res.get("india_vix") is not None:
+                    _v_cm = float(cmmkt_res["india_vix"])
+                    if _v_cm > 0:
+                        india_vix = _v_cm
+            if gift_nifty is None:
+                gift_nifty = query_nse_gift_nifty_mcp(timeout=5)
+        except (ImportError, OSError, ValueError, TypeError, KeyError):
+            pass
+
+    missing_stocks = [t for t in sorted(stock_tickers) if t not in stocks_ltp or f"NSE:{t}" not in remote_quotes]
+    if missing_stocks:
+        try:
+            from kite_mcp_server import query_nse_bhavcopy_mcp
+            bhav_quotes = query_nse_bhavcopy_mcp(missing_stocks, timeout=8)
+            for sym, close_px in bhav_quotes.items():
+                if sym not in remote_quotes and close_px > 0:
+                    stocks_ltp[sym] = close_px
+                    stocks_ltp_fresh = True
+        except (ImportError, OSError, ValueError, TypeError):
+            pass
+
+    if nifty is None or bnifty is None or india_vix is None or nifty_ohlc is None or bnifty_ohlc is None:
+        cookie_jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+        try:
+            with opener.open(urllib.request.Request("https://www.nseindia.com", headers=_NSE_HEADERS), timeout=5) as _:
+                pass
+        except (OSError, urllib.error.URLError):
+            pass
+        try:
+            req_all = urllib.request.Request("https://www.nseindia.com/api/allIndices", headers=_NSE_HEADERS)
+            with opener.open(req_all, timeout=8) as resp_all:
+                data_all = json.loads(resp_all.read().decode("utf-8"))
+            from kite_mcp_server import parse_index_ohlc
+            for item in data_all.get("data", []):
+                idx_name = str(item.get("index", item.get("symbol", ""))).strip().upper()
+                raw_val = item.get("last", item.get("lastPrice"))
+                if raw_val is not None:
+                    try:
+                        f_val = float(str(raw_val).replace(",", "").strip())
+                        if idx_name in ("NIFTY 50", "NIFTY50"):
+                            if nifty is None:
+                                nifty = f_val
+                            if nifty_ohlc is None:
+                                nifty_ohlc = parse_index_ohlc(item, f_val)
+                        elif idx_name in ("NIFTY BANK", "BANKNIFTY", "BANK NIFTY"):
+                            if bnifty is None:
+                                bnifty = f_val
+                            if bnifty_ohlc is None:
+                                bnifty_ohlc = parse_index_ohlc(item, f_val)
+                        elif idx_name in ("INDIA VIX", "INDIAVIX"):
+                            if india_vix is None and f_val > 0:
+                                india_vix = f_val
+                    except ValueError:
+                        pass
+        except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+            pass
+
+    if nifty is not None and bnifty is not None:
+        try:
+            from options_greeks import OptionGreeksEngine
+            _qkeys = _option_quote_keys(opt_sym_map)
+            for sym, leg in opt_sym_map.items():
+                leg_name = _qkeys[sym]
+                if leg_name not in options_data:
+                    u_spot = bnifty if "BANK" in str(leg.get("underlying", "")).upper() else nifty
+                    strike = float(leg.get("strike_price", 0.0))
+                    opt_t = str(leg.get("option_type", "CE")).upper()
+                    exp_str = str(leg.get("expiry_date") or "")[:10]
+                    try:
+                        days_to_exp = max(0.5, (datetime.strptime(exp_str, "%Y-%m-%d").date() - get_ist_now().date()).days)
+                    except ValueError:
+                        days_to_exp = 5.0
+                    bs_prem = round(OptionGreeksEngine.black_scholes_price(
+                        spot=u_spot, strike=strike, t_years=days_to_exp / 365.0, r=0.07, sigma=0.14, opt_type=opt_t,
+                    ), 2)
+                    options_data[leg_name] = {
+                        "curr_prem": max(0.5, bs_prem),
+                        "prev_prem": float(leg.get("curr_prem", max(0.5, bs_prem))),
+                        "instrument": sym,
+                        "source": "BLACK_SCHOLES_THEORETICAL",
+                    }
+        except (ImportError, ValueError, TypeError, ZeroDivisionError) as _bse:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Options BSM fallback error: {_bse}", level="WARN")
+
+    return nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix
+
+def _option_quote_keys(opt_sym_map: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+    """Bridge key per tracked option contract (SA-01).
+
+    The bridge stores option quotes in a dict keyed by display name. Two contracts can share a name (weekly and monthly at the
+    same strike); keying by name alone made the later one overwrite the earlier one. The key stays the plain name when it is
+    unique (backward compatible) and becomes "name (expiry)" only when it would collide.
+    """
+    counts: Dict[str, int] = {}
+    for leg in opt_sym_map.values():
+        counts[str(leg.get("name"))] = counts.get(str(leg.get("name")), 0) + 1
+    keys: Dict[str, str] = {}
+    for sym, leg in opt_sym_map.items():
+        nm = str(leg.get("name"))
+        keys[sym] = nm if counts[nm] <= 1 else f"{nm} ({str(leg.get('expiry_date') or '')[:10]})"
+    return keys
+
+
+def _select_option_quote(mcp_options: Dict[str, Any], leg: Dict[str, Any], name_counts: Dict[str, int]) -> Optional[Any]:
+    """The quote for exactly this contract, or None (SA-01).
+
+    Instrument id is authoritative. A name-keyed quote is used only when the name is unambiguous among active legs AND the
+    quote does not name a different instrument. A wrong price is worse than a missing one: None sends the leg to the direct
+    Kite quote and then to the (flagged) theoretical fallback.
+    """
+    name = str(leg.get("name", ""))
+    inst = str(leg.get("instrument_id") or "")
+    exp = str(leg.get("expiry_date") or "")[:10]
+    if inst:
+        for v in mcp_options.values():
+            if isinstance(v, dict) and v.get("instrument") == inst:
+                return v
+    for k in (f"{name} ({exp})", f"{name}|{exp}"):
+        if k in mcp_options:
+            return mcp_options[k]
+    if name_counts.get(name, 0) <= 1 and name in mcp_options:
+        v = mcp_options[name]
+        if isinstance(v, dict) and inst and v.get("instrument") and v.get("instrument") != inst:
+            return None
+        return v
+    return None
+
+
+_OPTION_QUOTE_UPDATE_SQL = (
+    "UPDATE options_legs SET prev_prem = ?, curr_prem = ?, updated_at = ?, curr_prem_source = ? "
+    "WHERE name = ? AND entered_at = ? AND status = 'ACTIVE'"
+)  # (name, entered_at) is the table's primary key: one row, never every active row that shares a name
+# SA-09 write-path provenance tags (persisted to options_legs.curr_prem_source):
+QUOTE_SOURCE_BRIDGE = "KITE_REMOTE_MCP"            # bridge quote (may itself be BSM-tagged -- see below)
+QUOTE_SOURCE_DIRECT = "KITE_REMOTE_MCP_DIRECT"    # direct instrument quote for a missing leg
+QUOTE_SOURCE_THEORETICAL = "BLACK_SCHOLES_THEORETICAL"  # modelled premium, never a live quote
+
+
+
+def _bridge_fetch_derivatives_and_chain(
+    nifty: float,
+    stock_tickers: set,
+    stocks_ltp: Dict[str, float],
+    existing_data: Dict[str, Any],
+    same_day_fn,
+    bnifty: Optional[float] = None,
+    deadline_t0: Optional[float] = None,
+) -> tuple:
+    """V-28 / ENH-13: Fetches live NIFTY & BANKNIFTY option chain OI matrices, index futures, and stock F&O derivatives.
+
+    2026-12-16: deadline_t0 (refresh start, time.time()) bounds the whole
+    section -- checked before each sub-call; past budget the remaining
+    sub-calls keep same-day cached values instead of running unbounded
+    (this section once consumed 20+ minutes via per-ticker chain spawns).
+    """
+    def _past_deadline() -> bool:
+        return deadline_t0 is not None and _bridge_over_budget(deadline_t0)
+
+    option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
+    fresh_chain = []
+    try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before NIFTY chain")
+        from kite_mcp_server import fetch_nifty_option_chain_with_oi
+        fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
+        if fresh_chain:
+            prev_oi_map = {
+                (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                for r in (option_chain_rows or []) if isinstance(r, dict)
+            }
+            for row in fresh_chain:
+                key = (float(row["strike"]), str(row["option_type"]).upper())
+                if key in prev_oi_map and prev_oi_map[key] > 0:
+                    row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
+            option_chain_rows = fresh_chain
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
+
+    bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
+    fresh_bn_chain = []
+    if bnifty and float(bnifty) > 0 and not _past_deadline():
+        try:
+            from kite_mcp_server import fetch_index_option_chain_with_oi
+            fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
+            if fresh_bn_chain:
+                prev_bn_oi = {
+                    (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                    for r in (bn_chain_rows or []) if isinstance(r, dict)
+                }
+                for row in fresh_bn_chain:
+                    key = (float(row["strike"]), str(row["option_type"]).upper())
+                    if key in prev_bn_oi and prev_bn_oi[key] > 0:
+                        row["change_oi"] = round(float(row["oi"]) - prev_bn_oi[key], 2)
+                bn_chain_rows = fresh_bn_chain
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as _bnce:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Bank Nifty option chain OI fetch non-blocking note: {_bnce}", level="WARN")
+
+    index_futs: Dict[str, Any] = {}
+    for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
+        if same_day_fn("indices") and _fk in existing_data:
+            index_futs[_fk] = existing_data[_fk]
+    try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before index futures")
+        from kite_mcp_server import fetch_index_futures_quotes
+        fresh_futs = fetch_index_futures_quotes(timeout=8)
+        if fresh_futs:
+            index_futs.update(fresh_futs)
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _ife:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Index futures quote non-blocking note: {_ife}", level="WARN")
+
+    stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
+    fresh_sderiv = {}
+    try:
+        if _past_deadline():
+            raise TimeoutError("bridge budget exceeded before stock derivatives")
+        from kite_mcp_server import fetch_stock_futures_derivatives
+        fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10, deadline_t0=deadline_t0)
+        if fresh_sderiv:
+            prev_sd = stock_deriv_map or {}
+            for t_sym, sd_row in fresh_sderiv.items():
+                if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
+                    sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
+            stock_deriv_map = fresh_sderiv
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
+        log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+
+    return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv, bn_chain_rows, fresh_bn_chain, index_futs
+
+
+# 2026-12-16 bridge-refresh budget: each MCP call cold-spawns `npx
+# mcp-remote` (~7s measured) and a full refresh makes 15-25 sequential
+# spawns (117-128s observed at 12:11/12:33). The scheduler pre-warm starts
+# at T-120s, so an unbounded refresh guarantees missed triggers (12:15 PM
+# slot eaten entirely by pre-warm). Sections past the budget keep their
+# same-day cached values (payload assembly already falls back per-section).
+BRIDGE_REFRESH_BUDGET_SEC = float(os.getenv("SUTRANA_BRIDGE_REFRESH_BUDGET_SEC", "50") or 50)
+
+
+def _bridge_over_budget(t0: float, budget: float = None) -> bool:
+    """True if the bridge refresh has consumed its time budget."""
+    b = BRIDGE_REFRESH_BUDGET_SEC if budget is None else budget
+    try:
+        return (time.time() - t0) > b
+    except (TypeError, OverflowError):
+        return False
+
+
+
+def refresh_mcp_bridge() -> bool:
+    """
+    Phase D6 / Enhancement: Pre-fetches live Nifty 50, Bank Nifty, all active equities,
+    and live options strangle wings into mcp_live_feed.json.
+    
+    Data Hierarchy:
+    1. Primary: Authenticated Kite Remote MCP (via npx mcp-remote bridge) for simultaneous
+       batch LTP ingestion across indices, equities, and option legs.
+    2. Fallback: Direct NSE India API with Session Cookie Handshake for indices and equities,
+       paired with dynamic Black-Scholes Greeks marking for active options legs.
+    """
+    t0 = time.time()
+    try:
+        # Read existing bridge file to preserve baseline if needed
+        existing_data = {}
+        try:
+            if os.path.exists(MCP_BRIDGE_PATH):
+                with open(MCP_BRIDGE_PATH, "r", encoding="utf-8") as _ef:
+                    existing_data = json.load(_ef)
+        except (OSError, json.JSONDecodeError, ValueError) as _e:
+            _logger.debug("existing MCP bridge read skipped: %s", _e)
+
+        _now_dt = get_ist_now()
+        _today_str = _now_dt.strftime("%Y-%m-%d")
+        _now_iso = _now_dt.isoformat()
+        _prev_sec_ts = existing_data.get("section_timestamps") or {}
+
+        def _section_is_same_day(sec_name: str) -> bool:
+            ts_val = _prev_sec_ts.get(sec_name) or existing_data.get("timestamp", "")
+            return str(ts_val)[:10] == _today_str
+
+        # 1. Resolve active instruments from portfolio database
+        active_legs = portfolio.get_options_legs()
+        opt_sym_map = {}
+        _leg_resolve_cutoff = False
+        for leg in active_legs:
+            inst_id = leg.get("instrument_id")
+            if not inst_id and _bridge_over_budget(t0, BRIDGE_REFRESH_BUDGET_SEC * 0.5):
+                # Each unresolved leg costs a full chain fetch (~7s spawn);
+                # past half-budget stop resolving (leg falls to BSM marking
+                # downstream) so the core LTP batch still fits the window.
+                if not _leg_resolve_cutoff:
+                    _leg_resolve_cutoff = True
+                    log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget half-spent ({round(time.time() - t0, 1)}s); skipping remaining leg symbol resolution.", level="WARN")
+                continue
+            if not inst_id:
+                u = leg.get("underlying", "NIFTY")
+                exp = leg.get("expiry_date")
+                strike = leg.get("strike_price", 0.0)
+                opt_t = leg.get("option_type", "CE")
+                if strike > 0:
+                    inst_id = build_option_symbol(u, exp, strike, opt_t)
+            if inst_id:
+                opt_sym_map[inst_id] = leg
+
+        heavyweights = portfolio.get_heavyweights()
+        swings = portfolio.get_swing_assets()
+        stock_tickers = set()
+        for item in heavyweights + swings:
+            t = item.get("ticker")
+            if t:
+                stock_tickers.add(str(t).upper().strip())
+
+        kite_instruments = ["NSE:NIFTY 50", "NSE:NIFTY BANK", "NSE:INDIA VIX"]
+        for t in sorted(stock_tickers):
+            kite_instruments.append(f"NSE:{t}")
+        for sym in opt_sym_map.keys():
+            kite_instruments.append(sym)
+        _paper_insts = []
+        try:
+            for _pl in portfolio.get_paper_horizon_legs(status="PAPER_OPEN"):
+                _pi = str(_pl.get("instrument_id") or "").strip()
+                if _pi and _pi not in kite_instruments:
+                    kite_instruments.append(_pi)
+                    _paper_insts.append(_pi)
+        except (AttributeError, TypeError, ValueError) as _e:
+            _logger.debug("paper horizon instrument collect skipped: %s", _e)
+
+        # 2. Try Primary Batch Query via Kite Remote MCP
+        remote_quotes = {}
+        try:
+            remote_quotes = query_kite_remote_mcp(kite_instruments, timeout=15)
+        except Exception:
+            remote_quotes = {}
+
+        nifty = remote_quotes.get("NSE:NIFTY 50")
+        bnifty = remote_quotes.get("NSE:NIFTY BANK")
+        _raw_kite_vix = remote_quotes.get("NSE:INDIA VIX")
+        india_vix = float(_raw_kite_vix) if _raw_kite_vix is not None and float(_raw_kite_vix) > 0 else None
+        nifty_ohlc = None
+        bnifty_ohlc = None
+        if remote_quotes and _bridge_over_budget(t0):
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping Kite OHLC fetch, keeping cached sections.", level="WARN")
+        if remote_quotes and not _bridge_over_budget(t0):
+            try:
+                from kite_mcp_server import query_kite_index_ohlc_mcp
+                _k_ohlc = query_kite_index_ohlc_mcp(["NSE:NIFTY 50", "NSE:NIFTY BANK"], timeout=12)
+                if _k_ohlc.get("nifty_ohlc"):
+                    nifty_ohlc = _k_ohlc["nifty_ohlc"]
+                if _k_ohlc.get("banknifty_ohlc"):
+                    bnifty_ohlc = _k_ohlc["banknifty_ohlc"]
+            except (TypeError, KeyError, ValueError, OSError) as _e:
+                _logger.debug("Kite OHLC fetch skipped: %s", _e)
+        gift_nifty = existing_data.get("gift_nifty") if _section_is_same_day("gift_nifty") else None
+
+        stocks_ltp = {}
+        stocks_ltp_fresh = False
+        for t in stock_tickers:
+            inst = f"NSE:{t}"
+            if inst in remote_quotes:
+                stocks_ltp[t] = float(remote_quotes[inst])
+                stocks_ltp_fresh = True
+            elif _section_is_same_day("stocks_ltp") and "stocks_ltp" in existing_data and t in existing_data["stocks_ltp"]:
+                stocks_ltp[t] = float(existing_data["stocks_ltp"][t])
+
+        options_data = {}
+        _qkeys = _option_quote_keys(opt_sym_map)
+        for sym, leg in opt_sym_map.items():
+            leg_name = _qkeys[sym]
+            curr_p = remote_quotes.get(sym)
+            if curr_p is not None:
+                options_data[leg_name] = {
+                    "curr_prem": float(curr_p),
+                    "prev_prem": float(leg.get("curr_prem", curr_p)),
+                    "instrument": sym,
+                    "source": "KITE_REMOTE_MCP"
+                }
+
+        # 3-4. Secondary NSE & BSM fallbacks -- skipped past budget when the
+        # primary already delivered spots (cached sections fill the rest).
+        if _bridge_over_budget(t0) and nifty is not None and bnifty is not None:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s); skipping secondary NSE/BSM fetch.", level="WARN")
+        else:
+            nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty, stocks_ltp_fresh, india_vix = _bridge_fetch_secondary_indices_and_stocks(
+                nifty, bnifty, nifty_ohlc, bnifty_ohlc, gift_nifty,
+                stock_tickers, stocks_ltp, stocks_ltp_fresh, remote_quotes,
+                opt_sym_map, options_data, india_vix=india_vix,
+            )
+
+        used_stale_fallback = False
+        if nifty is None or bnifty is None:
+            if nifty is None and existing_data.get("nifty_50") is not None:
+                nifty = existing_data.get("nifty_50")
+                used_stale_fallback = True
+            if bnifty is None and existing_data.get("bank_nifty") is not None:
+                bnifty = existing_data.get("bank_nifty")
+                used_stale_fallback = True
+
+        if nifty is None or bnifty is None:
+            raise ValueError(f"Could not retrieve index spot values (Nifty: {nifty}, Bank Nifty: {bnifty})")
+
+        # 5-5B. Option chain & stock derivatives.
+        # Monday-readiness: soft deadline — if the core sections already
+        # consumed >45s (slow MCP morning), skip the long-tail derivatives
+        # sweep and keep same-day cached sections instead of blocking the
+        # milestone (observed 81s end-to-end on Sat 12-Dec).
+        if _bridge_over_budget(t0):
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping derivatives sweep, keeping same-day cached sections.", level="WARN")
+            _deriv_res = (
+                existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else [],
+                False,
+                existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {},
+                False,
+                existing_data.get("banknifty_option_chain", []) if _section_is_same_day("banknifty_option_chain") else [],
+                False,
+                {k: existing_data[k] for k in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi") if _section_is_same_day("indices") and k in existing_data},
+            )
+        else:
+            _deriv_res = _bridge_fetch_derivatives_and_chain(
+                nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty, deadline_t0=t0,
+            )
+        option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _deriv_res[:4]
+        bn_chain_rows = _deriv_res[4] if len(_deriv_res) > 4 else []
+        fresh_bn_chain = _deriv_res[5] if len(_deriv_res) > 5 else []
+        index_futs = _deriv_res[6] if len(_deriv_res) > 6 else {}
+
+        latency = round(time.time() - t0, 3)
+        options_data_fresh = bool(options_data)
+        fresh_vix = india_vix is not None
+        if not fresh_vix and _section_is_same_day("india_vix") and existing_data.get("india_vix") is not None:
+            india_vix = existing_data.get("india_vix")
+        cached_options_data = existing_data.get("options_data", {}) if _section_is_same_day("options_data") else {}
+        cached_stocks_ltp = existing_data.get("stocks_ltp", {}) if _section_is_same_day("stocks_ltp") else {}
+        section_timestamps = {
+            "indices": _prev_sec_ts.get("indices", existing_data.get("timestamp")) if used_stale_fallback else _now_iso,
+            "india_vix": _now_iso if fresh_vix else (_prev_sec_ts.get("india_vix") if _section_is_same_day("india_vix") and india_vix is not None else None),
+            "nifty_ohlc": _now_iso if nifty_ohlc else (_prev_sec_ts.get("nifty_ohlc") if _section_is_same_day("nifty_ohlc") else None),
+            "banknifty_ohlc": _now_iso if bnifty_ohlc else (_prev_sec_ts.get("banknifty_ohlc") if _section_is_same_day("banknifty_ohlc") else None),
+            "stocks_ltp": _now_iso if stocks_ltp_fresh else (_prev_sec_ts.get("stocks_ltp") if _section_is_same_day("stocks_ltp") and cached_stocks_ltp else None),
+            "options_data": _now_iso if options_data_fresh else (_prev_sec_ts.get("options_data") if _section_is_same_day("options_data") and cached_options_data else None),
+            "option_chain": _now_iso if fresh_chain else (_prev_sec_ts.get("option_chain") if _section_is_same_day("option_chain") and option_chain_rows else None),
+            "banknifty_option_chain": _now_iso if fresh_bn_chain else (_prev_sec_ts.get("banknifty_option_chain") if _section_is_same_day("banknifty_option_chain") and bn_chain_rows else None),
+            "stock_derivatives": _now_iso if fresh_sderiv else (_prev_sec_ts.get("stock_derivatives") if _section_is_same_day("stock_derivatives") and stock_deriv_map else None),
+        }
+        payload = {
+            "nifty_50":    nifty,
+            "bank_nifty":  bnifty,
+            "timestamp":   existing_data.get("timestamp", _now_iso) if used_stale_fallback else _now_iso,
+            "section_timestamps": section_timestamps,
+            "source": (
+                "STALE_BRIDGE_CACHE" if used_stale_fallback
+                else "KITE_REMOTE_MCP" if remote_quotes
+                else "NSE India HTTP / BS Greeks"
+            ),
+            "latency_sec": latency,
+            "nifty_data":  {
+                "indexName":    "NIFTY 50",
+                "last":         nifty,
+                "nseTimestamp": _now_dt.strftime("%d-%b-%Y %H:%M:%S"),
+            },
+            "banknifty_data": {
+                "indexName":    "NIFTY BANK",
+                "last":         bnifty,
+                "nseTimestamp": _now_dt.strftime("%d-%b-%Y %H:%M:%S"),
+            },
+            "nifty_ohlc":       nifty_ohlc or (existing_data.get("nifty_ohlc") if _section_is_same_day("nifty_ohlc") else None),
+            "banknifty_ohlc":   bnifty_ohlc or (existing_data.get("banknifty_ohlc") if _section_is_same_day("banknifty_ohlc") else None),
+            "stocks_ltp":       stocks_ltp if stocks_ltp else cached_stocks_ltp,
+            "options_data":     options_data if options_data else cached_options_data,
+            "option_chain":     option_chain_rows,
+            "banknifty_option_chain": bn_chain_rows,
+            "stock_derivatives": stock_deriv_map,
+        }
+        for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
+            if _fk in index_futs and index_futs[_fk] is not None:
+                payload[_fk] = index_futs[_fk]
+        if _paper_insts:
+            _pq = {pi: float(remote_quotes[pi]) for pi in _paper_insts if pi in remote_quotes and float(remote_quotes[pi] or 0) > 0}
+            if _pq:
+                payload["paper_quotes"] = _pq
+        if _section_is_same_day("macro") and "market_breadth" in existing_data:
+            payload["market_breadth"] = existing_data["market_breadth"]
+        if gift_nifty is not None:
+            payload["gift_nifty"] = gift_nifty
+        if india_vix is not None:
+            payload["india_vix"] = round(float(india_vix), 2)
+        for _mk in ("us_10y_change_bp", "brent_pct", "dxy_pct"):
+            if _section_is_same_day("macro") and _mk in existing_data:
+                payload[_mk] = existing_data[_mk]
+
+        atomic_write_json(MCP_BRIDGE_PATH, payload)
+
+        data_src = "STALE CACHE FALLBACK (prior session)" if used_stale_fallback else ("Kite Remote MCP" if remote_quotes else "NSE India HTTP / BS Greeks")
+        log_telemetry(
+            "MCP_BRIDGE_REFRESH",
+            f"{'WARN' if used_stale_fallback else 'SUCCESS'} ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Options: {len(payload['options_data'])} | Latency: {latency}s",
+            level="WARN" if used_stale_fallback else "SUCCESS"
+        )
+        return True
+
+    except Exception as exc:
+        latency = round(time.time() - t0, 3)
+        log_telemetry(
+            "MCP_BRIDGE_REFRESH",
+            f"FAILED ({latency}s) - {exc}. kite_mcp_server will cascade to settlement baseline.",
+            level="WARN"
+        )
+        return False
+
+def get_or_create_daily_log_file(base_dir: str = LOGS_BASE_DIR, target_dt: datetime = None) -> str:
+    """
+    Creates and returns daily log path: logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log
+    Separates logging into its own date-timestamped directory for easy backup and deletion.
+    """
+    now = target_dt or get_ist_now()
+    year_str = now.strftime("%Y")
+    month_str = now.strftime("%m")
+    date_str = now.strftime("%d%m%Y")
+    target_dir = os.path.join(base_dir, year_str, month_str, date_str)
+    os.makedirs(target_dir, exist_ok=True)
+    return os.path.join(target_dir, f"telemetry_{date_str}.log")
+
+def log_telemetry(category: str, message: str, level: str = "INFO", **kwargs):
+    """
+    1. Prints clean color-coded status to console.
+    2. Appends to dated daily file: logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log.
+    """
+    ist_str = get_ist_now().strftime("%Y-%m-%d %I:%M:%S %p IST")
+    line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
+    import logging as _logging
+    _lvl_map = {"ERROR": _logging.ERROR, "WARN": _logging.WARNING, "WARNING": _logging.WARNING}.get(level.upper(), _logging.INFO)
+    _logging.getLogger("sutrana").log(_lvl_map, f"[{category.upper()}] {message}")
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        # On cp1252 consoles, ₹/emoji can fail; swallow to never stop a run
+        safe = line.encode("ascii", "replace").decode("ascii")
+        print(safe, flush=True)
+    
+    # Write to daily archive log
+    daily_log_path = get_or_create_daily_log_file()
+    try:
+        with open(daily_log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as _e:
+        _logger.debug("daily telemetry file write skipped: %s", _e)
+
+def prune_older_logs(base_dir: str = LOGS_BASE_DIR, retention_days: int = 7) -> int:
+    """
+    Scans the separate logs/ directory and deletes dated log folders older than retention_days.
+    Leaves report files in reports/ completely untouched.
+    """
+    now_d = get_ist_now().date()
+    cutoff_date = now_d - timedelta(days=retention_days)
+    pruned_count = 0
+    if not os.path.exists(base_dir):
+        return 0
+
+    for root, dirs, files in os.walk(base_dir, topdown=False):
+        for name in dirs:
+            if len(name) == 8 and name.isdigit():
+                try:
+                    folder_date = datetime.strptime(name, "%d%m%Y").date()
+                    if folder_date < cutoff_date:
+                        target_path = os.path.join(root, name)
+                        shutil.rmtree(target_path)
+                        pruned_count += 1
+                        log_telemetry("LOG_PRUNED", f"Removed expired log archive: {target_path} (Date: {folder_date})", level="WARN")
+                except (OSError, ValueError) as _e:
+                    _logger.debug("log prune folder skipped: %s", _e)
+    return pruned_count
+
+# -----------------------------------------------------------------------------
+# 1. OFFICIAL NSE TRADING CALENDAR & HOLIDAY GUARD (DYNAMIC MONTHLY REFRESH)
+# H2: Single source of truth — loaded from holidays_YYYY.json with monthly refresh.
+# -----------------------------------------------------------------------------
+_HOLIDAY_CACHE = {
+    "year": None,
+    "month": None,
+    "mtime": 0,
+    "holidays": {},
+    "special_sessions": {}
+}
+
+def get_holiday_calendar(target_dt: Optional[datetime] = None, force_refresh: bool = False) -> tuple[dict, dict]:
+    """
+    Dynamically loads and refreshes the official NSE holiday calendar:
+    1. Evaluates target year (supporting holidays_YYYY.json).
+    2. Automatically refreshes on the first run of every new month or if file is modified.
+    3. Falls back gracefully to holidays_2026.json if year-specific file not yet created.
+    """
+    global _HOLIDAY_CACHE
+    dt = target_dt or get_ist_now()
+    year = dt.year
+    month = dt.month
+    
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    cal_path = os.path.join(script_dir, f"holidays_{year}.json")
+    if not os.path.exists(cal_path):
+        cal_path = os.path.join(script_dir, "holidays_2026.json")
+    
+    file_mtime = os.path.getmtime(cal_path) if os.path.exists(cal_path) else 0
+    
+    month_changed = (_HOLIDAY_CACHE["month"] != month) or (_HOLIDAY_CACHE["year"] != year)
+    file_changed = (file_mtime > _HOLIDAY_CACHE["mtime"])
+    
+    if force_refresh or month_changed or file_changed or not _HOLIDAY_CACHE["holidays"]:
+        try:
+            with open(cal_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            holidays = data.get("holidays", {})
+            special = data.get("special_sessions", {})
+            was_initialized = _HOLIDAY_CACHE["month"] is not None
+            _HOLIDAY_CACHE = {
+                "year": year,
+                "month": month,
+                "mtime": file_mtime,
+                "holidays": holidays,
+                "special_sessions": special
+            }
+            if month_changed and was_initialized:
+                log_telemetry(
+                    "CALENDAR_REFRESH",
+                    f"Monthly holiday calendar refresh executed for {dt.strftime('%B %Y')} (Source: {os.path.basename(cal_path)} | {len(holidays)} holidays).",
+                    level="INFO"
+                )
+        except Exception as e:
+            log_telemetry("CALENDAR_REFRESH", f"Calendar load error for {cal_path}: {e}", level="WARN")
+            
+    return _HOLIDAY_CACHE["holidays"], _HOLIDAY_CACHE["special_sessions"]
+
+NSE_HOLIDAYS_2026, SPECIAL_SESSIONS_2026 = get_holiday_calendar()
+
+def evaluate_market_calendar(target_dt: datetime = None) -> tuple[bool, str]:
+    """
+    Evaluates whether the given date is an active trading session.
+    Dynamically accesses the monthly refreshed holiday calendar.
+    Returns (is_trading_day: bool, reason: str).
+    """
+    dt = target_dt or get_ist_now()
+    date_str = dt.strftime("%Y-%m-%d")
+    weekday = dt.weekday()
+
+    if weekday == 5:
+        return False, "Saturday (Weekly Exchange Holiday)"
+    if weekday == 6:
+        return False, "Sunday (Weekly Exchange Holiday)"
+
+    holidays, special_sessions = get_holiday_calendar(dt)
+
+    if date_str in holidays:
+        holiday_name = holidays[date_str]
+        return False, f"Official NSE Holiday ({holiday_name})"
+
+    if date_str in special_sessions:
+        spec = special_sessions[date_str]
+        return True, f"Special Trading Session ({spec['name']} | {spec['window']})"
+
+    return True, "Regular Trading Session"
+
+def get_24h_time_tag(timestamp_str: str) -> str:
+    """
+    Converts any timestamp string (e.g. '08:45 PM', '09:02 AM', '14:30', '14:30:00')
+    into a standardized 4-digit 24-hour time tag (e.g. '2045', '0902', '1430').
+    Falls back to alphanumeric string if parsing fails.
+    """
+    s = str(timestamp_str).strip()
+    # Try parsing 12-hour format with AM/PM (e.g. "08:45 PM")
+    for fmt in ("%I:%M %p", "%I:%M%p", "%I:%M:%S %p", "%I:%M:%S%p", "%H:%M", "%H:%M:%S"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt.strftime("%H%M")
+        except ValueError:
+            continue
+    # Fallback: strip colons, spaces, and lowercase
+    return s.replace(":", "").replace(" ", "_").lower()
+
+def get_or_create_daily_output_dir(base_dir: str = REPORTS_BASE_DIR, target_dt: datetime = None) -> str:
+    """
+    Creates and returns daily report directory hierarchy: reports/YYYY/MM/DDMMYYYY/
+    Keeps markdown and html audit reports safely partitioned from logs.
+    """
+    now = target_dt or get_ist_now()
+    year_str = now.strftime("%Y")
+    month_str = now.strftime("%m")
+    date_str = now.strftime("%d%m%Y")
+    daily_path = os.path.join(base_dir, year_str, month_str, date_str)
+    os.makedirs(daily_path, exist_ok=True)
+    return daily_path
+
+EMAIL_SCHEDULE = [
+    "09:02 AM", "09:10 AM", "09:20 AM", "10:00 AM", "11:00 AM", "12:00 PM", "01:00 PM",
+    "02:00 PM", "02:15 PM", "03:00 PM", "03:30 PM", "04:30 PM", "08:45 PM"
+]
+
+
+def _normalize_hhmm(ts_str: str) -> Optional[str]:
+    """V-39: Parses a 12h or 24h timestamp string into normalized 24h 'HH:MM'."""
+    s = str(ts_str or "").strip()
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%H:%M")
+        except ValueError:
+            pass
+    import re as _re
+    m = _re.search(r'\b(\d{1,2}:\d{2}(?:\s*[APap][Mm])?)\b', s)
+    if m:
+        tok = m.group(1).strip()
+        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+            try:
+                return datetime.strptime(tok, fmt).strftime("%H:%M")
+            except ValueError:
+                pass
+    return None
+
+
+def is_email_milestone(timestamp_str: str, schedule: Optional[List[str]] = None) -> bool:
+    """V-39: Exact HH:MM set-membership check for scheduled email milestones (never substring match)."""
+    sched = schedule if schedule is not None else EMAIL_SCHEDULE
+    sched_set = {hm for item in sched if (hm := _normalize_hhmm(item)) is not None}
+    ts_hm = _normalize_hhmm(timestamp_str)
+    return ts_hm is not None and ts_hm in sched_set
+
+def _wilson_ci_pct(hits: float, n: int, z: float = 1.95996) -> tuple:
+    """V-33: Computes percentage and 95% Wilson score interval [lo, hi] in percent."""
+    if n <= 0:
+        return 0.0, 0.0, 0.0
+    p = max(0.0, min(1.0, float(hits) / float(n)))
+    denom = 1.0 + (z * z) / n
+    center = (p + (z * z) / (2.0 * n)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n)) / denom
+    return round(p * 100.0, 1), round(max(0.0, center - half) * 100.0, 1), round(min(1.0, center + half) * 100.0, 1)
+
+
+def build_email_subject(
+    timestamp_str: str,
+    nifty_spot: float,
+    interval_num: int = 0,
+    prefix: str = "",
+    latest_eval: Optional[Dict[str, Any]] = None,
+    latest_forecast: Optional[Dict[str, Any]] = None,
+    rolling_metrics: Optional[Dict[str, Any]] = None,
+    pre_market_audit: Optional[Dict[str, Any]] = None,
+    tech_bundle: Optional[Dict[str, Any]] = None,
+    stock_decisions: Optional[List[Dict[str, Any]]] = None,
+    action_headline: Optional[str] = None,
+    vix_val: Optional[float] = None,
+    vix_percentile: Optional[float] = None,
+    data_degraded: bool = False,
+    kpis: Optional[Dict[str, Any]] = None,
+) -> str:
+    """V-33 / WP-E: Builds action-first email subject with honest Wilson CI (omit CSS when n < 30)."""
+    act_prefix = "DATA DEGRADED" if data_degraded else (action_headline.strip() if action_headline else "NO ACTION")
+    vix_tag = ""
+    if vix_val is not None and float(vix_val) > 0:
+        pct_s = f" (P{float(vix_percentile):.0f})" if vix_percentile is not None else ""
+        vix_tag = f"VIX {float(vix_val):.1f}{pct_s}"
+    sub_parts = [act_prefix, f"SuTrAna - {prefix}{timestamp_str}", (f"Nifty {nifty_spot:,.2f} (STALE)" if data_degraded else f"Nifty {nifty_spot:,.2f}")]
+    if vix_tag:
+        sub_parts.append(vix_tag)
+
+    is_morning_recon = any(m in timestamp_str for m in ("09:02", "09:10", "09:15", "09:20")) or interval_num in (0, 1)
+    is_after_hours = any(m in timestamp_str for m in ("03:30", "04:30", "08:45", "15:30", "16:30", "20:45")) or interval_num in (24, 25)
+    if not is_morning_recon and not is_after_hours and interval_num == 0:
+        if "PM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour >= 3 and hour != 12:
+                    is_after_hours = True
+            except (ValueError, IndexError) as _e:
+                _logger.debug("PM hour parse skipped: %s", _e)
+        elif "AM" in timestamp_str:
+            try:
+                hour = int(timestamp_str.split(":")[0])
+                if hour < 9:
+                    is_after_hours = True
+            except (ValueError, IndexError) as _e:
+                _logger.debug("AM hour parse skipped: %s", _e)
+
+    n_evals = int((rolling_metrics or {}).get("total_evals") or (rolling_metrics or {}).get("n") or 0)
+
+    if data_degraded:
+        sub_parts.append("Forecast withheld (stale data)")
+    elif "09:10" in timestamp_str or pre_market_audit:
+        v_pct = pre_market_audit.get("velocity_pct", 0.0) if pre_market_audit else 0.0
+        badge = pre_market_audit.get("summary_badge", "EQUILIBRIUM LOCKED") if pre_market_audit else "EQUILIBRIUM LOCKED"
+        sub_parts.append(f"Pre-Open Lock: {v_pct:+.2f}% ({badge})")
+    elif is_morning_recon:
+        if latest_eval:
+            hit_badge = "HIT" if latest_eval.get("directional_hit") else "MISS"
+            css_score = latest_eval.get("composite_success_score")
+            if css_score is not None and n_evals >= 30:
+                sub_parts.append(f"Recon: {hit_badge} (CSS {float(css_score):.0f}%)")
+            else:
+                sub_parts.append(f"Recon: {hit_badge}")
+        else:
+            sub_parts.append("Recon: n/a")
+    elif is_after_hours:
+        if latest_forecast:
+            bias_short = latest_forecast.get("directional_bias", "").replace("_EQUILIBRIUM", "")
+            gap_val = latest_forecast.get("predicted_gap_pts", 0.0)
+            sub_parts.append(f"Next Open: {bias_short} ({gap_val:+.0f} pts)")
+    else:
+        n_tech = (tech_bundle.get("nifty") or tech_bundle.get("nifty_50") or {}) if tech_bundle else {}
+        n_dir = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
+        vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
+        vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
+        sub_parts.append(f"Trend: {n_dir} ({vwap_sp:+.2f}%)")
+
+    if rolling_metrics and n_evals > 0:
+        acc_val = rolling_metrics.get("directional_accuracy_7d")
+        if acc_val is None:
+            acc_val = rolling_metrics.get("composite_success_pct")
+        if acc_val is not None:
+            hits_est = round((float(acc_val) / 100.0) * n_evals)
+            pct, lo, hi = _wilson_ci_pct(hits_est, n_evals)
+            sub_parts.append(f"Hit: n={n_evals}, {pct:.0f}% [{lo:.0f}-{hi:.0f}]")
+
+    sig_list = []
+    if stock_decisions:
+        entry_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "ENTRY")
+        accum_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) == "PARTIALLY_ACCUMULATE")
+        exit_cnt = sum(1 for d in stock_decisions if (d.get("action_directive") or d.get("action")) in ("EXIT", "PARTIALLY_EXIT", "FULL_SETTLE"))
+        if entry_cnt:
+            sig_list.append(f"{entry_cnt} Entry")
+        if accum_cnt:
+            sig_list.append(f"{accum_cnt} Accum")
+        if exit_cnt:
+            sig_list.append(f"{exit_cnt} Exit")
+        if sig_list:
+            sub_parts.append(", ".join(sig_list))
+
+    # Enhancement 1: Net P&L, ROI%, actions, data flags (when KPIs supplied)
+    if kpis:
+        try:
+            net_val = float(kpis.get("portfolio_total_net") or kpis.get("net") or 0)
+            cap_val = float(kpis.get("portfolio_total_capital") or kpis.get("cap") or 0)
+            roi_val = (net_val / cap_val * 100.0) if cap_val else 0.0
+            actions = ", ".join(sig_list) if sig_list else "No Action"
+            _df = kpis.get("data_flags") or kpis.get("data_flag_list") or []
+            if isinstance(_df, dict):
+                _df = list(_df)
+            if isinstance(_df, list) and _df:
+                top_flags = ", ".join(str(x.get("key") if isinstance(x, dict) else x) for x in _df[:3])
+            else:
+                top_flags = "Data Flags: 0"
+            cap_txt = f"{cap_val/1e5:.1f} L" if cap_val else "—"
+            sub_parts.append(f"Net {inr(net_val)} ({pc(roi_val)}) on ₹{cap_txt} deployed")
+            sub_parts.append(actions)
+            sub_parts.append(top_flags)
+        except Exception as _kpi_exc:
+            _logger.debug("subject KPI enhancement skipped: %s", _kpi_exc)
+
+    return " | ".join(sub_parts)
+
+
+def evaluate_event_alerts(
+    nifty_spot: float,
+    banknifty_spot: float,
+    options_legs: Optional[List[Dict[str, Any]]] = None,
+    swing_assets: Optional[List[Dict[str, Any]]] = None,
+    heavyweights: Optional[List[Dict[str, Any]]] = None,
+    data_source_label: str = "MCP_BRIDGE",
+    today_iso: Optional[str] = None,
+    run_error: Optional[str] = None,
+    state_path: Optional[str] = None,
+    volatility_context: Optional[Dict[str, Any]] = None,
+    macro_vix_regime: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    V-40: Evaluates immediate event alerts (strike proximity, delta breach, expiry day, stop hit,
+    data outage, failed run) and deduplicates unchanged states via a gitignored state file.
+
+    E5 (catalog, 2026-12-11): WP-B regime rules on the structured E2 fields —
+    negative VRP20, backwardated term slope, extreme VIX percentile (>=90/<=10).
+    Fingerprints bucket the condition so dedup does not flap on small moves.
+    """
+    today_s = today_iso or get_ist_now().strftime("%Y-%m-%d")
+    candidates: List[Dict[str, Any]] = []
+
+    if run_error:
+        candidates.append({
+            "key": "failed_run:interval",
+            "severity": "CRITICAL",
+            "type": "failed_run",
+            "title": "Interval Run Failed",
+            "detail": str(run_error)[:200],
+            "fingerprint": str(run_error)[:80],
+        })
+
+    src_u = str(data_source_label or "").upper()
+    if nifty_spot <= 0 or banknifty_spot <= 0 or "STALE" in src_u or "NO_DATA" in src_u:
+        candidates.append({
+            "key": "data_outage:feed",
+            "severity": "CRITICAL",
+            "type": "data_outage",
+            "title": f"Data Feed Degraded ({data_source_label})",
+            "detail": f"Nifty={nifty_spot}, BankNifty={banknifty_spot}, Source={data_source_label}",
+            "fingerprint": f"{src_u}:{nifty_spot <= 0}:{banknifty_spot <= 0}",
+        })
+
+    for leg in (options_legs or []):
+        if str(leg.get("status", "ACTIVE")).upper() == "ARCHIVED":
+            continue
+        l_name = str(leg.get("name", "LEG"))
+        und = str(leg.get("underlying") or ("BANKNIFTY" if "Bank" in l_name else "NIFTY")).upper()
+        u_spot = banknifty_spot if "BANK" in und else nifty_spot
+        strike = float(leg.get("strike_price", 0.0) or 0.0)
+        exp = str(leg.get("expiry_date") or "")[:10]
+        delta_v = abs(float(leg.get("delta", leg.get("contract_delta", 0.0)) or 0.0))
+
+        if delta_v >= 0.35:
+            candidates.append({
+                "key": f"delta_breach:{l_name}",
+                "severity": "CRITICAL",
+                "type": "delta_breach",
+                "title": f"Delta Breach on {l_name} (|Δ|={delta_v:.2f})",
+                "detail": f"Spot={u_spot:.2f}, Strike={strike:.0f}, |Delta|={delta_v:.2f}",
+                "fingerprint": f"{strike:.0f}:{delta_v >= 0.45}",
+            })
+        elif strike > 0 and u_spot > 0 and abs(u_spot - strike) / strike <= 0.005:
+            candidates.append({
+                "key": f"strike_proximity:{l_name}",
+                "severity": "WARN",
+                "type": "strike_proximity",
+                "title": f"Strike Proximity Alert on {l_name}",
+                "detail": f"Spot={u_spot:.2f} within 0.5% of Strike={strike:.0f}",
+                "fingerprint": f"{strike:.0f}",
+            })
+
+        if exp and exp == today_s:
+            candidates.append({
+                "key": f"expiry_day:{l_name}:{exp}",
+                "severity": "WARN",
+                "type": "expiry_day",
+                "title": f"Expiry Day Contract: {l_name} ({exp})",
+                "detail": f"Contract {l_name} expires today ({exp}).",
+                "fingerprint": exp,
+            })
+
+    # E5 (catalog, 2026-12-11): WP-B regime alerts — previously report text only,
+    # now structured alerts via the E2 interval_kpis fields.
+    _vc = volatility_context or {}
+    _vrp20 = _vc.get("vrp_20d")
+    if _vrp20 is not None:
+        try:
+            _vrp20f = float(_vrp20)
+        except (TypeError, ValueError):
+            _vrp20f = None
+        if _vrp20f is not None and _vrp20f < 0.0:
+            candidates.append({
+                "key": "negative_vrp:wpb",
+                "severity": "WARN",
+                "type": "negative_vrp",
+                "title": "Negative VRP20 (implied < realized)",
+                "detail": f"VRP20={_vrp20f:+.2f} pts (ref IV {_vc.get('ref_iv_pct')}% vs RV20 {_vc.get('rv_20d_pct')}%)",
+                "fingerprint": "vrp20<0",
+            })
+    _slope = _vc.get("term_slope_pts")
+    if _slope is not None:
+        try:
+            _slopef = float(_slope)
+        except (TypeError, ValueError):
+            _slopef = None
+        if _slopef is not None and _slopef < -0.5:
+            candidates.append({
+                "key": "backwardation:wpb",
+                "severity": "WARN",
+                "type": "backwardation",
+                "title": "IV Term Backwardation (W0 > far)",
+                "detail": f"Term slope {_slopef:+.2f} pts — near-term fear premium over far horizons",
+                "fingerprint": "slope<-0.5",
+            })
+    _vpct = _vc.get("vix_iv_percentile")
+    if _vpct is None and macro_vix_regime:
+        _vpct = macro_vix_regime.get("vix_percentile")
+    if _vpct is not None:
+        try:
+            _vpctf = float(_vpct)
+        except (TypeError, ValueError):
+            _vpctf = None
+        if _vpctf is not None and _vpctf >= 90.0:
+            candidates.append({
+                "key": "vix_extreme_high:wpb",
+                "severity": "WARN",
+                "type": "vix_extreme_high",
+                "title": "VIX Percentile Extreme High (>=90)",
+                "detail": f"VIX percentile {_vpctf:.0f} — option premium rich vs 252d history",
+                "fingerprint": "vpct>=90",
+            })
+        elif _vpctf is not None and _vpctf <= 10.0:
+            candidates.append({
+                "key": "vix_extreme_low:wpb",
+                "severity": "WARN",
+                "type": "vix_extreme_low",
+                "title": "VIX Percentile Extreme Low (<=10)",
+                "detail": f"VIX percentile {_vpctf:.0f} — vol unusually cheap vs 252d history",
+                "fingerprint": "vpct<=10",
+            })
+
+    for eq in list(swing_assets or []) + list(heavyweights or []):
+        tkr = str(eq.get("ticker", "")).strip()
+        spot_v = float(eq.get("current_spot", 0.0) or 0.0)
+        floor_v = float(eq.get("safe_floor", 0.0) or 0.0)
+        if tkr and floor_v > 0 and spot_v > 0 and spot_v < floor_v:
+            candidates.append({
+                "key": f"stop_hit:{tkr}",
+                "severity": "CRITICAL",
+                "type": "stop_hit",
+                "title": f"Stop Floor Hit: {tkr} (₹{spot_v:.2f} < ₹{floor_v:.2f})",
+                "detail": f"{tkr} spot ₹{spot_v:.2f} breached safe floor ₹{floor_v:.2f}",
+                "fingerprint": f"{floor_v:.2f}",
+            })
+
+    st_file = state_path or os.getenv("SUTRANA_ALERT_STATE_PATH", "alert_state.json")
+    prev_state: Dict[str, Any] = {}
+    try:
+        if os.path.exists(st_file):
+            with open(st_file, "r", encoding="utf-8") as sf:
+                loaded = json.load(sf)
+                if isinstance(loaded, dict):
+                    prev_state = loaded
+    except (OSError, json.JSONDecodeError, ValueError):
+        prev_state = {}
+
+    fired: List[Dict[str, Any]] = []
+    new_state: Dict[str, Any] = {}
+    for ev in candidates:
+        k = ev["key"]
+        fp = f"{ev['severity']}:{ev['fingerprint']}"
+        new_state[k] = fp
+        if prev_state.get(k) != fp:
+            ev["subject"] = f"[{ev['severity']}] SuTrAna Alert: {ev['title']}"
+            fired.append(ev)
+
+    try:
+        atomic_write_json(st_file, new_state)
+    except OSError:
+        pass
+
+    return fired
+
+
+def _is_valid_email_addr(addr: str) -> bool:
+    """Basic structural check for an email address before opening SMTP."""
+    if not addr or "@" not in addr or any(ch.isspace() for ch in addr):
+        return False
+    local, domain = addr.split("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+
+
+def _send_mime_with_retries(
+    msg_obj,
+    recipients_list: list,
+    sender: str,
+    password: str,
+    smtp_host: str,
+    smtp_port: int,
+    max_attempts: int = 3,
+    sleep_fn=None,
+):
+    """Sends a MIME message over SMTP_SSL with TLS context and exponential backoff (never retries auth errors)."""
+    import ssl
+    _sleep = sleep_fn or time.sleep
+    ssl_ctx = ssl.create_default_context()
+    last_exc = None
+    for attempt in range(max_attempts):
+        try:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12, context=ssl_ctx) as server:
+                server.login(sender, password)
+                server.send_message(msg_obj, from_addr=sender, to_addrs=recipients_list)
+            return
+        except smtplib.SMTPAuthenticationError:
+            raise
+        except (smtplib.SMTPException, OSError) as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                _sleep(2 ** attempt)
+    if last_exc is not None:
+        raise last_exc
+
+
+# ---------------------------------------------------------------------------
+# Option B (2026-12-10): email-safe inlining of the one-minute PRIMARY body.
+# Mail clients strip <style> blocks and external fonts, so the raw document
+# rendered un-themed in mail even though the attached file (opened in a
+# browser) looked perfect. This transforms a COPY of the document for the
+# HTML body part only — the on-disk file and the attachment stay canonical.
+# Light palette only: the file's :root light vars are resolved to hex values;
+# @media / dark-scheme rules are skipped (email renders the light theme).
+# Supported selectors cover the sample engine's full vocabulary (probed on
+# real output): *, tag, .cls, .a.b, tag.cls, one-level descendant chains,
+# :first-of-type / :last-child / :first-child. Cascade: specificity, then
+# source order; pre-existing inline style= always wins. Any failure returns
+# the original text so the previous behaviour is never made worse.
+# ---------------------------------------------------------------------------
+_EMAIL_INLINE_SKIP_PROPS = {"box-sizing", "scroll-padding-top"}
+
+
+def _parse_css_declarations(block: str) -> dict:
+    decls = {}
+    for part in str(block or "").split(";"):
+        if ":" not in part:
+            continue
+        prop, _, val = part.partition(":")
+        prop, val = prop.strip().lower(), val.strip()
+        if prop and val:
+            decls[prop] = val
+    return decls
+
+
+def _resolve_css_vars(value: str, palette: dict) -> str:
+    def _sub(m):
+        inner = m.group(1)
+        name, _, fallback = inner.partition(",")
+        name = name.strip()
+        if name in palette:
+            return palette[name]
+        return fallback.strip() if fallback.strip() else m.group(0)
+    return re.sub(r"var\(\s*([^()]*)\)", _sub, str(value))
+
+
+def _css_simple_selector(el, token: str) -> bool:
+    """Match one compound token (tag/.cls/pseudo mix) against an element."""
+    tag = None
+    classes = []
+    pseudos = []
+    pos = 0
+    m = re.match(r"^(\*|[a-zA-Z][\w-]*)", token)
+    if m:
+        if m.group(1) != "*":
+            tag = m.group(1).lower()
+        pos = m.end()
+    for mm in re.finditer(r"([.:])([\w-]+)", token[pos:]):
+        if mm.group(1) == ".":
+            classes.append(mm.group(2))
+        else:
+            pseudos.append(mm.group(2))
+    if tag is not None and el.name != tag:
+        return False
+    el_classes = el.get("class") or []
+    if any(c not in el_classes for c in classes):
+        return False
+    for pseudo in pseudos:
+        sibs = [s for s in el.parent.children if getattr(s, "name", None)] if el.parent else []
+        if pseudo == "first-child":
+            if not sibs or sibs[0] is not el:
+                return False
+        elif pseudo == "last-child":
+            if not sibs or sibs[-1] is not el:
+                return False
+        elif pseudo == "first-of-type":
+            same = [s for s in sibs if s.name == el.name]
+            if not same or same[0] is not el:
+                return False
+        elif pseudo == "last-of-type":
+            same = [s for s in sibs if s.name == el.name]
+            if not same or same[-1] is not el:
+                return False
+        else:
+            return False  # unsupported pseudo: rule never matches
+    return True
+
+
+def _css_selector_matches(el, selector: str) -> bool:
+    tokens = selector.split()
+    if not tokens or not _css_simple_selector(el, tokens[-1]):
+        return False
+    # Descendant chain (the engine uses single-level ".x tag" / ".x .y");
+    # walking up for each token in order handles those.
+    ancestor = el.parent
+    for token in reversed(tokens[:-1]):
+        found = None
+        while ancestor is not None and getattr(ancestor, "name", None):
+            if _css_simple_selector(ancestor, token):
+                found = ancestor
+                break
+            ancestor = ancestor.parent
+        if found is None:
+            return False
+        ancestor = found.parent
+    return True
+
+
+def _css_specificity(selector: str) -> tuple:
+    ids = selector.count("#")
+    classes = selector.count(".") + selector.count(":")
+    tags = sum(1 for t in selector.split() if re.match(r"^(\*|[a-zA-Z])", t) and not t.startswith(("*", ".")))
+    return (ids, classes, tags)
+
+
+def _inline_email_css(html_text: str) -> str:
+    """Transform one-minute HTML into an email-safe variant (see banner above).
+    Never raises; returns the input unchanged on any problem."""
+    try:
+        from bs4 import BeautifulSoup
+    except Exception:  # pragma: no cover - bs4 ships with the engine
+        return html_text
+    try:
+        soup = BeautifulSoup(html_text, "html.parser")
+        style_tags = soup.find_all("style")
+        if not style_tags and "var(--" not in html_text:
+            return html_text
+        css = "\n".join(str(s.get_text()) for s in style_tags)
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+
+        # Tokenise into flat rules, skipping @-blocks (@media etc.).
+        flat_rules = []  # (selector_text, declarations_text)
+        i, n = 0, len(css)
+        while i < n:
+            j = css.find("{", i)
+            if j < 0:
+                break
+            prelude = css[i:j].strip()
+            depth, k = 1, j + 1
+            while k < n and depth:
+                if css[k] == "{":
+                    depth += 1
+                elif css[k] == "}":
+                    depth -= 1
+                k += 1
+            body_css = css[j + 1:k - 1]
+            if prelude.startswith("@"):
+                pass  # @media/@supports etc.: email gets the light base theme
+            elif prelude:
+                flat_rules.append((prelude, body_css))
+            i = k
+
+        # Light palette from plain :root rules only (dark overrides live in
+        # @media blocks or [data-theme] selectors — both excluded here).
+        palette = {}
+        for sel_text, body_css in flat_rules:
+            for one in sel_text.split(","):
+                if one.strip() == ":root":
+                    for prop, val in _parse_css_declarations(body_css).items():
+                        if prop.startswith("--"):
+                            palette[prop] = val
+
+        rules = []  # (specificity, source_index, selector, decls)
+        for idx, (sel_text, body_css) in enumerate(flat_rules):
+            decls = {p: v for p, v in _parse_css_declarations(body_css).items()
+                     if not p.startswith("--") and p not in _EMAIL_INLINE_SKIP_PROPS}
+            if not decls:
+                continue
+            for one in sel_text.split(","):
+                one = one.strip()
+                if not one or one == ":root" or one.startswith(":root["):
+                    continue
+                rules.append((_css_specificity(one), idx, one, decls))
+
+        for el in soup.find_all(True):
+            if el.name in ("style", "script", "meta", "link", "title"):
+                continue
+            merged = {}
+            for _spec, _idx, sel, decls in sorted(rules, key=lambda r: (r[0], r[1])):
+                if _css_selector_matches(el, sel):
+                    merged.update(decls)
+            existing = _parse_css_declarations(el.get("style") or "")
+            merged.update(existing)  # inline style= always wins
+            if merged:
+                el["style"] = "; ".join(
+                    f"{p}: {_resolve_css_vars(v, palette)}" for p, v in merged.items()
+                )
+
+        for s in style_tags:
+            s.decompose()
+        for lnk in soup.find_all("link"):
+            href = str(lnk.get("href") or "")
+            if "fonts.g" in href or "stylesheet" in str(lnk.get("rel") or []):
+                lnk.decompose()
+        out = str(soup)
+        if "var(--" in out or "<style" in out.lower():
+            return html_text  # incomplete transform: keep original behaviour
+        return out
+    except Exception:
+        return html_text
+
+
+def _resolve_one_minute_body(one_minute_attachment):
+    """Read the one-minute HTML for PRIMARY body use. Returns (html_str, size) or (None, reason).
+
+    Defensive: missing/unreadable/empty/fragment files fall back to the
+    production body — never raise, never send an empty primary body.
+    """
+    if not one_minute_attachment:
+        return None, "no attachment path"
+    try:
+        with open(one_minute_attachment, "rb") as _f:
+            raw = _f.read()
+    except OSError as _e:
+        return None, f"unreadable: {_e}"
+    if not raw:
+        return None, "empty file"
+    try:
+        text = raw.decode("utf-8", "replace")
+    except Exception as _e:  # pragma: no cover - decode(replace) cannot raise in practice
+        return None, f"decode failed: {_e}"
+    if "<html" not in text.lower() or "<body" not in text.lower():
+        return None, "not a full HTML document (missing <html>/<body>)"
+    # Option B (2026-12-10): PRIMARY body is an email-safe inlined copy.
+    # The attachment is re-read from disk separately and stays canonical.
+    if _one_minute_email_inline_enabled is not None:
+        try:
+            if _one_minute_email_inline_enabled():
+                text = _inline_email_css(text)
+        except Exception as _inline_exc:  # inlining must never break dispatch
+            _logger.debug("email CSS inlining skipped: %s", _inline_exc)
+    return text, len(raw)
+
+
+def send_milestone_report(subject: str, md_text: str, html_body: str, attachments: list = None, event_alerts: list = None, sleep_fn=None, one_minute_attachment=None, one_minute_primary: bool = False):
+    """V-37: Dispatches milestone audit report with pre-validation, standard headers, retries, and outbox/ queue.
+
+    ENH-16 §7.1 PRIMARY (2026-12-10): when one_minute_primary is set and the
+    one-minute file resolves to a complete HTML document within the size cap,
+    that document becomes the HTML body part (plus a compact footer: event
+    alerts + pointers). The production HTML is NOT embedded as the body in
+    that mode; it remains attached (attachments=[out_md, out_html]) and on
+    disk exactly as before. The plain-text part always carries the full
+    markdown report. Any one-minute failure falls back to the production
+    body with the Phase-5 banner note, so mail is never lost.
+    """
+    import email
+    import email.utils
+    import uuid
+
+    sender = (os.getenv("MAIL_SENDER") or os.getenv("SENDER_EMAIL") or "").strip()
+    raw_password = (os.getenv("MAIL_PASSWORD") or os.getenv("SENDER_APP_PASSWORD") or "").strip()
+    password = raw_password.replace(" ", "")
+    target = os.getenv("TARGET_EMAIL", "").strip()
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "465"))
+    outbox_dir = os.getenv("SUTRANA_OUTBOX_DIR", "outbox").strip() or "outbox"
+    max_attach_bytes = 20 * 1024 * 1024
+
+    recipients = [r.strip() for r in target.split(",") if r.strip()]
+    if not recipients or not all(_is_valid_email_addr(r) for r in recipients):
+        log_telemetry("EMAIL_STATUS", "SKIPPED - Invalid or blank TARGET_EMAIL in .env.", level="WARN")
+        return False
+
+    if not sender or not password or not _is_valid_email_addr(sender):
+        log_telemetry("EMAIL_STATUS", f"SKIPPED - Sender credentials not set in .env. Target: {', '.join(recipients)}", level="WARN")
+        return False
+
+    # Flush any previously queued .eml messages in outbox/ before sending the new report
+    if os.path.isdir(outbox_dir):
+        for eml_path in sorted(glob.glob(os.path.join(outbox_dir, "*.eml"))):
+            try:
+                with open(eml_path, "rb") as ef:
+                    queued_msg = email.message_from_bytes(ef.read())
+                q_to = [r.strip() for r in str(queued_msg.get("To", "")).split(",") if r.strip()] or recipients
+                _send_mime_with_retries(queued_msg, q_to, sender, password, smtp_host, smtp_port, sleep_fn=sleep_fn)
+                os.remove(eml_path)
+                log_telemetry("EMAIL_OUTBOX", f"Resent queued outbox message: {os.path.basename(eml_path)}", level="SUCCESS")
+            except Exception as q_exc:
+                log_telemetry("EMAIL_OUTBOX", f"Queued outbox resend deferred ({os.path.basename(eml_path)}): {q_exc}", level="WARN")
+
+    start_t = time.time()
+    domain_part = sender.split("@", 1)[1] if "@" in sender else "sutrana.local"
+    msg = MIMEMultipart("mixed")
+    msg["Subject"] = subject
+    msg["From"] = f"SuTrAna - Sunil's Trade Analyzer <{sender}>"
+    msg["To"] = ", ".join(recipients)
+    msg["Date"] = email.utils.formatdate(localtime=True)
+    msg["Message-ID"] = email.utils.make_msgid(domain=domain_part)
+
+    # ENH-16 §7.1 Phase 3/5: resolve the one-minute attachment BEFORE building
+    # the body parts, so the body note is part of the attached MIMEText.
+    _om_resolved = None
+    _om_name = ""
+    if one_minute_attachment and os.path.exists(one_minute_attachment):
+        _om_size = os.path.getsize(one_minute_attachment)
+        _om_name = os.path.basename(one_minute_attachment)
+        if _om_size <= max_attach_bytes:
+            _om_resolved = one_minute_attachment
+        else:
+            log_telemetry("ONE_MINUTE_ATTACH_SKIP", f"One-minute attachment skipped (oversized: {_om_size} bytes): {_om_name}", level="WARN")
+            _om_name = ""
+
+    # Event alerts — folded in BEFORE alt.attach (the old post-attach append
+    # never reached the MIME parts; see ENH-16 §7.1 note, fixed here for both modes).
+    _alert_text = ""
+    if event_alerts:
+        _alert_parts = []
+        for ev in event_alerts:
+            sev = ev.get("severity", "INFO").upper()
+            title = ev.get("title", "Untitled")[:80]
+            detail = (ev.get("detail") or "")[:120].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            if sev == "CRITICAL":
+                _alert_parts.append(f"[CRITICAL] {title}: {detail}")
+            elif sev == "WARN":
+                _alert_parts.append(f"[WARN] {title}: {detail}")
+            else:
+                _alert_parts.append(f"[INFO] {title}: {detail}")
+        _alert_text = " | ".join(_alert_parts)
+
+    # PRIMARY body swap (2026-12-10): one-minute document replaces the HTML
+    # body part; production HTML stays in attachments. Any failure -> fallback.
+    _om_primary_html = None
+    _om_primary_reason = ""
+    if one_minute_primary and _om_resolved:
+        _om_primary_html, _om_primary_reason = _resolve_one_minute_body(_om_resolved)
+        if _om_primary_html is None:
+            log_telemetry(
+                "ONE_MINUTE_PRIMARY_FALLBACK",
+                f"One-minute primary body unavailable ({_om_primary_reason}); using production HTML body.",
+                level="WARN",
+            )
+
+    _attach_names_hint = []
+    for _ap in (attachments or []):
+        if isinstance(_ap, (str, os.PathLike)):
+            _attach_names_hint.append(os.path.basename(str(_ap)))
+
+    if _om_resolved:
+        md_text += f"\n\n--- One-Minute View ---\nOne-minute view: {_om_name}"
+    if _alert_text:
+        md_text += f"\n\n--- Event Alerts ---\n{_alert_text}"
+
+    if _om_primary_html is not None:
+        # --- Replacement mode: one-minute document is the HTML body. ---
+        _foot_parts = []
+        # Explicit colour/size: with Option-B inlining the .sub class rule no
+        # longer exists in the body, so the footer must style itself.
+        _foot_style = ' style="margin-top:8px;color:#5b6776;font-size:13px"'
+        if _alert_text:
+            _foot_parts.append(f'<p{_foot_style}><b>Event Alerts:</b> {_alert_text}</p>')
+        _foot_parts.append(
+            f'<p{_foot_style}><b>One-Minute View (primary):</b> '
+            f'this body is the attached {_om_name}; the full production report is attached as '
+            f'{", ".join(_attach_names_hint) or "the .md/.html attachments"}.</p>'
+        )
+        _foot_html = "\n".join(_foot_parts)
+        _close_idx = _om_primary_html.lower().rfind("</body>")
+        if _close_idx >= 0:
+            html_body = _om_primary_html[:_close_idx] + _foot_html + _om_primary_html[_close_idx:]
+        else:
+            html_body = _om_primary_html + _foot_html
+        log_telemetry(
+            "ONE_MINUTE_PRIMARY",
+            f"Email HTML body replaced with one-minute view ({_om_name}); production MD/HTML remain attached.",
+        )
+    elif _om_resolved:
+        # --- Fallback / attach-only mode: production body + note (+ banner). ---
+        _om_banner = ""
+        if one_minute_primary:
+            _om_banner = ('<p style="margin:12px 0; padding:10px 14px; border:1px solid #bfdbfe; '
+                          'border-left:4px solid #2563eb; border-radius:6px; background-color:#eff6ff;">'
+                          '<b>One-minute view (primary):</b> open the attached file for the action-first summary.</p>')
+        html_body += (f'\n    <p class="sub" style="margin-top:8px"><b>One-Minute View:</b> {_om_name} (attached)</p>'
+                      + _om_banner)
+        if _alert_text:
+            html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
+    elif _alert_text:
+        html_body += f'\n    <p class="sub" style="margin-top:8px"><b>Event Alerts:</b> {_alert_text}</p>'
+
+    # SA-28 / P3: Apply email body size budget (fit_email_body keeps priority layer + footer, drops trailing <details>)
+    _body_before = len(html_body.encode("utf-8"))
+    html_body = fit_email_body(html_body)
+    if len(html_body.encode("utf-8")) < _body_before:
+        log_telemetry(
+            "EMAIL_BODY_TRIMMED",
+            f"HTML body {_body_before} -> {len(html_body.encode('utf-8'))} bytes (mail-client clip budget); full report remains attached.",
+            level="INFO",
+        )
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(md_text, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+    msg.attach(alt)
+
+    attached_names = []
+    if attachments:
+        for filepath in attachments:
+            if os.path.exists(filepath):
+                fsize = os.path.getsize(filepath)
+                fname = os.path.basename(filepath)
+                if fsize > max_attach_bytes:
+                    log_telemetry("EMAIL_ATTACHMENT_SKIP", f"Skipped oversized attachment {fname} ({fsize} bytes > 20 MB).", level="WARN")
+                    continue
+                with open(filepath, "rb") as f:
+                    part = MIMEApplication(f.read(), Name=fname)
+                    part["Content-Disposition"] = f'attachment; filename="{fname}"'
+                    msg.attach(part)
+                    attached_names.append(fname)
+
+    # ENH-16 §7.1 Phase 3/5: attach the pre-resolved one-minute file (body note
+    # was already folded into md_text/html_body above, before alt.attach).
+    if _om_resolved and _om_name not in attached_names:
+        try:
+            with open(_om_resolved, "rb") as _omf:
+                _om_part = MIMEApplication(_omf.read(), Name=_om_name)
+                _om_part["Content-Disposition"] = f'attachment; filename="{_om_name}"'
+                msg.attach(_om_part)
+                attached_names.append(_om_name)
+        except OSError as _om_exc:
+            log_telemetry("ONE_MINUTE_ATTACH_SKIP", f"One-minute attachment skipped ({_om_name}): {_om_exc}", level="WARN")
+
+    try:
+        _send_mime_with_retries(msg, recipients, sender, password, smtp_host, smtp_port, sleep_fn=sleep_fn)
+        latency = round(time.time() - start_t, 2)
+        log_telemetry("EMAIL_STATUS", f"SUCCESS - Delivered to {', '.join(recipients)} | Attachments: {attached_names} | Latency: {latency}s | Host: {smtp_host}:{smtp_port}", level="SUCCESS")
+        return True
+    except Exception as e:
+        latency = round(time.time() - start_t, 2)
+        os.makedirs(outbox_dir, exist_ok=True)
+        eml_file = os.path.join(outbox_dir, f"unsent_{int(time.time())}_{uuid.uuid4().hex[:8]}.eml")
+        try:
+            with open(eml_file, "wb") as out_f:
+                out_f.write(msg.as_bytes())
+        except OSError:
+            pass
+        log_telemetry("EMAIL_STATUS", f"FAILED - Queued to {eml_file} for {', '.join(recipients)}: {e} (after {latency}s)", level="ERROR")
+        return False
+
+def start_local_dashboard():
+    """Starts a non-blocking background HTTP server to host webapp_dashboard.html.
+    FIX C7: Binds to 127.0.0.1 only and uses SafeDashboardHandler to block access to
+    sensitive files (.env, *.py, portfolio.db, mcp_live_feed.json, logs/).
+    """
+    import posixpath
+    import urllib.parse
+
+    class SafeDashboardHandler(http.server.SimpleHTTPRequestHandler):
+        # Allowed exact filenames (at root level)
+        _ALLOWED_FILES = {
+            "webapp_dashboard.html",
+            "portfolio_db_viewer.html",
+            "current_interval.html",
+            "current_interval.md",
+            "current_interval.json",
+            "portfolio_state.json",
+        }
+        # Allowed path prefixes (directory trees)
+        _ALLOWED_PREFIXES = (
+            "/reports/",
+        )
+
+        def do_GET(self):
+            # SA-14: Host-header validation (DNS-rebinding defence). The server
+            # binds 127.0.0.1, but a browser on another origin could otherwise
+            # resolve a hostile name to loopback and read reports/health.
+            _host = str(self.headers.get("Host") or "").strip().lower()
+            _host_only = _host.rsplit(":", 1)[0] if ":" in _host else _host
+            if _host_only not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+                self.send_error(403, "Forbidden (Host)")
+                return
+            # Normalise path: strip query string and decode percent-encoding
+            raw_path = self.path.split("?", 1)[0]
+            clean = posixpath.normpath(urllib.parse.unquote(raw_path))
+            # Normalise Windows separators and strip leading slash for name check
+            clean_name = clean.lstrip("/").replace("\\", "/")
+
+            # Health/Readiness endpoints (P1 observability)
+            if clean_name == "health":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
+                return
+            if clean_name == "ready":
+                # Check critical dependencies
+                try:
+                    # Check DB accessibility
+                    import sqlite3
+                    with sqlite3.connect(DB_PATH, timeout=5) as conn:
+                        conn.execute("SELECT 1")
+                    # Check MCP bridge file
+                    bridge_ok = os.path.exists(MCP_BRIDGE_PATH)
+                    # Check runner lock
+                    lock_ok = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock"))
+                    
+                    if bridge_ok:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"status": "ready"}')
+                    else:
+                        self.send_response(503)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"status": "not_ready", "reason": "mcp_bridge_missing"}')
+                except Exception:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status": "not_ready", "reason": "check_failed"}')
+                return
+            if clean_name == "metrics":
+                # P3: Prometheus exposition (loopback-only dashboard server).
+                try:
+                    from prometheus_metrics import PROMETHEUS_METRICS
+                    body = PROMETHEUS_METRICS.generate_metrics_text().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status": "metrics_unavailable"}')
+                return
+
+
+            # ENH-16 §7.1 Phase 4: latest one-minute view shortcut.
+            # Resolves to the newest *_one_minute.html under reports/.
+            if clean_name == "one_minute/latest.html":
+                latest = None
+                try:
+                    from one_minute_report import find_latest_one_minute as _find_om
+                    latest = _find_om(REPORTS_BASE_DIR)
+                except Exception:
+                    latest = None
+                if latest:
+                    rel = "/" + os.path.relpath(latest, ".").replace("\\", "/")
+                    self.send_response(302)
+                    self.send_header("Location", rel)
+                    self.end_headers()
+                else:
+                    self.send_error(404, "No one-minute view generated yet (enable ENABLE_ONE_MINUTE_VIEW)")
+                return
+
+            allowed = False
+            # Check exact filenames
+            if clean_name in self._ALLOWED_FILES:
+                allowed = True
+            # Check allowed directory prefixes on the NORMALISED path (SA-14:
+            # raw self.path allowed "/reports/../.env"-style escapes past the
+            # prefix test before normpath could collapse them).
+            elif any(("/" + clean_name).startswith(pfx) for pfx in self._ALLOWED_PREFIXES):
+                allowed = True
+
+            if not allowed:
+                self.send_error(403, "Forbidden")
+                return
+
+            super().do_GET()
+
+        def log_message(self, format, *args):  # silence default access logs
+            pass
+
+    try:
+        # SA-14: threaded server — one slow report download must not block
+        # /health or /metrics probes (was single-threaded TCPServer).
+        with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), SafeDashboardHandler) as httpd:
+            log_telemetry("DASHBOARD", f"Active at http://localhost:{PORT}/webapp_dashboard.html")
+            httpd.serve_forever()
+    except Exception as e:
+        log_telemetry("DASHBOARD", f"Port {PORT} notice: {e}", level="WARN")
+
+
+from mdr_phases.phase_ingest import (
+    _run_phase_ingest,
+)
+
+
+
+
+
+from mdr_phases.phase_distribute import (
+    _run_phase_distribute,
+)
+
+
+
+
+
+from mdr_phases.phase_mark_stocks import (
+    _run_phase_mark_stocks,
+)
+
+
+
+
+def _is_degraded_source(label: Any) -> bool:
+    """ENH-17 / V-56: True when the feed label shows stale, cached or missing data."""
+    s = str(label or "").upper()
+    return (not s) or any(tok in s for tok in ("STALE", "NO_DATA", "MISSING"))
+
+
+def _parse_settlement_prices(argv: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None) -> Dict[str, float]:
+    """
+    ENH-17: exchange-published final settlement prices supplied by you, e.g.
+      --settlement-price NIFTY=25123.45 --settlement-price BANKNIFTY=58970.10
+    or environment SETTLEMENT_PRICE_NIFTY / SETTLEMENT_PRICE_BANKNIFTY. Invalid or non-positive values are ignored.
+    """
+    argv = sys.argv if argv is None else argv
+    env = os.environ if env is None else env
+    out: Dict[str, float] = {}
+    pairs: List[str] = []
+    for i, a in enumerate(argv):
+        if a == "--settlement-price" and i + 1 < len(argv):
+            pairs.extend(re.split(r"[;\s]+|,(?=[A-Za-z])", argv[i + 1]))
+        elif a.startswith("--settlement-price="):
+            pairs.extend(re.split(r"[;\s]+|,(?=[A-Za-z])", a.split("=", 1)[1]))
+    for und in ("NIFTY", "BANKNIFTY"):
+        if env.get(f"SETTLEMENT_PRICE_{und}"):
+            pairs.append(f"{und}={env[f'SETTLEMENT_PRICE_{und}']}")
+    for p in pairs:
+        if "=" not in p:
+            continue
+        k, v = p.split("=", 1)
+        try:
+            px = float(v.strip().replace(",", ""))
+            if px > 0:
+                out[k.strip().upper()] = px
+        except ValueError:
+            continue
+    return out
+
+
+def _load_settlement_file(path: Optional[str] = None) -> Dict[str, Dict[str, float]]:
+    """
+    ENH-17: reads `settlement_prices.json` (gitignored) so you can enter exchange-published final settlement prices
+    without restarting the runner. Format: {"2026-12-08": {"NIFTY": 25040.0, "BANKNIFTY": 58970.1}}.
+    Invalid dates, underlyings or non-positive prices are ignored.
+    """
+    import json as _json
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "settlement_prices.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = _json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    out: Dict[str, Dict[str, float]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for d, per in raw.items():
+        if not (isinstance(per, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))):
+            continue
+        for und, px in per.items():
+            try:
+                u = str(und).upper()
+                v = float(px)
+                if u in ("NIFTY", "BANKNIFTY") and v > 0:
+                    out.setdefault(str(d), {})[u] = v
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+
+from mdr_phases.phase_mark_options import (
+    _run_phase_mark_options,
+)
+
+
+
+
+from mdr_phases.phase_options_defense_and_rolls import (
+    _is_live_session_window,  # noqa: F401 - facade re-export
+    _run_phase_options_defense_and_rolls,
+)
+from interval_feedback_loop import OPTION_HARVEST_DECAY_PCT  # noqa: F401 - textual anchor kept for tests/test_sa12.py source assertions
+
+
+from mdr_phases.phase_oi_and_snapshot import (
+    _rv_store_due,  # noqa: F401 - facade re-export
+    _run_phase_oi_and_snapshot,
+)
+
+
+from mdr_phases.phase_stocks_and_morning_reconcile import (
+    _run_phase_stocks_and_morning_reconcile,
+)
+
+
+
+from mdr_phases.phase_forecasts_and_paper_horizons import (
+    _run_phase_forecasts_and_paper_horizons,
+)
+
+
+
+
+from mdr_phases.phase_render_and_dispatch import (
+    _run_phase_render_and_dispatch,
+    _run_phase_derivatives_and_feedback,
+)
+
+
+
+from mdr_phases.phase_execute_and_render import (
+    _run_phase_execute_and_render,
+)
+
+
+
+
+def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
+    """
+    Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
+    writes BOTH .md and .html reports, and dispatches native mobile alert (<200 bytes).
+    """
+    # P2/P3: Create new correlation context for this interval
+    corr_id = new_correlation_context()
+    log_telemetry("INTERVAL_START", f"Interval #{interval_num} ({timestamp_str}) started", level="INFO", interval=interval_num, timestamp=timestamp_str)
+    try:
+        # 0-1. Ingest phase
+        _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
+
+        # 2. Mark phase (stocks + options + expiry settlement)
+        _ing["heavyweights"], _ing["swing_assets"] = _run_phase_mark_stocks(
+            _ing["heavyweights"], _ing["swing_assets"], _ing["mcp_data"], _ing["is_trading_day"]
+        )
+        _ing["options_legs"] = _run_phase_mark_options(_ing["nifty_spot"], _ing["banknifty_spot"], _ing["mcp_data"])
+
+        # Phase F & Phase 2: Technicals, VIX regime, derivatives buildup, Greeks, & feedback
+        _df = _run_phase_derivatives_and_feedback(
+            interval_num=interval_num,
+            timestamp_str=timestamp_str,
+            nifty_spot=_ing["nifty_spot"],
+            banknifty_spot=_ing["banknifty_spot"],
+            mcp_data=_ing["mcp_data"],
+            data_source_label=_ing["data_source_label"],
+            mcp_timestamp=_ing["mcp_timestamp"],
+            options_legs=_ing["options_legs"],
+            heavyweights=_ing["heavyweights"],
+            swing_assets=_ing["swing_assets"],
+            data_is_stale=_ing["data_is_stale"],
+        )
+
+        # 3-6. Options defense, OI snapshot, stock matrix, forecasts, render & dispatch
+        _run_phase_execute_and_render(interval_num, timestamp_str, _ing, _df)
+        log_telemetry("INTERVAL_COMPLETE", f"Interval #{interval_num} ({timestamp_str}) completed successfully", level="SUCCESS", interval=interval_num, timestamp=timestamp_str)
+    except Exception as exc:
+        log_telemetry("RUN_INTERVAL_FAILED", f"Interval {interval_num} ({timestamp_str}) failed: {exc}", level="ERROR", interval=interval_num, timestamp=timestamp_str)
+        dispatch_native_alert(
+            f"RUN FAILED: Interval {interval_num} ({timestamp_str}) — {exc}",
+            title="SuTrAna Interval Failure",
+        )
+        # Re-raise so scheduler loop can handle it (mark as attempted, etc.)
+        raise
+
+def convert_all_markdown_reports():
+    """Scans reports/ directory and converts any unconverted *.md reports to styled *.html files."""
+    if not os.path.exists(REPORTS_BASE_DIR):
+        return
+    for root, dirs, files in os.walk(REPORTS_BASE_DIR):
+        for f in files:
+            if f.endswith(".md"):
+                md_path = os.path.join(root, f)
+                html_path = os.path.splitext(md_path)[0] + ".html"
+                if not os.path.exists(html_path):
+                    try:
+                        convert_file(md_path, html_path)
+                    except (OSError, ValueError, RuntimeError) as _e:
+                        _logger.debug("markdown->HTML convert_file skipped: %s", _e)
+
+MASTER_TIMETABLE = [
+    ("09:02", 0, "09:02 AM"),
+    ("09:10", 1, "09:10 AM"),
+    ("09:20", 2, "09:20 AM"),
+    ("09:30", 3, "09:30 AM"),
+    ("09:45", 4, "09:45 AM"),
+    ("10:00", 5, "10:00 AM"),
+    ("10:15", 6, "10:15 AM"),
+    ("10:30", 7, "10:30 AM"),
+    ("10:45", 8, "10:45 AM"),
+    ("11:00", 9, "11:00 AM"),
+    ("11:15", 10, "11:15 AM"),
+    ("11:30", 11, "11:30 AM"),
+    ("11:45", 12, "11:45 AM"),
+    ("12:00", 13, "12:00 PM"),
+    ("12:15", 14, "12:15 PM"),
+    ("12:30", 15, "12:30 PM"),
+    ("12:45", 16, "12:45 PM"),
+    ("13:00", 17, "01:00 PM"),
+    ("13:15", 18, "01:15 PM"),
+    ("13:30", 19, "01:30 PM"),
+    ("13:45", 20, "01:45 PM"),
+    ("14:00", 21, "02:00 PM"),
+    ("14:15", 22, "02:15 PM"),
+    ("14:30", 23, "02:30 PM"),
+    ("14:45", 24, "02:45 PM"),
+    ("15:00", 25, "03:00 PM"),
+    ("15:15", 26, "03:15 PM"),
+    ("15:30", 27, "03:30 PM"),
+    ("15:45", 28, "03:45 PM"),
+    ("16:00", 29, "04:00 PM"),
+    ("16:30", 30, "04:30 PM"),
+    ("17:00", 31, "05:00 PM"),
+    ("17:30", 32, "05:30 PM"),
+    ("18:00", 33, "06:00 PM"),
+    ("18:30", 34, "06:30 PM"),
+    ("19:00", 35, "07:00 PM"),
+    ("19:30", 36, "07:30 PM"),
+    ("20:00", 37, "08:00 PM"),
+    ("20:15", 38, "08:15 PM"),
+    ("20:30", 39, "08:30 PM"),
+    ("20:45", 40, "08:45 PM")
+]
+
+# Legacy evening slots (idx 31-39): timetable rows kept so historical
+# interval_*.json numbering stays valid, but they are NOT runnable milestones.
+# The day's schedule ends at 04:30 PM (idx 30); the next run is 08:45 PM.
+# SCHEDULE_DESCRIPTIONS below intentionally has no entries for these tags.
+NON_RUNNABLE_TAGS = {
+    "05:00 PM", "05:30 PM", "06:00 PM", "06:30 PM",
+    "07:00 PM", "07:30 PM", "08:00 PM", "08:15 PM", "08:30 PM",
+}
+
+
+def is_runnable_milestone(tag: str) -> bool:
+    """True if the scheduler may auto-fire this milestone tag.
+
+    Evening legacy slots are excluded: after 04:30 PM the next scheduled run
+    is 08:45 PM. Explicit --test --interval requests bypass this gate by design.
+    """
+    return str(tag) not in NON_RUNNABLE_TAGS
+
+
+# SA-11: single source for the "/NN" interval denominator in reports/logs.
+# Derived from the timetable (max runnable index = 40, the 20:45 overnight run);
+# replaces the hard-coded "/25" that matched neither idx semantics nor the day.
+DAY_INTERVAL_TOTAL = max(idx for _hm, idx, _tag in MASTER_TIMETABLE if is_runnable_milestone(_tag))
+
+
+SCHEDULE_DESCRIPTIONS = {
+    "09:02": "09:02 AM Pre-Open Gap & Equilibrium",
+    "09:10": "09:10 AM Locked Pre-Open Equilibrium & Pre-Bell Directives",
+    "09:20": "09:20 AM Post-Open Tick & Strangle Calibration",
+    "09:30": "09:30 AM Intraday Slice #3",
+    "09:45": "09:45 AM Intraday Slice #4",
+    "10:00": "10:00 AM Hourly Audit #5 (Decay Velocity)",
+    "10:15": "10:15 AM Intraday Slice #6",
+    "10:30": "10:30 AM Intraday Slice #7",
+    "10:45": "10:45 AM Intraday Slice #8",
+    "11:00": "11:00 AM Hourly Audit #9 (Mid-Morning Cushion)",
+    "11:15": "11:15 AM Intraday Slice #10",
+    "11:30": "11:30 AM Intraday Slice #11",
+    "11:45": "11:45 AM Intraday Slice #12",
+    "12:00": "12:00 PM Midday Checkpoint #13 (European Open)",
+    "12:15": "12:15 PM Intraday Slice #14",
+    "12:30": "12:30 PM Intraday Slice #15",
+    "12:45": "12:45 PM Intraday Slice #16",
+    "13:00": "01:00 PM Hourly Audit #17",
+    "13:15": "01:15 PM Active Matrix #18",
+    "13:30": "01:30 PM Intraday Slice #19",
+    "13:45": "01:45 PM Intraday Slice #20",
+    "14:00": "02:00 PM Hourly Audit #21",
+    "14:15": "02:15 PM Tactical Surveillance #22",
+    "14:30": "02:30 PM Intraday Slice #23",
+    "14:45": "02:45 PM Intraday Slice #24",
+    "15:00": "03:00 PM Pre-Close Auction #25",
+    "15:15": "03:15 PM Intraday Slice #26 (Pre-Close)",
+    "15:30": "03:30 PM Cash Close [PROVISIONAL] & CAS Start",
+    "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
+    "16:00": "04:00 PM Post-Close Review",
+    "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
+    "20:45": "08:45 PM Official Close & Overnight Global Macro Regression"
+}
+
+
+def get_schedule_description(trigger_hm: str, trading_date: Any = None) -> str:
+    """Returns effective-dated milestone description from exchange_specs.session_times (V-57 / CAS-4)."""
+    try:
+        from exchange_specs import is_cas_regime, session_times
+        d = trading_date or get_ist_now().date()
+        specs = session_times(d)
+        if not is_cas_regime(d):
+            legacy = {
+                "15:15": "03:15 PM Terminal Square-Off #26",
+                "15:30": "03:30 PM Cash Market Close",
+                "15:45": "03:45 PM F&O Session Close (Non-Expiring)",
+                "16:00": "04:00 PM Post-Close Review",
+                "16:30": "04:30 PM Closing Settlement & Rollover Spectrum",
+                "20:45": "08:45 PM Overnight Global Macro Regression",
+            }
+            if trigger_hm in legacy:
+                return legacy[trigger_hm]
+        else:
+            cas_w = f"{specs.get('cas_start', '15:30')}–{specs.get('cas_end', '15:40')}"
+            fno_end = specs.get("fno_close", "15:45")
+            cas_labels = {
+                "15:15": "03:15 PM Intraday Slice #26 (Pre-Close / VWAP Window)",
+                "15:30": f"03:30 PM Cash Close [PROVISIONAL] & CAS {cas_w} (Expiring F&O Close)",
+                "15:45": f"{fno_end} F&O Session Close (Non-Expiring)",
+                "16:00": "04:00 PM Post-Close Review",
+                "16:30": "04:30 PM Official Close Settlement & Rollover Spectrum",
+                "20:45": "08:45 PM Official Close & Overnight Global Macro Regression",
+            }
+            if trigger_hm in cas_labels:
+                return cas_labels[trigger_hm]
+    except (ImportError, ValueError, TypeError):
+        pass
+    return SCHEDULE_DESCRIPTIONS.get(trigger_hm, trigger_hm)
+
+
+def get_next_scheduled_event(now_ist: datetime):
+    """Calculates exact next scheduled trigger datetime, description, and time delta."""
+    check_date = now_ist.date()
+    for day_offset in range(14):
+        target_date = check_date + timedelta(days=day_offset)
+        dummy_dt = datetime(target_date.year, target_date.month, target_date.day, tzinfo=IST_OFFSET)
+        trade_ok, _ = evaluate_market_calendar(dummy_dt)
+        if not trade_ok:
+            continue
+        for trigger_hm, _, _tag in MASTER_TIMETABLE:
+            if not is_runnable_milestone(_tag):
+                continue  # evening legacy slot — next runnable run is 08:45 PM
+            h, m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+            cand_dt = datetime(target_date.year, target_date.month, target_date.day, h, m, 0, tzinfo=IST_OFFSET)
+            if cand_dt > now_ist:
+                delta = cand_dt - now_ist
+                desc = get_schedule_description(trigger_hm, target_date)
+                return cand_dt, desc, delta
+    return None, None, None
+
+def format_timedelta(td) -> str:
+    """Formats timedelta into human readable format: Xh Ym Zs.
+
+    Accepts a timedelta OR a float of seconds (defensive: V-68's recomputed
+    APPROACHING countdown was passed as float seconds, crashing the loop at
+    11:28 on 16-Dec -- see test_fmt_timedelta_accepts_float_seconds).
+    Unparseable input renders "N/A" (scheduler must never die on a label).
+    """
+    try:
+        total_seconds = int(td.total_seconds()) if hasattr(td, "total_seconds") else int(float(td))
+    except (TypeError, ValueError, OverflowError):
+        return "N/A"
+    if total_seconds != total_seconds or abs(total_seconds) > 10**9:  # NaN / absurd guard
+        return "N/A"
+    days, remainder = divmod(total_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = []
+    if days > 0:
+        parts.append(f"{days}d")
+    if hours > 0 or days > 0:
+        parts.append(f"{hours}h")
+    parts.append(f"{minutes}m")
+    parts.append(f"{seconds:02d}s")
+    return " ".join(parts)
+
+def print_cockpit_banner(pid: int, now_ist: datetime, session_desc: str, next_dt: datetime, next_desc: str, next_delta: timedelta):
+    """Displays prominent startup banner inside the terminal."""
+    delta_str = format_timedelta(next_delta) if next_delta else "N/A"
+    next_time_str = next_dt.strftime("%A %d-%b-%Y %I:%M %p IST") if next_dt else "N/A"
+    daily_log_file = get_or_create_daily_log_file()
+    
+    is_trading_day, _ = evaluate_market_calendar(now_ist)
+    mcp_summary = mcp_connector.get_status_summary()
+    if is_trading_day:
+        _now_min_b = now_ist.hour * 60 + now_ist.minute
+        if _now_min_b < 9 * 60 + 15:
+            market_badge = f"🟡 PRE-OPEN (trading day) — {session_desc}"
+        elif _now_min_b < 15 * 60 + 45:
+            market_badge = f"🟢 OPEN — {session_desc}"
+        else:
+            market_badge = f"🔵 POST-CLOSE (trading day) — {session_desc}"
+    else:
+        market_badge = f"🔴 CLOSED — {session_desc}"
+
+    border = "=" * 82
+    print(border, flush=True)
+    print(f"  NIFTY & BANK NIFTY TRADING DESK MONITOR (VERSION 19)", flush=True)
+    print(border, flush=True)
+    print(f"  • Process Status:     RUNNING (PID: {pid})", flush=True)
+    print(f"  • Current IST Clock:  {now_ist.strftime('%A, %d-%b-%Y %I:%M:%S %p IST')}", flush=True)
+    print(f"  • Market Assessment:  {market_badge}", flush=True)
+    print(f"  • MCP Data Layer:     {mcp_summary}", flush=True)
+    if not is_trading_day:
+        print(f"  • Trading Desk State: STANDBY — Zero intervals scheduled today (Holiday)", flush=True)
+    print(f"  • Next Trigger:       {next_desc}", flush=True)
+    print(f"  • Next Scheduled Run: {next_time_str} (in {delta_str})", flush=True)
+    print(f"  • Interactive UI:     http://localhost:{PORT}/webapp_dashboard.html", flush=True)
+    print(f"  • Dedicated Daily Log: {os.path.abspath(daily_log_file)}", flush=True)
+    print(border, flush=True)
+
+_STALE_SLICE_GRACE_MINUTES = 10
+
+
+def _scheduler_sleep_seconds(seconds_until_next: float, requested: float) -> float:
+    """V-68: cap a scheduler sleep at the next trigger boundary.
+
+    The loop polls with fixed sleeps (30s/10s/5s). Near a milestone those fixed
+    sleeps can span the trigger minute (observed 15-Dec 13:15: the 01:14:58
+    post-prewarm pass slept 10s and the interval only started at 01:15:08).
+    Never sleep past ``next_dt``: the next loop pass then starts the interval
+    on the first pass at/after the trigger instead of up to one sleep late.
+    Negative/zero remaining time collapses to 0 (trigger immediately).
+    """
+    try:
+        remaining = float(seconds_until_next)
+    except (TypeError, ValueError):
+        remaining = float("inf")
+    if remaining != remaining:  # NaN guard
+        remaining = float("inf")
+    return max(0.0, min(float(requested), remaining))
+
+
+def _stale_noncritical_slices_to_skip(now_ist, executed_today, grace_minutes=_STALE_SLICE_GRACE_MINUTES):
+    """Resume/staleness guard (2026-12-11 incident).
+
+    Returns runnable, non-critical milestone tags whose trigger time elapsed
+    more than ``grace_minutes`` ago and which have not executed yet. After an
+    OS suspend (Windows Kernel-Power 506/507) the plain ``now >= trigger``
+    latch otherwise bursts through every stale slice sequentially — e.g. the
+    09:02 AM pre-open interval "ran" at 15:15 with live trading decisions.
+    Critical milestones (CRITICAL_TAGS: 04:30 PM, 08:45 PM) are never skipped
+    here; they still run late via the normal latch / startup catch-up.
+    """
+    try:
+        now_minutes = now_ist.hour * 60 + now_ist.minute
+    except AttributeError:
+        return []
+    executed = executed_today or set()
+    skipped = []
+    for trigger_hm, _idx, tag in MASTER_TIMETABLE:
+        if tag in executed or tag in CRITICAL_TAGS:
+            continue
+        if not is_runnable_milestone(tag):
+            continue
+        try:
+            t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+        except (ValueError, IndexError, AttributeError):
+            continue
+        if (t_h * 60 + t_m) < now_minutes - int(grace_minutes):
+            skipped.append(tag)
+    return skipped
+
+
+def run_scheduler_loop():
+    """
+    Continuous scheduler loop.
+    Prints periodic heartbeats and triggers exact interval runs.
+    Transitions automatically from weekends into Monday trading hours.
+    MCP bridge is refreshed automatically ~60s before each scheduled interval.
+    """
+    pid = os.getpid()
+    executed_today = set()
+    _last_sparse_hb = 0.0  # monotonic ts of last sparse (>120s branch) heartbeat
+    consecutive_failures = 0
+    last_alert_level = "SUCCESS"
+    last_day_checked = None
+    approaching_event_logged = None   # tracks which next_dt we've already sent the APPROACHING log for
+    bridge_refreshed_for = None       # tracks which next_dt we've already refreshed the MCP bridge for
+
+    while True:
+        try:
+            now_ist = get_ist_now()
+            current_date_str = now_ist.strftime("%Y-%m-%d")
+            current_time_str = now_ist.strftime("%H:%M")
+            today_str = current_date_str  # V-62: keeps state-file key in sync with the current IST day
+
+            # Day rollover reset / Initial process startup
+            if current_date_str != last_day_checked:
+                is_initial_start = (last_day_checked is None)
+                last_day_checked = current_date_str
+                approaching_event_logged = None
+                bridge_refreshed_for = None
+                is_trade_day, reason = evaluate_market_calendar(now_ist)
+                log_telemetry("CALENDAR_RESET", f"Date: {current_date_str} ({now_ist.strftime('%A')}) | Market Status: {reason}")
+
+                now_m = now_ist.hour * 60 + now_ist.minute
+                # Intraday slices only run before 4:30 PM IST;
+                # after that the day's interval schedule is done.
+                if is_initial_start:
+                    # Load persisted executed milestones from state file
+                    executed_today = load_executed_milestones(today_str)
+
+                    # Seed with milestones that have already elapsed today (more than 2 min ago)
+                    # so mid-day launches don't burst-replay the entire morning's intervals.
+                    # Intraday slices only run before 4:30 PM IST; skip seeding after that.
+                    if now_m <= 16 * 60 + 30:
+                        for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                            if not is_runnable_milestone(tag):
+                                continue
+                            t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                            trigger_minutes = t_h * 60 + t_m
+                            if trigger_minutes < now_m - 2:
+                                executed_today.add(tag)
+                        if executed_today:
+                            log_telemetry("STARTUP_SEED", f"Process launched mid-day at {current_time_str}. Pre-seeded {len(executed_today)} prior elapsed milestones to avoid catch-up burst.")
+
+                    # V-62: catch up missed critical milestones on startup.
+                    # 2026-12-16: bounded by CRITICAL_CATCHUP_GRACE_MINUTES -- a
+                    # daemon started 97m late (15-Dec 22:22) must NOT fire the
+                    # 20:45 overnight run; the slot is marked executed instead
+                    # so the now>=trigger latch below cannot fire it either.
+                    now = get_ist_now()
+                    today_date = now.date()
+                    now_minutes = now.hour * 60 + now.minute
+
+                    # Weekend gate: only run catch-up on trading days
+                    if not is_trading_day(now):
+                        log_telemetry("CATCHUP SKIPPED", f"Today ({today_date}) is not a trading day; skipping catch-up")
+                    else:
+                        current_time = now.strftime("%I:%M %p")
+                        for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                            if tag in CRITICAL_TAGS and tag not in executed_today:
+                                t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                                trigger_minutes = t_h * 60 + t_m
+
+                                if trigger_minutes < now_minutes and not _critical_catchup_still_valid(trigger_hm, now_minutes):
+                                    executed_today.add(tag)
+                                    save_executed_milestones(today_str, executed_today)
+                                    log_telemetry(
+                                        "CATCHUP SKIPPED",
+                                        f"{tag} missed by >{CRITICAL_CATCHUP_GRACE_MINUTES}m "
+                                        f"(now {now_minutes//60:02d}:{now_minutes%60:02d}); "
+                                        "marked done for today -- next critical slot / tomorrow instead",
+                                        level="WARN",
+                                    )
+                                    continue
+
+                                if trigger_minutes < now_minutes:
+                                    log_telemetry("CATCHUP RUN", f"Critical milestone {tag} was missed, running now")
+                                    try:
+                                        run_interval(idx, tag)
+                                        executed_today.add(tag)
+                                        save_executed_milestones(today_str, executed_today)
+                                        log_telemetry("CATCHUP OK", f"{tag} completed during catch-up")
+                                    except Exception as exc:
+                                        log_telemetry("CATCHUP FAILED", f"{tag} failed during catch-up: {exc}")
+                                        # Mark as attempted to avoid infinite retry
+                                        executed_today.add(tag)
+                                        save_executed_milestones(today_str, executed_today)
+                else:
+                    executed_today.clear()
+
+            trading_day, session_desc = evaluate_market_calendar(now_ist)
+
+            # Resume/staleness guard (2026-12-11): if the loop was suspended or
+            # otherwise stalled, skip stale non-critical slices instead of
+            # bursting through them hours late (critical tags still run).
+            # 2026-12-16: critical tags past their catch-up grace are skipped
+            # too (same bound as startup), persisted so the latch cannot fire.
+            if trading_day:
+                _stale_skips = _stale_noncritical_slices_to_skip(now_ist, executed_today)
+                if _stale_skips:
+                    executed_today.update(_stale_skips)
+                    save_executed_milestones(today_str, executed_today)
+                    approaching_event_logged = None
+                    bridge_refreshed_for = None
+                    log_telemetry(
+                        "RESUME_SKIP",
+                        f"Skipped {len(_stale_skips)} stale non-critical slice(s) elapsed "
+                        f">{_STALE_SLICE_GRACE_MINUTES}m ago: {', '.join(_stale_skips)}. "
+                        "Resuming at next timely trigger (critical milestones still run).",
+                        level="WARN",
+                    )
+                _crit_skips = [
+                    tag for trigger_hm, _idx, tag in MASTER_TIMETABLE
+                    if tag in CRITICAL_TAGS and tag not in executed_today
+                    and _critical_trigger_elapsed(trigger_hm, now_ist)
+                    and not _critical_catchup_still_valid(trigger_hm, now_ist.hour * 60 + now_ist.minute)
+                ]
+                if _crit_skips:
+                    executed_today.update(_crit_skips)
+                    save_executed_milestones(today_str, executed_today)
+                    approaching_event_logged = None
+                    bridge_refreshed_for = None
+                    log_telemetry(
+                        "CATCHUP SKIPPED",
+                        f"Critical milestone(s) past catch-up grace "
+                        f"(>{CRITICAL_CATCHUP_GRACE_MINUTES}m): {', '.join(_crit_skips)}; "
+                        "marked done for today.",
+                        level="WARN",
+                    )
+
+            # H1: Trigger on now >= scheduled time (not exact-minute == match) to avoid missed ticks.
+            # Comparison uses total minutes since midnight so a brief sleep overrun never skips a run.
+            now_minutes = now_ist.hour * 60 + now_ist.minute
+            if trading_day:
+                for trigger_hm, idx, tag in MASTER_TIMETABLE:
+                    t_h, t_m = int(trigger_hm.split(":")[0]), int(trigger_hm.split(":")[1])
+                    trigger_minutes = t_h * 60 + t_m
+                    if (now_minutes >= trigger_minutes and tag not in executed_today) and is_runnable_milestone(tag):
+                        log_telemetry("SCHEDULE_TRIGGER", f"IST >= trigger: {tag} (Trigger: {trigger_hm}, Now: {current_time_str})", level="SUCCESS")
+                        try:
+                            run_interval(idx, tag)
+                            executed_today.add(tag)
+                            save_executed_milestones(today_str, executed_today)
+                            consecutive_failures = 0
+                            last_alert_level = "SUCCESS"
+                            log_telemetry(f"INTERVAL OK", f"{tag} completed successfully")
+                        except Exception as exc:
+                            consecutive_failures += 1
+                            last_alert_level = "WARN" if consecutive_failures >= 2 else "INFO"
+                            log_telemetry(f"RUN FAILED [{last_alert_level}]", f"interval {tag}: {exc}")
+                            # Still mark as attempted so we don't keep retrying the same failed interval
+                            executed_today.add(tag)
+                            save_executed_milestones(today_str, executed_today)
+                            if consecutive_failures >= 2:
+                                dispatch_native_alert(
+                                    f"TRADING RUN FAILED ({consecutive_failures}x): {tag} at {current_time_str} — {exc}",
+                                    title="SuTrAna Runner Alert",
+                                )
+                        n_dt, n_desc, n_delta = get_next_scheduled_event(get_ist_now())
+                        if n_delta:
+                            log_telemetry("NEXT_SCHEDULED", f"Next Interval: {n_desc} in {format_timedelta(n_delta)}")
+
+            # Calculate time until next scheduled event
+            now_ist = get_ist_now()
+            next_dt, next_desc, next_delta = get_next_scheduled_event(now_ist)
+            delta_str = format_timedelta(next_delta) if next_delta else "N/A"
+            seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
+
+            _now_min = now_ist.hour * 60 + now_ist.minute
+            if not is_trading_day:
+                status_tag = "CLOSED_STANDBY"
+            elif _now_min < 9 * 60 + 2:
+                status_tag = "PRE_OPEN"
+            elif _now_min <= 16 * 60 + 30:
+                status_tag = "OPEN_REGULAR"
+            elif _now_min < 20 * 60 + 45:
+                status_tag = "POST_CLOSE"
+            else:
+                status_tag = "AFTER_HOURS"
+
+            if seconds_until_next > 120:
+                # More than 120 seconds away: sleep 30 seconds. Sparse heartbeat
+                # every ~15 min (protocol 2026-12-11): a long pre-open/overnight
+                # wait must stay distinguishable from a hang (the 07:17->12:38
+                # suspend was invisible). <60s/<120s branches heartbeat as before.
+                _now_mono = time.monotonic()
+                if _now_mono - _last_sparse_hb >= 900:
+                    _last_sparse_hb = _now_mono
+                    log_telemetry(
+                        "HEARTBEAT",
+                        f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {delta_str})",
+                    )
+                # Periodic stale-data refresh: if mcp_live_feed.json is older than
+                # 90 minutes during a trading day, re-refresh proactively so the
+                # forecast engine never starts from an overnight-stale snapshot.
+                # Intraday-hours only: after 04:30 PM the 08:45 PM pre-warm (~20:43)
+                # is the refresh point; evening proactive refreshes are wasted MCP calls.
+                if is_trading_day and now_ist.hour * 60 + now_ist.minute <= 16 * 60 + 30:
+                    try:
+                        bridge_data = read_mcp_bridge_data(max_age_sec=5400)  # 90 min
+                        if bridge_data is None:
+                            log_telemetry("MCP_BRIDGE", "mcp_live_feed.json stale (>90 min) — proactive background refresh...", level="INFO")
+                            refresh_mcp_bridge()
+                    except (OSError, json.JSONDecodeError, ValueError) as _e:
+                        _logger.debug("stale bridge check skipped: %s", _e)
+                # V-68: a proactive refresh above can consume most of the remaining
+                # window; recompute and never sleep past the trigger boundary.
+                _remaining_now = max(0.0, (get_next_scheduled_event(get_ist_now())[0] - get_ist_now()).total_seconds()) if next_dt else seconds_until_next
+                time.sleep(_scheduler_sleep_seconds(_remaining_now, 30))
+
+            elif seconds_until_next >= 60:
+                # 60-120 seconds away: APPROACHING window
+                # 1. Fire MCP bridge & connection refresh ONCE per upcoming event (on a trading day).
+                # 2026-12-16: only pre-warm if the refresh budget can fit before
+                # the trigger -- a 117s refresh starting at T-120s consumed the
+                # 12:15 slot entirely (the latch runs after this branch). Past
+                # the point of fit, skip straight to the capped countdown; the
+                # in-interval ingest uses the bridge as-is (JIT freshness rule).
+                if is_trading_day and bridge_refreshed_for != next_dt:
+                    bridge_refreshed_for = next_dt
+                    if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
+                        log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
+                        mcp_connector.refresh_connections(logger=log_telemetry)
+                        refresh_mcp_bridge()
+                    else:
+                        log_telemetry("MCP_BRIDGE", f"Skipping pre-warm for {next_desc}: only {int(seconds_until_next)}s to trigger (budget {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); countdown continues.", level="WARN")
+
+                # 2. Print single APPROACHING heartbeat ONCE per upcoming event.
+                # V-68: recompute the countdown AFTER the (possibly ~90s) pre-warm —
+                # the loop-top delta is stale by the refresh duration (15-Dec 13:15
+                # logged "in 1m 36s" at 13:14:58, i.e. 2s before the trigger).
+                _now_after_prewarm = get_ist_now()
+                # timedelta (not float seconds): format_timedelta expects a duration;
+                # the sleep helper takes the float view via .total_seconds().
+                _remaining_after = (next_dt - _now_after_prewarm) if next_dt else timedelta(seconds=seconds_until_next)
+                if approaching_event_logged != next_dt:
+                    approaching_event_logged = next_dt
+                    heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | APPROACHING: {next_desc} (in {format_timedelta(_remaining_after)})"
+                    log_telemetry("HEARTBEAT", heartbeat_msg)
+
+                time.sleep(_scheduler_sleep_seconds(_remaining_after.total_seconds(), 10))
+
+            else:
+                # Under 60 seconds away: print countdown heartbeat every 5 seconds.
+                # V-68: cap the sleep at the trigger so the latch pass lands on the
+                # trigger minute instead of up to 5s past it.
+                _remaining_now = max(timedelta(0), (next_dt - get_ist_now())) if next_dt else timedelta(seconds=seconds_until_next)
+                heartbeat_msg = f"PID: {pid} | State: {status_tag} ({session_desc}) | Next: {next_desc} (in {format_timedelta(_remaining_now)})"
+                log_telemetry("HEARTBEAT", heartbeat_msg)
+                time.sleep(_scheduler_sleep_seconds(_remaining_now.total_seconds(), 5))
+        except Exception as exc:
+            # Scheduler loop crash guard: log full traceback, back off, and continue.
+            # Never let an unhandled exception kill the daemon.
+            import traceback
+            log_telemetry(
+                "SCHEDULER_LOOP_ERROR",
+                f"Unhandled exception in scheduler loop: {exc}\n{traceback.format_exc()}",
+                level="ERROR"
+            )
+            consecutive_failures += 1
+            if consecutive_failures >= 3:
+                dispatch_native_alert(
+                    f"SCHEDULER LOOP ERROR ({consecutive_failures}x): {exc}",
+                    title="SuTrAna Runner Alert"
+                )
+            time.sleep(5)  # brief backoff before retrying
+
+
+def _is_pid_running(pid: int) -> bool:
+    """Return True if a process with `pid` is currently alive."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _release_runner_lock(lock_path: str) -> None:
+    """Remove runner.lock only if it belongs to the current process."""
+    try:
+        if os.path.exists(lock_path):
+            with open(lock_path, "r", encoding="utf-8") as f:
+                owner = f.read().strip()
+            if owner in ("", str(os.getpid())):
+                os.remove(lock_path)
+    except OSError:
+        pass
+
+
+def _acquire_runner_lock(lock_path: str) -> None:
+    """V-65: Acquire single-instance lock, auto-clearing stale locks from dead PIDs."""
+    import atexit
+    for _ in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            atexit.register(_release_runner_lock, lock_path)
+            return
+        except FileExistsError:
+            old_pid = None
+            try:
+                with open(lock_path, "r", encoding="utf-8") as f:
+                    raw = f.read().strip()
+                if raw.isdigit():
+                    old_pid = int(raw)
+            except OSError:
+                pass
+            if old_pid is not None and _is_pid_running(old_pid):
+                log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {old_pid}) is already running. Exiting.", level="ERROR")
+                sys.exit(1)
+            log_telemetry("STALE_LOCK_REMOVED", f"Removing stale runner.lock (dead/invalid PID {old_pid}).", level="WARN")
+            try:
+                os.remove(lock_path)
+            except OSError:
+                log_telemetry("RUNNER_CONFLICT", f"Another SuTrAna runner (PID {old_pid or 'unknown'}) holds runner.lock. Exiting.", level="ERROR")
+                sys.exit(1)
+    log_telemetry("RUNNER_CONFLICT", "Could not acquire runner.lock. Exiting.", level="ERROR")
+    sys.exit(1)
+
+
+def main():
+    """V-53: Runtime entrypoint (initializes portfolio DB only when executed, never on import)."""
+    # V-63: force UTF-8 on stdout/stderr so ₹/emoji never crash the process
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
+    if hasattr(portfolio, "_get"):
+        portfolio._get()
+    force_dry_run = "--test" in sys.argv or "--dry-run" in sys.argv or "--force-now" in sys.argv
+
+    # ENH-16 WP-A (B1 wiring, 2026-12-10): one-time historical backfill when the
+    # daily snapshot store is below the 750-row SLO. Never blocks startup;
+    # skipped entirely in --test/--dry-run so tests never hit the network.
+    # Attempt-once (2026-12-10): the Bhavcopy MCP caps get_index_history at ~12
+    # months (~246 bars) regardless of `months`, so 750 is unreachable via this
+    # endpoint — a success marker prevents a futile re-fetch at every restart.
+    # Feed failures write NO marker (retry next restart). Force with
+    # FORCE_WP_A_BACKFILL=true. Daily live capture grows the store from here.
+    if not force_dry_run:
+        try:
+            _snap_cnt = portfolio.get_daily_snapshot_count()
+            _bf_marker = os.path.join(STATE_DIR, "wp_a_backfill.json")
+            _bf_done = os.path.exists(_bf_marker)
+            _bf_force = os.getenv("FORCE_WP_A_BACKFILL", "").strip().lower() in ("true", "1", "yes")
+            if _snap_cnt < 750 and (_bf_force or not _bf_done):
+                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (<750 SLO); fetching history…")
+                from kite_mcp_server import fetch_multi_year_market_bars as _fetch_multi_bars
+                _bars = _fetch_multi_bars(years=3, timeout=20) or []
+                if _bars:
+                    _bf = portfolio.backfill_daily_market_snapshots(_bars)
+                    _new_cnt = portfolio.get_daily_snapshot_count()
+                    log_telemetry(
+                        "WP_A_BACKFILL",
+                        f"Backfill complete: inserted={_bf.get('inserted')} gaps={_bf.get('gaps')} "
+                        f"valid_rows={_new_cnt} (endpoint caps ~12mo/~246 bars; daily capture grows store from here)",
+                    )
+                    try:
+                        atomic_write_json(_bf_marker, {
+                            "attempted_at": get_ist_now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "inserted": int(_bf.get("inserted") or 0),
+                            "gaps": int(_bf.get("gaps") or 0),
+                            "valid_rows_after": int(_new_cnt),
+                        })
+                    except Exception as _mk_exc:
+                        log_telemetry("WP_A_BACKFILL_SKIP", f"backfill marker write skipped: {_mk_exc}", level="WARN")
+                else:
+                    log_telemetry("WP_A_BACKFILL", "No bars returned (feed unavailable); will retry next restart.", level="WARN")
+            elif _snap_cnt < 750 and _bf_done:
+                log_telemetry(
+                    "WP_A_BACKFILL_SKIP",
+                    f"Backfill already attempted ({_snap_cnt} valid rows <750 SLO; endpoint cap ~246). "
+                    "Set FORCE_WP_A_BACKFILL=true to retry.",
+                )
+        except Exception as _bf_exc:
+            log_telemetry("WP_A_BACKFILL_SKIP", f"startup backfill skipped: {_bf_exc}", level="WARN")
+    clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
+    pid = os.getpid()
+
+    # V-65: single-instance guard — refuse a second launch, auto-clean stale locks
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.lock")
+    _acquire_runner_lock(lock_path)
+
+    # Graceful shutdown handlers (SIGTERM, SIGINT) — ensure DB checkpoint and lock release
+    _shutdown_requested = False
+
+    def _graceful_shutdown(signum, frame):
+        nonlocal _shutdown_requested
+        if _shutdown_requested:
+            return
+        _shutdown_requested = True
+        log_telemetry("SHUTDOWN_SIGNAL", f"Received signal {signum}, initiating graceful shutdown...", level="WARN")
+        try:
+            _release_runner_lock(lock_path)
+        except Exception as e:
+            log_telemetry("SHUTDOWN_WARN", f"Lock release failed: {e}", level="WARN")
+        # Stop resource monitor on shutdown
+        try:
+            stop_resource_monitoring()
+        except Exception as _rm_e:
+            _logger.debug("resource monitor stop skipped: %s", _rm_e)
+        # Stop P3 metrics collector on shutdown
+        try:
+            from prometheus_metrics import PROMETHEUS_METRICS
+            PROMETHEUS_METRICS.stop()
+        except Exception as _p3_stop_e:
+            _logger.debug("P3 metrics stop skipped: %s", _p3_stop_e)
+        log_telemetry("SHUTDOWN_COMPLETE", "Graceful shutdown complete", level="INFO")
+        sys.exit(0)
+
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, _graceful_shutdown)
+        signal.signal(signal.SIGINT, _graceful_shutdown)
+        if hasattr(signal, "SIGBREAK"):  # Windows
+            signal.signal(signal.SIGBREAK, _graceful_shutdown)
+    except Exception as e:
+        log_telemetry("SIGNAL_SETUP_WARN", f"Signal handler setup failed: {e}", level="WARN")
+
+    # P2: Startup configuration validation (fail-fast)
+    try:
+        validated_config = validate_config()
+        log_telemetry("CONFIG_VALIDATION", "Configuration validation passed", level="SUCCESS")
+    except ConfigValidationError as e:
+        log_telemetry("CONFIG_VALIDATION", f"FAILED: {e}", level="ERROR")
+        sys.exit(1)
+    except Exception as e:
+        log_telemetry("CONFIG_VALIDATION", f"Unexpected validation error: {e}", level="ERROR")
+        sys.exit(1)
+
+    # P2: Start resource monitoring with validated thresholds
+    try:
+        from resource_monitor import ResourceMonitor, ResourceThresholds, start_resource_monitoring
+        thresholds = ResourceThresholds(
+            memory_mb=int(validated_config.get("MAX_MEMORY_MB", 512)),
+            cpu_percent=float(validated_config.get("MAX_CPU_PERCENT", 80)),
+        )
+        start_resource_monitoring(interval_seconds=60, thresholds=thresholds)
+        log_telemetry("RESOURCE_MONITOR", f"Started (memory_limit={thresholds.memory_mb}MB, cpu_limit={thresholds.cpu_percent}%)", level="INFO")
+    except Exception as e:
+        log_telemetry("RESOURCE_MONITOR", f"Failed to start: {e}", level="WARN")
+
+    # P3: Prometheus metrics + config-drift watchdog + health watchdog.
+    # Each is fail-soft: a broken P3 module must never block startup.
+    try:
+        from prometheus_metrics import init_prometheus_metrics
+        init_prometheus_metrics(update_interval=30)
+    except Exception as _p3e:
+        log_telemetry("P3_METRICS_WARN", f"Prometheus metrics unavailable: {_p3e}", level="WARN")
+    try:
+        from config_drift import start_drift_watchdog
+        start_drift_watchdog(validated_config, interval_seconds=900)
+    except Exception as _p3e:
+        log_telemetry("P3_DRIFT_WARN", f"Config drift watchdog unavailable: {_p3e}", level="WARN")
+    try:
+        from health_watchdog import start_health_watchdog
+        start_health_watchdog(interval_seconds=300, fail_threshold=3)
+    except Exception as _p3e:
+        log_telemetry("P3_HEALTH_WARN", f"Health watchdog unavailable: {_p3e}", level="WARN")
+
+    # Check for Log Pruning Request
+    if clean_logs_requested:
+        days_to_keep = 7
+        for i, a in enumerate(sys.argv):
+            if a in ("--clean-logs", "--prune-logs") and i + 1 < len(sys.argv):
+                try:
+                    days_to_keep = int(sys.argv[i + 1])
+                except ValueError:
+                    pass
+        print(f"\n[MAINTENANCE] Pruning log archives older than {days_to_keep} days under '{LOGS_BASE_DIR}/'...")
+        removed = prune_older_logs(retention_days=days_to_keep)
+        print(f"[MAINTENANCE COMPLETE] Pruned {removed} old daily log folder(s).\n")
+        if not force_dry_run:
+            sys.exit(0)
+
+    # 1. Convert markdown reports to HTML
+    convert_all_markdown_reports()
+
+    # 2. Start web server thread
+    threading.Thread(target=start_local_dashboard, daemon=True).start()
+    time.sleep(1)
+
+    # 3. Market State Evaluation
+    ist_now = get_ist_now()
+    is_trading_day, session_desc = evaluate_market_calendar(ist_now)
+    next_dt, next_desc, next_delta = get_next_scheduled_event(ist_now)
+
+    # 4. Refresh MCP Connections & Pre-Load Market Data on Process Launch
+    # Always attempt refresh unconditionally — exchange-closed runs return None gracefully
+    # and the stale-data path in get_spot_indices_impl() already handles that correctly.
+    mcp_connector.refresh_connections(logger=log_telemetry)
+    refresh_mcp_bridge()
+    # Protocol (2026-12-11): re-read the clock + next event AFTER the refresh
+    # (which can take ~90s) so the banner never shows a stale start time.
+    ist_now = get_ist_now()
+    is_trading_day, session_desc = evaluate_market_calendar(ist_now)
+    next_dt, next_desc, next_delta = get_next_scheduled_event(ist_now)
+    if not is_trading_day:
+        log_telemetry("HOLIDAY_STANDBY", f"Market Closed: {session_desc}. MCP refreshed (may return prior-close data); live tick ingestion paused.", level="INFO")
+
+    # Print Cockpit Banner
+    print_cockpit_banner(pid, ist_now, session_desc, next_dt, next_desc, next_delta)
+    log_telemetry("PROCESS_START", f"Trading Desk Protocol Runner initialized. PID: {pid}")
+
+    if force_dry_run:
+        custom_interval = None
+        for i, a in enumerate(sys.argv):
+            if a in ("--interval", "-i") and i + 1 < len(sys.argv):
+                custom_interval = sys.argv[i + 1]
+
+        if custom_interval:
+            target_tag = custom_interval
+            target_idx = 1
+            for hm, idx, tag in MASTER_TIMETABLE:
+                if tag.lower() == custom_interval.lower() or hm in custom_interval:
+                    target_idx = idx
+                    break
+            log_telemetry("TEST_MODE", f"--test with explicit milestone requested: {target_tag} (Milestone #{target_idx})")
+        else:
+            # Default to CURRENT IST TIME so test runs always reflect the live clock
+            target_tag = ist_now.strftime("%I:%M %p")
+            curr_hm = ist_now.strftime("%H:%M")
+            closest_idx = 0
+            for hm, idx, tag in MASTER_TIMETABLE:
+                if hm <= curr_hm:
+                    closest_idx = idx
+            target_idx = closest_idx
+            if not is_trading_day:
+                log_telemetry("TEST_MODE", f"[HOLIDAY DIAGNOSTIC] {session_desc}. Simulating diagnostic analysis using prior close settlement data for {target_tag} (Milestone #{target_idx})...")
+            else:
+                log_telemetry("TEST_MODE", f"--test flag provided. Executing LIVE diagnostic analysis for CURRENT TIME: {target_tag} (Milestone #{target_idx})...")
+
+        if is_trading_day:
+            log_telemetry("MCP_BRIDGE", "Refreshing live market data before test run...")
+            refresh_mcp_bridge()
+        else:
+            log_telemetry("MCP_BRIDGE", f"Skipping live bridge refresh (Exchange Closed: {session_desc}). Prior closing settlement tape active.")
+        run_interval(target_idx, target_tag)
+        log_telemetry("TEST_MODE", f"Diagnostic interval ({target_tag}) completed successfully.", level="SUCCESS")
+        sys.exit(0)
+
+    # Enter continuous scheduler loop
+    try:
+        run_scheduler_loop()
+    except KeyboardInterrupt:
+        log_telemetry("PROCESS_SHUTDOWN", "Runner terminated cleanly via keyboard interrupt.")
+        sys.exit(0)
+
 
 if __name__ == "__main__":
     main()
+
+from mdr_phases.phase_derivatives_and_feedback import (
+)
+
+
+from mdr_phases.phase_execute_and_render import (
+)
+
+
+from mdr_phases.phase_execute_and_render import (
+)
