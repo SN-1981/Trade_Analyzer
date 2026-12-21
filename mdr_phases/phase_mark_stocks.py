@@ -2,7 +2,6 @@
 import sys
 from typing import Any, Dict, List
 
-import mobile_desktop_runner as _mdr
 def _run_phase_mark_stocks(
     heavyweights: List[Dict[str, Any]],
     swing_assets: List[Dict[str, Any]],
@@ -10,6 +9,8 @@ def _run_phase_mark_stocks(
     is_trading_day: bool,
 ) -> tuple:
     """V-28 (Phase 2A: Mark Stocks): Updates stock spots and settles breached swings."""
+    import mobile_desktop_runner as _mdr
+
     _all_tickers = set()
     for asset in list(heavyweights) + list(swing_assets):
         ticker = asset.get("ticker") or asset.get("symbol") or asset.get("name")
