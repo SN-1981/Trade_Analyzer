@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from trading_automation_engine import CanonicalReportAssembler
 
 _logger = logging.getLogger("sutrana.runner")
-import mobile_desktop_runner as _mdr
+
 
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
