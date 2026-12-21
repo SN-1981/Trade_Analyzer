@@ -115,3 +115,41 @@ An enhancement is considered COMPLETE only when ALL of the following are TRUE:
 ### ENH-15: Bank Nifty Full Analytical & Forecasting Parity (Planned)
 - Detailed blueprint written to [ENH-15-BANKNIFTY-FULL-PARITY-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analysis/latest/docs/ENH-15-BANKNIFTY-FULL-PARITY-PLAN.md).
 - Extends Table 4 (`M1/M2/M3` monthly-only term structure), Section 6B forward strike forecasts & `M2/M3` OI walls, overnight gap forecasting (`20:45`/`08:45`), and Bank Nifty-scoped `Composite Directional Score` (`bn_fut_buildup` + `bn_strike_oi_analysis` + banking pillars) to full parity with NIFTY.
+## Pending Enhancements (2026-12-21): Large-File Radar
+
+> Source: [LARGE_FILE_BREAKDOWN.md](LARGE_FILE_BREAKDOWN.md) — full per-file breakdowns, root causes and measurements (2026-12-21 ~21:45 IST).
+
+| ENH-ID | Enhancement | Requirement Source | Files Touched | Status | Syntax OK | Imports OK | Tests Pass | Reporting Done | Accuracy Defined | Audited |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ENH-20 | Cap `prev_kpis` snapshot chain at one generation (current_interval.json 25.9 MiB → ≤0.5 MiB) | LARGE_FILE_BREAKDOWN.md §1 | mdr_phases/phase_render_and_dispatch.py, state_io.py | PLANNED | — | — | — | — | — | PENDING |
+| ENH-21 | Telemetry hygiene: pytest-run suppression, [PORTFOLIO DB] snapshot-notice dedupe, size-based rotation, session-aware HEALTH_WATCHDOG | LARGE_FILE_BREAKDOWN.md §3–4 | structured_logging.py, portfolio_manager.py, health_watchdog.py, mobile_desktop_runner.py | PLANNED | — | — | — | — | — | PENDING |
+| ENH-22 | portfolio.db retention: prune stock_decision_matrix beyond N sessions + VACUUM | LARGE_FILE_BREAKDOWN.md §2 | portfolio_manager.py | PLANNED | — | — | — | — | — | PENDING |
+
+### ENH-20: Cap prev_kpis at One Generation
+**Acceptance Criteria:**
+1. `phase_render_and_dispatch.py` strips the embedded `prev_kpis["prev_kpis"]` before `interval_kpis.setdefault("prev_kpis", prev_kpis)` (persisted depth ≤ 1).
+2. `current_interval.json` steady-state ≤ 0.5 MiB after two consecutive intervals.
+3. KPI delta cards (report_html_renderer, report_priority_layer, one_minute_report) render identical `prev` values — golden comparison on a reference interval.
+4. Unit test: build kpis with nested prev_kpis, run the seam, assert on-disk depth == 1.
+
+### ENH-21: Telemetry Hygiene
+**Acceptance Criteria:**
+1. Telemetry writes suppressed (or routed to a test log) when running under pytest — env var set in tests/conftest.py.
+2. `[PORTFOLIO DB] Pre-migration automated snapshot` notice logs at most once per path (or DEBUG level).
+3. Log rotation: files > 5 MiB roll over (keep 1 compressed generation).
+4. `health_watchdog.evaluate_health()` skips feed/interval freshness checks outside market hours (no post-close "not ready" episodes).
+5. A quiet trading day's telemetry ≤ 200 KB.
+
+### ENH-22: stock_decision_matrix Retention
+**Acceptance Criteria:**
+1. `prune_stock_decision_matrix(keep_sessions=N)` (default 5 sessions) runs on the 08:45 PM official close.
+2. `VACUUM` executes after pruning; DB steady-state < 1.5 MiB.
+3. Report surfaces (stock decision history) unaffected for kept sessions; older rows gracefully absent.
+4. Unit test: seed 10 sessions, prune, assert only newest N remain and DB shrank.
+
+### Housekeeping (no ENH-ID): delete scratch/sa34 ruff artifacts
+`scratch/sa34/baseline_ruff.json` (1.55 MiB), `scratch/sa34/current_ruff.json` (1.52 MiB),
+`scratch/sa34/baseline/ruff.log` (1.28 MiB) — SA-34 parity gates closed (branch merged
+2026-12-20); `scratch/` is git-untracked (deletion permanent, reproducible by re-running
+ruff). Reclaims 4.35 MiB.
+
