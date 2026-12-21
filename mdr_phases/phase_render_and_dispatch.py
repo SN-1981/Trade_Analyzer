@@ -1,8 +1,10 @@
 """SA-34 extracted seam: phase_render_and_dispatch."""
 import json
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
+_logger = logging.getLogger("sutrana.runner")
 
 def _run_phase_render_and_dispatch(
     timestamp_str: str,

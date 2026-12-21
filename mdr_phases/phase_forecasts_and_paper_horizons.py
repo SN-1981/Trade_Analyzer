@@ -1,7 +1,10 @@
 """SA-34 extracted seam: phase_forecasts_and_paper_horizons."""
+import logging
 import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+
+_logger = logging.getLogger("sutrana.runner")
 
 
 def _run_phase_forecasts_and_paper_horizons(

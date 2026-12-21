@@ -896,7 +896,7 @@ def fetch_kite_historical_candles(
         Empty list on failure (never raises).
     """
     connector_ = globals()["connector"]  # module-level MultiMCPConnector singleton
-    if not connector_.is_kite_connected():
+    if not connector.is_kite_connected():
         _logger.debug("Kite not connected, historical candles unavailable")
         return []
     
@@ -1824,7 +1824,7 @@ connector = MultiMCPConnector()
 
 def _fetch_spot_from_kite(logger: Optional[Callable[[str, str, str], None]] = None) -> Optional[Dict[str, Any]]:
     """V-28: Primary spot index fetch via Zerodha Kite MCP."""
-    if not connector_.is_kite_connected():
+    if not connector.is_kite_connected():
         return None
     t0 = time.time()
     try:

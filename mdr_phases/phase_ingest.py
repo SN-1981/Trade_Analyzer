@@ -1,9 +1,12 @@
 """SA-34 extracted seam: phase_ingest."""
+import logging
 from datetime import datetime, timezone, timedelta
 import sys
 from typing import Any, Dict, Optional
 from dataclasses import dataclass
 from kite_mcp_server import read_mcp_bridge_data
+
+_logger = logging.getLogger("sutrana.runner")
 
 # Constants matching mobile_desktop_runner.
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
