@@ -4726,50 +4726,21 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         _run_phase_distribute without it being bound there, silently killing
         every milestone email for a day — unit tests of the individual callees
         could not see it. This gate fails CI on any F821-class name.
+
+        2026-12-21 (post-SA-34): the gate now ALSO scans mdr_phases/ (the
+        extracted seam package) via the shared check_undefined_names module.
+        Three live NameErrors (ac65bf6: phase_distribute.py and
+        phase_render_and_dispatch.py; f9f88bb: phase_mark_options.py) shipped
+        because the old glob covered only repo-root *.py and silently skipped
+        the seam files. The same module powers `python check_undefined_names.py`
+        as a <1s pre-restart preflight.
         """
-        import builtins
         import pathlib
-        import symtable
+
+        from check_undefined_names import scan_repo
 
         repo_dir = pathlib.Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        implicit = set(dir(builtins)) | {
-            "__file__", "__name__", "__doc__", "__package__", "__loader__",
-            "__spec__", "__builtins__", "__cached__", "__annotations__",
-        }
-
-        def undefined_names(src, filename):
-            top = symtable.symtable(src, filename, "exec")
-            found = []
-
-            def walk(table, inherited):
-                bound_here = {
-                    s.get_name()
-                    for s in table.get_symbols()
-                    if s.is_assigned() or s.is_imported() or s.is_namespace() or s.is_parameter()
-                }
-                available = inherited | bound_here
-                for s in table.get_symbols():
-                    name = s.get_name()
-                    if (
-                        s.is_referenced()
-                        and not s.is_assigned()
-                        and not s.is_imported()
-                        and not s.is_namespace()
-                        and not s.is_parameter()
-                        and not s.is_free()
-                        and name not in available
-                        and name not in implicit
-                    ):
-                        found.append(f"{filename}: undefined name {name!r}")
-                for child in table.get_children():
-                    walk(child, available)
-
-            walk(top, set())
-            return found
-
-        findings = []
-        for py_file in sorted(repo_dir.glob("*.py")):
-            findings.extend(undefined_names(py_file.read_text(encoding="utf-8"), py_file.name))
+        findings = scan_repo(repo_dir)
         self.assertEqual(findings, [], msg=f"Undefined-name findings: {findings}")
 
     def test_94_wp_a_data_foundation_tables_backfill_and_gap_honesty(self):
