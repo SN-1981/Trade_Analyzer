@@ -31,7 +31,6 @@ def _run_phase_distribute(
     macro_vix_regime: Optional[Dict[str, Any]] = None,
 ):
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
-    from mobile_desktop_runner import dispatch_native_alert
     import mobile_desktop_runner as _mdr
 
     dispatch_native_alert(push_alert)

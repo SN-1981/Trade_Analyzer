@@ -1,7 +1,7 @@
 """SA-34 extracted seam: phase_mark_stocks."""
 import sys
 from typing import Any, Dict, List
-from mobile_desktop_runner import fetch_stock_ltp
+
 import mobile_desktop_runner as _mdr
 def _run_phase_mark_stocks(
     heavyweights: List[Dict[str, Any]],
@@ -20,7 +20,7 @@ def _run_phase_mark_stocks(
     for _ticker in sorted(_all_tickers):
         _ltp = mcp_stocks.get(_ticker)
         if _ltp is None:
-            _ltp = fetch_stock_ltp(_ticker)
+            _ltp = _mdr.fetch_stock_ltp(_ticker)
         if _ltp is not None:
             try:
                 _mdr.portfolio.update_spot(_ticker, _ltp)
