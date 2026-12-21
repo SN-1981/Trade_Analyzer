@@ -41,7 +41,7 @@ def _run_phase_mark_options(
                     _name_counts[_r.get("name", "")] = _name_counts.get(_r.get("name", ""), 0) + 1
                 for leg in active_rows:
                     l_name, l_inst = leg.get("name", ""), leg.get("instrument_id", "")
-                    found_quote = _select_option_quote(mcp_options, leg, _name_counts)
+                    found_quote = _mdr._select_option_quote(mcp_options, leg, _name_counts)
                     if found_quote is not None:
                         c_prem = found_quote.get("curr_prem") if isinstance(found_quote, dict) else float(found_quote)
                         p_prem = found_quote.get("prev_prem", leg.get("curr_prem", c_prem)) if isinstance(found_quote, dict) else leg.get("curr_prem", c_prem)
@@ -49,8 +49,8 @@ def _run_phase_mark_options(
                             # SA-09: a bridge quote tagged BLACK_SCHOLES_THEORETICAL is a
                             # modelled premium (secondary-index fallback) -- persist THAT
                             # tag, never dress it up as a live Kite quote.
-                            _qsrc = str(found_quote.get("source") or QUOTE_SOURCE_BRIDGE) if isinstance(found_quote, dict) else QUOTE_SOURCE_BRIDGE
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, _qsrc, l_name, leg.get("entered_at", "")))
+                            _qsrc = str(found_quote.get("source") or _mdr.QUOTE_SOURCE_BRIDGE) if isinstance(found_quote, dict) else _mdr.QUOTE_SOURCE_BRIDGE
+                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (float(p_prem), float(c_prem), _now_str, _qsrc, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                     else:
                         missing_legs.append(leg)
@@ -61,7 +61,7 @@ def _run_phase_mark_options(
                     direct_quotes = {}
                     if inst_list:
                         try:
-                            direct_quotes = query_kite_remote_mcp(inst_list, timeout=6)
+                            direct_quotes = _mdr.query_kite_remote_mcp(inst_list, timeout=6)
                         except (OSError, ValueError, RuntimeError):
                             direct_quotes = {}
                     for leg in missing_legs:
@@ -69,7 +69,7 @@ def _run_phase_mark_options(
                         c_prem = direct_quotes.get(l_inst) if l_inst else None
                         if c_prem is not None:
                             p_prem = float(leg.get("curr_prem") or c_prem)
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, QUOTE_SOURCE_DIRECT, l_name, leg.get("entered_at", "")))
+                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (p_prem, float(c_prem), _now_str, _mdr.QUOTE_SOURCE_DIRECT, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                         elif OptionGreeksEngine is not None:
                             u_spot = banknifty_spot if "BANK" in str(leg.get("underlying", "")).upper() else nifty_spot
@@ -83,7 +83,7 @@ def _run_phase_mark_options(
                             p_prem = float(leg.get("curr_prem") or bs_prem)
                             # SA-09: theoretical premium — persist the provenance tag on
                             # the leg row itself (in addition to the WARN log below).
-                            _conn.execute(_OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, QUOTE_SOURCE_THEORETICAL, l_name, leg.get("entered_at", "")))
+                            _conn.execute(_mdr._OPTION_QUOTE_UPDATE_SQL, (p_prem, float(bs_prem), _now_str, _mdr.QUOTE_SOURCE_THEORETICAL, l_name, leg.get("entered_at", "")))
                             updated_count += 1
                             bsm_fallback_legs.append(l_name)
                 _conn.commit()
@@ -106,7 +106,7 @@ def _run_phase_mark_options(
     _expiring_now = [l for l in options_legs if str(l.get("expiry_date") or "")[:10] < _today_iso or (str(l.get("expiry_date") or "")[:10] == _today_iso and _now_hhmm >= _fno_exp_min)]
     if _expiring_now:
         try:
-            for _d, _per in _load_settlement_file().items():
+            for _d, _per in _mdr._load_settlement_file().items():
                 for _u, _px in _per.items():
                     _mdr.portfolio.record_expiry_settlement(_d, _u, _px, 'MANUAL_PUBLISHED_FILE', 'FINAL')
             _oc = _official_close_time(_today_iso)
@@ -114,8 +114,8 @@ def _run_phase_mark_options(
             _settled = _mdr.portfolio.settle_expiring_options(
                 nifty_spot=nifty_spot, banknifty_spot=banknifty_spot, session_date=_today_iso,
                 is_post_close=(_now_hhmm >= _oc_min or any(str(l.get("expiry_date") or "")[:10] < _today_iso for l in _expiring_now)),
-                settlement_prices=_parse_settlement_prices(),
-                data_ok=not _is_degraded_source(mcp_data.get("source")),
+                settlement_prices=_mdr._parse_settlement_prices(),
+                data_ok=not _mdr._is_degraded_source(mcp_data.get("source")),
             )
             for _p in getattr(_mdr.portfolio, "last_settlement_pending", []) or []:
                 _mdr.log_telemetry(
@@ -123,7 +123,7 @@ def _run_phase_mark_options(
                     f"{_p['leg_name']} (expiry {_p['expiry_date']}) NOT booked: {_p['reason']}. Supply the published final settlement price with --settlement-price {_p['underlying']}=<value>.",
                     level="WARN",
                 )
-                dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
+                _mdr.dispatch_native_alert(f"Settlement pending: {_p['leg_name']} ({_p['reason']})", title="SUTRANA SETTLEMENT")
             for _s in _settled:
                 if _s.get("settlement_source") == "CLOSING_PRICE_PROVISIONAL":
                     _mdr.log_telemetry("EXPIRY_SETTLEMENT_WARN", f"Provisional settlement price used for {_s['leg_name']}: {_s['settlement_price']} (closing price, not VWAP settlement), flagged CLOSING_PRICE_PROVISIONAL", level="WARN")
