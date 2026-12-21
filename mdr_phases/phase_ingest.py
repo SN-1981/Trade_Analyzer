@@ -1,8 +1,17 @@
 """SA-34 extracted seam: phase_ingest."""
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import sys
 from typing import Any, Dict, Optional
 from dataclasses import dataclass
+
+# Constants matching mobile_desktop_runner.
+IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
+DAY_INTERVAL_TOTAL = 41  # total trading day milestones per week (Mon–Fri)
+
+# Bridge refresh lives in mobile_desktop_runner; import lazily to avoid a circular import.
+def _get_refresh_mcp_bridge():
+    from mobile_desktop_runner import refresh_mcp_bridge
+    return refresh_mcp_bridge
 
 
 class DataQuality:
@@ -89,7 +98,7 @@ def _run_phase_ingest(
         # within 120s today; anything else still refreshes as before.
         _bridge_fresh = False
         try:
-            _snap = read_mcp_bridge_data(max_age_sec=None) or {}
+            _snap = ctx.read_mcp_bridge_data(max_age_sec=None) or {}
             _sec_ts = (_snap.get("section_timestamps") or {}).get("indices") \
                 or _snap.get("timestamp", "")
             _sec_dt = datetime.fromisoformat(str(_sec_ts))
@@ -105,18 +114,18 @@ def _run_phase_ingest(
         else:
             ctx.logger.info("MCP_JIT", f"Triggering Just-in-Time (JIT) live tick ingest at interval execution time {timestamp_str}...")
             try:
-                refresh_mcp_bridge()
+                _get_refresh_mcp_bridge()()
             except (OSError, ValueError, RuntimeError) as e:
                 ctx.logger.info("MCP_JIT", f"JIT refresh non-blocking warning: {e}", level="WARN")
 
-    mcp_data = get_spot_indices_impl(logger=ctx.logger.info)
+    mcp_data = ctx.get_spot_indices_impl(logger=ctx.logger.info)
     if nifty_spot is None:
         nifty_spot = mcp_data.get("nifty_50")
     if banknifty_spot is None:
         banknifty_spot = mcp_data.get("bank_nifty")
 
     if nifty_spot is None or banknifty_spot is None:
-        bridge_snap = read_mcp_bridge_data(max_age_sec=86400 * 30) or {}
+        bridge_snap = ctx.read_mcp_bridge_data(max_age_sec=86400 * 30) or {}
         if nifty_spot is None:
             nifty_spot = float(bridge_snap.get("nifty_50") or 0.0)
         if banknifty_spot is None:
@@ -140,7 +149,7 @@ def _run_phase_ingest(
         data_source_label = mcp_source_label
 
     ctx.logger.info("EXECUTION_START", f"Interval #{interval_num}/{DAY_INTERVAL_TOTAL} ({timestamp_str}) | Nifty: {nifty_spot:,.2f} | Bank Nifty: {banknifty_spot:,.2f}")
-    is_trading_day, session_desc = evaluate_market_calendar(ctx.get_ist_now())
+    is_trading_day, session_desc = ctx.evaluate_market_calendar(ctx.get_ist_now())
 
     options_legs = ctx.portfolio.get_options_legs()
     heavyweights = ctx.portfolio.get_heavyweights()
