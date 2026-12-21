@@ -258,3 +258,9 @@ To eliminate the 4 overlapping tables currently rendered in Section 2 (`📋 F&O
 
 ---
 
+
+## SA-42 / SA-43 / SA-44 (Dec 2026) — Completed
+- **SA-42 (P1):** one-minute report now renders from the typed ViewModel (`report_view_model.build_view_model()`); VM values override markdown-parsed fields; golden tests in `tests/test_golden_viewmodel_consolidation.py`.
+- **SA-43:** exchange-spec roll thresholds with ImportError fallback (125.0 / 350.0).
+- **SA-44:** outbox/retry integration for dispatch notifications.
+- **Shell integration:** two-stage ingestion (T−60s pre-warm + T=0 JIT tick).

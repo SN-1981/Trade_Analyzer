@@ -114,3 +114,8 @@
 - Determinism: identical `current_interval.json` and report for identical inputs.
 - Schema safety: no SQLite schema change without migration + backward‑compat shim.
 
+
+## SA-42 / SA-43 / SA-44 (Dec 2026) — Testing
+- New golden test file: `tests/test_golden_viewmodel_consolidation.py` (4 tests, all passing).
+- SA-43 import fallback covered by `tests/test_exchange_specs.py`.
+- SA-44 outbox/retry covered by `tests/test_catchup_bounds.py`.

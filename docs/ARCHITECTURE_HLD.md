@@ -131,3 +131,9 @@ Per [ADR-002-IMPLEMENTATION-PLAN.md](file:///c:/Users/sunil/OneDrive/trade-analy
 
 *Document version 2.0 — P3/P4 updates included (Dec 2026) — ready for commit.*
 
+
+## SA-42 / SA-43 / SA-44 (Dec 2026) — Completed
+- **SA-42 (P1):** `report_priority_layer.render_priority_layer()` builds the priority layer from the typed ViewModel; VM fields override markdown-parsed values; `report_view_model.py` `build_view_model()` kept as the ViewModel contract; golden tests `tests/test_golden_viewmodel_consolidation.py` added (4 tests).
+- **SA-43:** `report_view_model.py` wraps `from exchange_specs import roll_threshold_*` in try/except with defaults 125.0 / 350.0.
+- **SA-44:** idempotent outbox/retry integration in `mobile_desktop_runner.py` (`_run_interval_with_outbox`).
+- **Shell integration:** two-stage data ingestion (pre-warm handshake + JIT atomic tick).

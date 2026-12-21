@@ -33,3 +33,9 @@ Automated Nifty & Bank Nifty trading analysis engine with closed-loop forecastin
 - Expiry-day options callout (`15:00 PM`) & auto-settlement (`≥ 15:15 PM`): Active
 - Flexible Swing Equities (no 10-stock cap; `4–6w` primary / `8–12w` max horizon): Active
 - Android/Chaquopy & Modularization blueprints: `docs/ADR-001-IMPLEMENTATION-PLAN.md`, `docs/ADR-002-IMPLEMENTATION-PLAN.md`
+
+## SA-42 / SA-43 / SA-44 (Dec 2026) — Completed
+- **SA-42:** One-minute report consolidated on the typed ViewModel (`report_view_model.build_view_model()`); golden tests in `tests/test_golden_viewmodel_consolidation.py` (VM numeric override, empty/zero fall-through, no-VM markdown path, VM flash override).
+- **SA-43:** `report_view_model.py` imports roll thresholds from `exchange_specs` with `ImportError` fallback (defaults 125.0 / 350.0).
+- **SA-44:** Idempotent outbox + retry (`outbox_YYYY-MM-DD.json`, state `PENDING`/`SENT`/`RETRYABLE_FAILURE`/`PERMANENT_FAILURE`).
+- **Shell integration:** two-stage ingestion (T−60s pre-warm handshake + T=0 JIT atomic bridge tick inside `run_interval()`).
