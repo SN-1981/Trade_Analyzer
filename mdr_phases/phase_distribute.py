@@ -33,7 +33,7 @@ def _run_phase_distribute(
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
     import mobile_desktop_runner as _mdr
 
-    dispatch_native_alert(push_alert)
+    _mdr.dispatch_native_alert(push_alert)
     _mdr.log_telemetry("PUSH_ALERT", push_alert)
     try:
         _ev_alerts = _mdr.evaluate_event_alerts(
@@ -51,7 +51,7 @@ def _run_phase_distribute(
         )
         for _ev in _ev_alerts:
             _mdr.log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
-            dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
+            _mdr.dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
     except (OSError, ValueError, TypeError, KeyError) as _ev_exc:
         _mdr.log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
 

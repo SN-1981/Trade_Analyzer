@@ -403,6 +403,8 @@ def _run_phase_derivatives_and_feedback(
     data_is_stale: bool = False,
 ) -> Dict[str, Any]:
     """V-28: Evaluate technicals, VIX regime, derivatives buildup, Greeks, and inter-interval feedback."""
+    import mobile_desktop_runner as _mdr
+
     live_vix = mcp_data.get("india_vix") or "NO_DATA"
     macro = {
         "brent_crude": "$89.15 / bbl",
