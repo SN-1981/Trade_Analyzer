@@ -109,7 +109,7 @@ def _run_phase_ingest(
                 _sec_dt.date() == ctx.get_ist_now().date()
                 and 0 <= (ctx.get_ist_now() - _sec_dt).total_seconds() < 120)
         except (ValueError, TypeError, AttributeError) as _fresh_e:
-            _logger.debug("JIT bridge freshness probe skipped: %s", _fresh_e)
+            ctx.logger.debug("JIT bridge freshness probe skipped: %s", _fresh_e)
         if _bridge_fresh:
             ctx.logger.info("MCP_JIT", "Bridge indices fresh (<120s from pre-fetch); skipping JIT refresh to protect milestone timing.")
         else:
