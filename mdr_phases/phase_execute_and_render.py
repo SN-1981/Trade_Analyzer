@@ -56,7 +56,7 @@ def _run_phase_execute_and_render(
     effective_width_scale = df["effective_width_scale"]
     feedback_md = df["feedback_md"]
 
-    options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _run_phase_options_defense_and_rolls(
+    options_legs, portfolio_greeks, greeks_table_md, directives, has_proactive_crit = _mdr._run_phase_options_defense_and_rolls(
         options_legs=options_legs,
         feedback=feedback,
         portfolio_greeks=portfolio_greeks,
@@ -73,7 +73,7 @@ def _run_phase_execute_and_render(
         feedback_loop=feedback_loop,
     )
 
-    live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _run_phase_oi_and_snapshot(
+    live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _mdr._run_phase_oi_and_snapshot(
         chain_data=chain_data,
         strike_oi_analysis=strike_oi_analysis,
         mcp_data=mcp_data,
@@ -94,7 +94,7 @@ def _run_phase_execute_and_render(
     )
 
     n_vwap_spread = float(nifty_tech.get("vwap_spread_pct", 0.0)) if nifty_tech else 0.0
-    active_thresholds, stock_decisions, swing_assets, latest_eval, pre_market_audit = _run_phase_stocks_and_morning_reconcile(
+    active_thresholds, stock_decisions, swing_assets, latest_eval, pre_market_audit = _mdr._run_phase_stocks_and_morning_reconcile(
         current_date_str=current_date_str,
         timestamp_str=timestamp_str,
         interval_num=interval_num,
@@ -123,7 +123,7 @@ def _run_phase_execute_and_render(
         horizon_feedback_stats,
         horizon_fb_eval,
         options_legs,
-    ) = _run_phase_forecasts_and_paper_horizons(
+    ) = _mdr._run_phase_forecasts_and_paper_horizons(
         current_date_str=current_date_str,
         timestamp_str=timestamp_str,
         interval_num=interval_num,
@@ -148,7 +148,7 @@ def _run_phase_execute_and_render(
         data_is_stale=data_is_stale,
     )
 
-    _run_phase_render_and_dispatch(
+    _mdr._run_phase_render_and_dispatch(
         timestamp_str=timestamp_str,
         interval_num=interval_num,
         nifty_spot=nifty_spot,

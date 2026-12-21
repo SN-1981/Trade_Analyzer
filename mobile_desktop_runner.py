@@ -2084,6 +2084,7 @@ def start_local_dashboard():
 
 from mdr_phases.phase_ingest import (
     _run_phase_ingest,
+    RunContext,
 )
 
 
@@ -2222,6 +2223,22 @@ from mdr_phases.phase_execute_and_render import (
 
 
 
+class _IntervalLogger:
+    def __init__(self, log_telemetry_func):
+        self.log_telemetry = log_telemetry_func
+    """Adapter around log_telemetry so ctx.logger.info/debug work as expected."""
+    def info(self, category_or_msg, *args, level="INFO"):
+        if args:
+            self.log_telemetry(category_or_msg, args[0], level=level)
+        else:
+            self.log_telemetry("INTERVAL", category_or_msg, level=level)
+    def debug(self, msg, *args, level="DEBUG"):
+        if args:
+            self.log_telemetry("DEBUG", str(msg) % args, level=level)
+        else:
+            self.log_telemetry("DEBUG", msg, level=level)
+
+
 def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[float] = None, banknifty_spot: Optional[float] = None):
     """
     Executes a single operational interval, queries live MCP data (Kite/NSE 1/NSE 2),
@@ -2231,8 +2248,19 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
     corr_id = new_correlation_context()
     log_telemetry("INTERVAL_START", f"Interval #{interval_num} ({timestamp_str}) started", level="INFO", interval=interval_num, timestamp=timestamp_str)
     try:
+        # Build a RunContext for the phase modules (they call ctx.<callable> directly).
+        ctx = RunContext(
+            logger=_IntervalLogger(log_telemetry),
+            get_ist_now=now_ist,
+            read_mcp_bridge_data=read_mcp_bridge_data,
+            get_spot_indices_impl=get_spot_indices_impl,
+            evaluate_market_calendar=evaluate_market_calendar,
+            portfolio=portfolio,
+            config=os.environ,
+            argv=sys.argv,
+        )
         # 0-1. Ingest phase
-        _ing = _run_phase_ingest(interval_num, timestamp_str, nifty_spot, banknifty_spot)
+        _ing = _run_phase_ingest(ctx, interval_num, timestamp_str, nifty_spot, banknifty_spot)
 
         # 2. Mark phase (stocks + options + expiry settlement)
         _ing["heavyweights"], _ing["swing_assets"] = _run_phase_mark_stocks(

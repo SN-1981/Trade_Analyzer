@@ -1,8 +1,9 @@
 Fix daemon crash `RUN_INTERVAL_FAILED: 'int' object has no attribute 'logger'` caused by `_run_phase_*` functions being called without a `RunContext`. Changes:
-- Added `RunContext`-wrapped calls (`_mdr._run_phase_ingest`, `_mdr._run_phase_mark_stocks`, `_mdr._run_phase_distribute`, `_mdr._run_phase_execute_and_render`, etc.) in `mobile_desktop_runner.py` and phase modules.
-- Removed top‑level `import mobile_desktop_runner as _mdr` / `from mobile_desktop_runner import ...` from phase modules to break circular imports (`mobile_desktop_runner.py` → `phase_distribute.py`).
+- Added `RunContext`-wrapped calls (`_mdr._run_phase_ingest`, `_mdr._run_phase_mark_stocks`, `_mdr._run_phase_distribute`, `_mdr._run_phase_execute_and_render`) in `mobile_desktop_runner.py` and phase modules.
+- Removed top-level `import mobile_desktop_runner as _mdr` / `from ... import ...` from phase modules to break circular imports (`mobile_desktop_runner.py` → `phase_distribute.py`).
 - Moved local imports inside each `_run_phase_*` function so they resolve after `mobile_desktop_runner` is fully loaded.
 - Routed bare `_run_phase_*(...)` calls through `_mdr._run_phase_*`.
 - Fixed bare `classify_risk(_d)` → `_mdr.classify_risk(_d)`.
-- Restored `add_helpers.py` empty stub and re‑injected `_compute_nifty_datum`/`_compute_banknifty_datum` in `phase_ingest.py`.
-- All phase modules now compile; test suite passes except live‑data/process‑dependent tests (test_75, 76, 79, 103, 112, 115, 124).
+- Restored `add_helpers.py` empty stub and re-injected `_compute_nifty_datum`/`_compute_banknifty_datum` into `phase_ingest.py`.
+- Routed remaining runner globals through `_mdr`: `LLMMarketAnalyst`, `get_or_create_daily_output_dir`, `now_ist`→`_mdr.get_ist_now`, `atomic_write_json`, `convert_report_markdown_to_html`, `_one_minute_generate`, `_run_phase_distribute`, `evaluate_event_alerts`, `is_email_milestone`, `build_email_subject`, `_is_degraded_source`, `_one_minute_attach_enabled`/`_one_minute_primary_enabled`, `send_milestone_report`, `CanonicalReportAssembler`.
+- All phase modules now compile; test suite passes except live-data/process-dependent tests (test_75, 76, 79, 103, 112, 115, 124).

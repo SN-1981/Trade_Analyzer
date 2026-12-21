@@ -66,7 +66,7 @@ def _run_phase_stocks_and_morning_reconcile(
     # without re-parsing markdown (ENH-17: expose risk_bucket via KPI dict)
     if stock_decisions:
         for _d in stock_decisions:
-            _d["risk_bucket"] = classify_risk(_d).name
+            _d["risk_bucket"] = _mdr.classify_risk(_d).name
 
     if stock_decisions and not mcp_data.get("stock_derivatives") and not mcp_data.get("stocks_ltp"):
         _mdr.log_telemetry("SELF_AUDIT_WARN", "STOCK_FNO derivatives map is empty while stock_decisions contains active tickers.", level="WARN")

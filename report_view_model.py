@@ -14,6 +14,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
+import logging
+
+_log = logging.getLogger("sutrana.report_view_model")
+
 # SA-43: roll thresholds from shared config (exchange_specs)
 try:
     from exchange_specs import roll_threshold_nifty as _rtn, roll_threshold_banknifty as _rtnbn  # type: ignore

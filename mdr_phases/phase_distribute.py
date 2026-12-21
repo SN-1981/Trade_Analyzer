@@ -2,6 +2,8 @@
 import os
 import sys
 from typing import Any, Dict, List, Optional
+
+
 def _run_phase_distribute(
     timestamp_str: str,
     interval_num: int,
@@ -29,10 +31,13 @@ def _run_phase_distribute(
     macro_vix_regime: Optional[Dict[str, Any]] = None,
 ):
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
+    from mobile_desktop_runner import dispatch_native_alert
+    import mobile_desktop_runner as _mdr
+
     dispatch_native_alert(push_alert)
     _mdr.log_telemetry("PUSH_ALERT", push_alert)
     try:
-        _ev_alerts = evaluate_event_alerts(
+        _ev_alerts = _mdr.evaluate_event_alerts(
             nifty_spot=nifty_spot,
             banknifty_spot=banknifty_spot,
             options_legs=options_legs,
@@ -54,8 +59,8 @@ def _run_phase_distribute(
     force_test_flag = any(arg in sys.argv for arg in ("--test", "--dry-run", "--force-now", "--email", "--send-email"))
     no_email_flag = "--no-email" in sys.argv
     email_every = os.getenv("EMAIL_EVERY_INTERVAL", "false").lower() in ("true", "1", "yes")
-    if not no_email_flag and (force_test_flag or email_every or is_email_milestone(timestamp_str)):
-        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not is_email_milestone(timestamp_str) else ""
+    if not no_email_flag and (force_test_flag or email_every or _mdr.is_email_milestone(timestamp_str)):
+        prefix = "[DIAGNOSTIC TEST] " if force_test_flag and not _mdr.is_email_milestone(timestamp_str) else ""
         # Regression guard (9638413): kpis must come from the parameter, never an
         # undefined name; and any subject-build failure must fall back, not abort.
         # Protocol (2026-12-11): subject must carry the same ACTION headline as
@@ -66,7 +71,7 @@ def _run_phase_distribute(
         if _pa.upper().startswith("ACTION:"):
             _act_headline = _pa.split("|", 1)[0].strip()
         try:
-            sub = build_email_subject(
+            sub = _mdr.build_email_subject(
                 timestamp_str=timestamp_str,
                 nifty_spot=nifty_spot,
                 interval_num=interval_num,
@@ -78,12 +83,12 @@ def _run_phase_distribute(
                 tech_bundle=tech_bundle,
                 stock_decisions=stock_decisions,
                 action_headline=_act_headline,
-                data_degraded=_is_degraded_source(data_source_label),
+                data_degraded=_mdr._is_degraded_source(data_source_label),
                 kpis=interval_kpis,
             )
         except Exception as _sub_exc:
             _mdr.log_telemetry("EMAIL_SUBJECT_FALLBACK", f"build_email_subject failed ({_sub_exc}); retrying without KPIs.", level="WARN")
-            sub = build_email_subject(
+            sub = _mdr.build_email_subject(
                 timestamp_str=timestamp_str,
                 nifty_spot=nifty_spot,
                 interval_num=interval_num,
@@ -94,7 +99,7 @@ def _run_phase_distribute(
                 pre_market_audit=pre_market_audit,
                 tech_bundle=tech_bundle,
                 stock_decisions=stock_decisions,
-                data_degraded=_is_degraded_source(data_source_label),
+                data_degraded=_mdr._is_degraded_source(data_source_label),
             )
         _mdr.log_telemetry("EMAIL_DISPATCH", f"Subject: {sub}")
         # ENH-16 §7.1 Phase 3/5: attach one-minute view only when attach/primary
@@ -102,8 +107,8 @@ def _run_phase_distribute(
         _om_attach_path = None
         _om_primary = False
         try:
-            _om_attach_on = bool(_one_minute_attach_enabled and _one_minute_attach_enabled())
-            _om_primary_on = bool(_one_minute_primary_enabled and _one_minute_primary_enabled())
+            _om_attach_on = bool(_mdr._one_minute_attach_enabled and _mdr._one_minute_attach_enabled())
+            _om_primary_on = bool(_mdr._one_minute_primary_enabled and _mdr._one_minute_primary_enabled())
         except Exception:
             _om_attach_on = _om_primary_on = False
         if one_minute and one_minute.get("ok") and one_minute.get("html_path"):
@@ -112,7 +117,7 @@ def _run_phase_distribute(
                 _om_primary = True
             elif _om_attach_on and one_minute.get("attach"):
                 _om_attach_path = one_minute["html_path"]
-        send_milestone_report(
+        _mdr.send_milestone_report(
             sub, report_md, html_content,
             attachments=[out_md, out_html],
             event_alerts=_ev_alerts,
@@ -130,11 +135,11 @@ def _run_phase_distribute(
             _rm = _mdr.portfolio.compute_trade_review_metrics(_ledger)
             _dlog_count = len(_mdr.portfolio.get_decision_logs(limit=500) or [])
             _digest_notes = [f"Decision log entries replayable this week: {_dlog_count}"]
-            _digest_md = CanonicalReportAssembler.build_weekly_digest(
+            _digest_md = _mdr.CanonicalReportAssembler.build_weekly_digest(
                 _ledger, _rm, rule_adherence_notes=_digest_notes,
             )
             _digest_html = f"<html><body><pre>{_html_escape.escape(_digest_md)}</pre></body></html>"
-            send_milestone_report(
+            _mdr.send_milestone_report(
                 f"SuTrAna Weekly Review — {current_date_str} "
                 f"(Net ₹{_rm.get('total_net_pnl_inr', 0.0):+,.0f}, {int(_rm.get('n_trades', 0))} trades)",
                 _digest_md, _digest_html, attachments=[],

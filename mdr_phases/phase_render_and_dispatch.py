@@ -4,7 +4,10 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from trading_automation_engine import CanonicalReportAssembler
+
 _logger = logging.getLogger("sutrana.runner")
+import mobile_desktop_runner as _mdr
 
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
@@ -164,7 +167,7 @@ def _run_phase_render_and_dispatch(
                 realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str)
             )
 
-    analyst = LLMMarketAnalyst(logger=_mdr.log_telemetry)
+    analyst = _mdr.LLMMarketAnalyst(logger=_mdr.log_telemetry)
     llm_commentary = analyst.synthesize_interval(
         report_md,
         timestamp_str,
@@ -172,8 +175,8 @@ def _run_phase_render_and_dispatch(
     )
     report_md = report_md + llm_commentary
 
-    daily_dir = get_or_create_daily_output_dir()
-    time_tag = get_24h_time_tag(timestamp_str)
+    daily_dir = _mdr.get_or_create_daily_output_dir()
+    time_tag = _mdr.get_24h_time_tag(timestamp_str)
     out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
     out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
     out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
@@ -227,7 +230,7 @@ def _run_phase_render_and_dispatch(
     interval_kpis = {
         "timestamp": timestamp_str,
         "interval_num": interval_num,
-        "session_date": now_ist().strftime("%A, %d-%B-%Y"),
+        "session_date": _mdr.get_ist_now().strftime("%A, %d-%B-%Y"),
         "nifty_spot": nifty_spot,
         "nifty_open": n_open,
         "nifty_change": n_change_str,
@@ -296,9 +299,9 @@ def _run_phase_render_and_dispatch(
         "pre_market_audit": pre_market_audit,
         "paper_horizon_book": paper_horizon_legs,
         "horizon_feedback_stats": horizon_feedback_stats,
-        "updated_at": now_ist().strftime("%Y-%m-%d %H:%M:%S")
+        "updated_at": _mdr.get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    atomic_write_json(out_json, interval_kpis)
+    _mdr.atomic_write_json(out_json, interval_kpis)
     size_json = round(os.path.getsize(out_json) / 1024, 1)
     _mdr.log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
 
@@ -312,9 +315,9 @@ def _run_phase_render_and_dispatch(
     if prev_kpis and isinstance(prev_kpis, dict):
         interval_kpis.setdefault("prev_kpis", prev_kpis)
 
-    atomic_write_json("current_interval.json", interval_kpis)
+    _mdr.atomic_write_json("current_interval.json", interval_kpis)
 
-    html_content = convert_report_markdown_to_html(
+    html_content = _mdr.convert_report_markdown_to_html(
         report_md,
         filename_hint=f"{timestamp_str} Report",
         kpis=interval_kpis,
@@ -332,9 +335,9 @@ def _run_phase_render_and_dispatch(
     # ENH-16 §7.1 Phase 1: shadow one-minute generation. Production artifacts
     # above are already persisted, so a failure here can never block dispatch.
     _one_minute_result = None
-    if _one_minute_generate is not None:
+    if _mdr._one_minute_generate is not None:
         try:
-            _one_minute_result = _one_minute_generate(daily_dir)
+            _one_minute_result = _mdr._one_minute_generate(daily_dir)
             if _one_minute_result.get("ok"):
                 _mdr.log_telemetry(
                     "ONE_MINUTE_VIEW",
@@ -360,7 +363,7 @@ def _run_phase_render_and_dispatch(
     except (ValueError, TypeError, OSError) as _dle:
         _logger.debug("decision_log skipped: %s", _dle)
 
-    _run_phase_distribute(
+    _mdr._run_phase_distribute(
         timestamp_str=timestamp_str,
         interval_num=interval_num,
         nifty_spot=nifty_spot,
@@ -465,7 +468,7 @@ def _run_phase_derivatives_and_feedback(
     from stock_action_engine import stock_action_engine
 
     current_date_str = _mdr.get_ist_now().strftime("%Y-%m-%d")
-    time_tag = get_24h_time_tag(timestamp_str)
+    time_tag = _mdr.get_24h_time_tag(timestamp_str)
 
     nifty_fut_val = mcp_data.get("nifty_fut", round(nifty_spot + 35.0, 2))
     bn_fut_val = mcp_data.get("banknifty_fut", round(banknifty_spot + 110.0, 2))
