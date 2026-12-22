@@ -21,8 +21,10 @@
 - 20:46:56 — Interval #40 (08:45 PM) completed successfully; watchdog recovered to ready
 - 21:01:57 — benign post-close watchdog cascade begins (1/3 → 17/3); ERROR "sustained unready" once at 21:11:57
 - 22:18:48 — last heartbeat
-- 22:23:14 — last log write (clean)
-- ~22:23–22:28 — kill window; console then printed the batch pause prompt
+- **22:23:14** — last log write (clean; `db=True`, `bridge=True`, circuits all `closed`)
+- **22:27:34** — **APPCRASH**: `python.exe` PID 34124, `c0000005` access violation in `ntdll.dll` (first crash report, ~4 min after last log write)
+- **22:27:40–22:27:58** — additional APPCRASH reports (multiple reports in the ~24s window, typical for persistent crash)
+- **~22:28** — process exit; console then printed the batch `pause` prompt
 
 ## Known benign noise (not the cause)
 
