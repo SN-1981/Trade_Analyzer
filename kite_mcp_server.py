@@ -94,14 +94,15 @@ def read_mcp_bridge_data(max_age_sec: Optional[int] = 300) -> Optional[Dict[str,
 _CHAIN_CACHE: Dict[str, Dict[str, Any]] = {}
 
 def _kill_proc_box(proc_box, label: str = "") -> None:
-    """Terminate/kill the subprocess in a shared box (2026-12-16 leak fix).
+    """Terminate/kill the subprocess AND its entire process tree (2026-12-22 fix).
 
     Called by the *calling* thread after a worker join-timeout: the worker
     may be blocked forever in stdout.readline() and never reach its own
-    finally-cleanup, leaking cmd.exe/node processes until Thread.start()
-    itself stalls under resource pressure (observed live 16-Dec). Killing
-    from here closes the pipe, readline() returns EOF, worker exits.
-    Fail-soft: never raises.
+    finally-cleanup, leaking cmd.exe → npx → node.exe process trees.
+    The grandchild node.exe holds the stdout pipe write-end, so killing only
+    cmd.exe leaves the pipe open and the reader thread blocked forever.
+    Tree-kill ensures the grandchild dies, the pipe closes, and the worker
+    thread unblocks. Fail-soft: never raises.
     """
     import subprocess as _sp
     proc = proc_box[0] if proc_box else None
@@ -112,21 +113,54 @@ def _kill_proc_box(proc_box, label: str = "") -> None:
             return
     except (AttributeError, OSError):
         return
+    pid = proc.pid
+    # Tree-kill on Windows: taskkill /T /F kills the PID and all descendants.
+    # On Unix: psutil child recursion (SIGTERM then SIGKILL).
     try:
-        proc.terminate()
-    except (OSError, AttributeError):
-        pass
-    try:
-        proc.wait(timeout=3)
-        return
-    except _sp.TimeoutExpired:
-        pass
-    try:
-        proc.kill()
-        proc.wait(timeout=3)
-    except (OSError, AttributeError, _sp.TimeoutExpired):
-        pass
-    _logger.debug("killed timed-out MCP subprocess (%s)", label)
+        if os.name == "nt":
+            _sp.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=5, check=False)
+        else:
+            import psutil
+            parent = psutil.Process(pid)
+            children = parent.children(recursive=True)
+            for child in children:
+                try:
+                    child.terminate()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            gone, alive = psutil.wait_procs(children, timeout=3)
+            for p in alive:
+                try:
+                    p.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            psutil.wait_procs(alive, timeout=3)
+            try:
+                parent.terminate()
+                parent.wait(timeout=3)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+                try:
+                    parent.kill()
+                    parent.wait(timeout=3)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+                    pass
+    except Exception:
+        # Fallback: original single-process kill
+        try:
+            proc.terminate()
+        except (OSError, AttributeError):
+            pass
+        try:
+            proc.wait(timeout=3)
+            return
+        except _sp.TimeoutExpired:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except (OSError, AttributeError, _sp.TimeoutExpired):
+            pass
+    _logger.debug("tree-killed timed-out MCP subprocess tree (%s, pid=%s)", label, pid)
 
 
 def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = None, limit: int = 150, timeout: int = 5) -> Optional[Dict[str, Any]]:

@@ -116,6 +116,12 @@
 
 
 ## SA-42 / SA-43 / SA-44 (Dec 2026) — Testing
+
 - New golden test file: `tests/test_golden_viewmodel_consolidation.py` (4 tests, all passing).
 - SA-43 import fallback covered by `tests/test_exchange_specs.py`.
-- SA-44 outbox/retry covered by `tests/test_catchup_bounds.py`.
+- SA-44 outbox/retry idempotency in `mobile_desktop_runner.py:201-274`: **UNCOVERED** — `TESTING.md` line 121 claimed "covered by `tests/test_catchup_bounds.py`"; that file tests scheduler catchup/bridge budget/log handlers, NOT outbox/retry. Behavioral test missing.
+
+| Test | Current Status | Type | Remediation Path |
+|------|----------------|------|-----------------|
+| **SA-43** (`test_29_forecast_ledger_pollution_guard`, line 1063-1098) | PASSING but **brittle** | Source-pin (`inspect.getsource(mdr)` asserts `is_overnight_prod` in `mdr_phases/phase_forecasts_and_paper_horizons.py`) | Replace with **behavioral test**: run `--test` interval on temp DB, assert `forecast_ledger` row count unchanged; drop `inspect.getsource` |
+| **SA-44** (outbox/retry idempotency in `mobile_desktop_runner.py:201-274`) | **UNCOVERED** — `TESTING.md` line 121 claims "covered by `tests/test_catchup_bounds.py`" but that file tests scheduler catchup/bridge budget/log handlers, NOT outbox/retry | Missing | Add behavioral test: temp `STATE_DIR`, call `_run_interval_with_outbox` with failing `dispatch_fn`, verify `outbox_YYYY-MM-DD.json` records `PENDING`→`RETRYABLE_FAILURE`→`PERMANENT_FAILURE` after 3 attempts; verify `SENT` on success; verify idempotency skip on replay |

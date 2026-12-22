@@ -785,10 +785,10 @@ class InterIntervalFeedbackLoop:
             "logs",
             now.strftime("%Y"),
             now.strftime("%m"),
-            now.strftime("%d%m%Y")
+            now.strftime("%Y%m%d")
         )
         os.makedirs(out_dir, exist_ok=True)
-        journal_path = os.path.join(out_dir, f"feedback_journal_{now.strftime('%d%m%Y')}.json")
+        journal_path = os.path.join(out_dir, f"feedback_journal_{now.strftime('%Y%m%d')}.json")
         try:
             records = []
             if os.path.exists(journal_path):

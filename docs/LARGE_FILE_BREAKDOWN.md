@@ -1,9 +1,12 @@
 # Large-File Radar & Breakdown (2026-12-21)
 
-Measured 2026-12-21 ~21:45 IST. Sizes drift — `current_interval.json` is rewritten every
-interval, `portfolio.db` grows with every decision row, logs grow with every run (bytes
-below are exact; MiB figures may differ from earlier decimal-MB readings, e.g. 26.8 MB ≈ 25.9 MiB).
+Measured through 2026-12-21 22:23 IST (daemon killed). Sizes drift — `current_interval.json` is rewritten every
+interval, `portfolio.db` grows with every decision row, logs grow with every run (bytes below are exact; MiB figures may differ from earlier decimal-MB readings, e.g. 26.8 MB ≈ 25.9 MiB).
 Method: per-key JSON serialized sizes, SQLite row counts + column-byte estimates, log-line parsing.
+
+## State-Write-Retry Lock Pressure (§1)
+Log line 540: `[STATE_WRITE_RETRY] atomic_write_json retry 1/3 after 0.1s: [WinError 5] Access is denied … portfolio_state.json`
+OneDrive lock contention: `current_interval.json` (~27 MiB) is rewritten every interval, driving the `STATE_WRITE_RETRY` retries and the `atomic_write_json` access-denied errors.
 
 ## Radar
 
@@ -16,6 +19,9 @@ Method: per-key JSON serialized sizes, SQLite row counts + column-byte estimates
 | 5 | scratch/sa34/baseline_ruff.json | 1,626,204 | DELETE candidate | housekeeping |
 | 6 | scratch/sa34/current_ruff.json | 1,595,106 | DELETE candidate | housekeeping |
 | 7 | scratch/sa34/baseline/ruff.log | 1,340,810 | DELETE candidate | housekeeping |
+| 8 | logs/2026/12/20261221/telemetry_20261221.log | 98,446 | BROKEN DOWN | ENH-21 |
+| 9 | logs/2026/12/21122026/telemetry_21122026.log | 92,159 | BROKEN DOWN | ENH-21 |
+| 10 | logs/2026/12/21122026/feedback_journal_21122026.json | 137,766 | BROKEN DOWN | ENH-15 |
 
 ## 1. current_interval.json — 25.9 MiB (largest file in the repo)
 
@@ -39,6 +45,13 @@ Method: per-key JSON serialized sizes, SQLite row counts + column-byte estimates
 **Operational cost:** ~27 MB re-serialized and atomic-renamed through OneDrive every
 interval; source of `STATE_WRITE_RETRY` (WinError 5) lock pressure; read by the health
 watchdog every 300 s.
+
+**STATE_WRITE_RETRY evidence (2026-12-21):** log line 540 —
+`[STATE_WRITE_RETRY] atomic_write_json retry 1/3 after 0.1s: [WinError 5] Access is denied … portfolio_state.json`.
+Direct confirmation that `current_interval.json` size drives OneDrive lock contention
+on every interval write. See `docs/INCIDENT_2026-12-21_daemon_kill.md` for the 22:23 IST
+daemon kill and the 22:27:34 APPCRASH (c0000005) that followed the same evening's
+watchdog cascade.
 
 **Fix (ENH-20):** strip the nested `prev_kpis` before embedding (persist depth ≤ 1) →
 steady-state ≤ 0.5 MiB with indent=2 (~80 KB if compact); size no longer grows with age.
@@ -70,7 +83,6 @@ of column payload, grows unbounded, never pruned.
 ## 3–4. Telemetry logs — 4.36 MiB (15 Dec), 0.58 MiB (16 Dec)
 
 **20261215.log:** 37,948 lines (1,520 JSON + 36,428 plain).
-
 | Slice | Bytes | Share |
 |---|---:|---:|
 | plain [PORTFOLIO DB] | 1,361,673 | 29.8% |
@@ -102,6 +114,14 @@ notice once per path / DEBUG; (c) size-based rotation (> 5 MiB rolls over, keep 
 generation); (d) session-aware `health_watchdog.evaluate_health()` (skip feed/interval
 freshness outside market hours).
 
+**2026-12-21 daemon-kill day artifacts (duplicate date folder naming — `20261221` vs `21122026`):**
+- `logs/2026/12/20261221/telemetry_20261221.log` (98,446 B)
+- `logs/2026/12/21122026/telemetry_21122026.log` (92,159 B)
+- `logs/2026/12/21122026/feedback_journal_21122026.json` (137,766 B)
+
+The two folders use inconsistent date formats for the same calendar day (2026-12-21), indicating a
+logging path inconsistency (YYYYMMDD vs DDMMYYYY naming).
+
 ## 5–7. scratch/sa34 artifacts — 4.35 MiB total (DELETE candidates)
 
 | File | Bytes | Content |
@@ -121,6 +141,15 @@ git, so deletion is permanent but trivially reproducible (re-run `ruff check`).
 `report_html_renderer_v2.py` 1,188; `report_html_renderer.py` 1,139; `interval_feedback_loop.py`
 911; `options_greeks.py` 799. The 11 `mdr_phases/` seams total ~2,290 lines — see
 `adr/ADR-002-modularize-source-files.md` and `scratch/sa34/MODULE_MAP.md`.
+
+**Reports growth (unbounded, no retention policy):** Hundreds of per-interval markdown/HTML
+artifacts (20–48 KB each) written by the daemon on every run, stored under `reports/` with
+no rotation or retention policy. Each interval produces dozens of HTML/JSON/MD files
+(e.g. `interval_1445.html` 125,855 B, `interval_1445_live_one_minute.html` 83,837 B);
+cumulative disk growth continues until a cleanup policy is added.
+
+*Action:* create a size-based rotation (> 5 MiB rolls over, keep 1 compressed generation)
+and a daily purge of `reports/` older than N days.
 
 **ADR-002 drift note:** its table lists `phase_derivatives_and_feedback.py` at 244 lines,
 but the file is an empty 4-line docstring stub — the implementation lives in

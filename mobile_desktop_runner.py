@@ -4,7 +4,7 @@
 UNIFIED MOBILE & DESKTOP PROTOCOL RUNNER (V19 MULTI-MCP & SEPARATE DATED LOG ARCHIVE)
 ========================================================================================
 Features:
-1. Dedicated Date-Timestamped Log Archive: Stores logs under 'logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log'.
+1. Dedicated Date-Timestamped Log Archive: Stores logs under 'logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log'.
    Allows effortless reversion, backup, and deletion of older session logs without touching reports.
 2. Dual NSE MCP Ingestion: Seamlessly cascades across Zerodha Kite MCP -> NSE MCP #1 -> NSE MCP #2.
 3. Telemetry Log Pruning Utility: Built-in '--clean-logs [DAYS]' CLI command for easy maintenance.
@@ -15,12 +15,24 @@ Features:
 ========================================================================================
 """
 
+import faulthandler
 import os
 import re
 import sys
 from state_io import atomic_write_json
 import logging
 from ist_clock import now_ist
+
+# Enable faulthandler at the earliest possible point to catch C-level crashes (access violations, etc.)
+# Dumps all thread stacks to a dated crash traceback file for post-mortem forensics.
+try:
+    crash_log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "crash_tracebacks")
+    os.makedirs(crash_log_dir, exist_ok=True)
+    crash_log_path = os.path.join(crash_log_dir, f"crash_traceback_{now_ist().strftime('%Y%m%d')}.log")
+    faulthandler.enable(open(crash_log_path, "w"), all_threads=True)
+except Exception:
+    # Fail-soft: if faulthandler setup fails, continue without it
+    pass
 
 _logger = logging.getLogger("sutrana.runner")
 
@@ -135,6 +147,9 @@ PORT = 8080
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 LOGS_BASE_DIR = os.getenv("LOGS_BASE_DIR", "logs")
 REPORTS_BASE_DIR = os.getenv("REPORTS_BASE_DIR", "reports")
+
+# --- Pre-warm thread handle for liveness guard (prevents stacked pre-warm calls)
+_prewarm_thread: Optional[threading.Thread] = None
 
 # --- V-62: state file for executed milestones
 STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
@@ -692,6 +707,12 @@ def refresh_mcp_bridge() -> bool:
     """
     t0 = time.time()
     try:
+        # Kill drill: SUTRANA_CRASH_TEST=1 triggers os.abort() to validate
+        # faulthandler + LocalDumps + Event 1000 capture end-to-end.
+        if os.getenv("SUTRANA_CRASH_TEST", "").strip().lower() in ("1", "true", "yes"):
+            log_telemetry("MCP_BRIDGE", "SUTRANA_CRASH_TEST=1 detected — triggering os.abort() for crash instrumentation validation", level="WARN")
+            os.abort()
+        
         # Read existing bridge file to preserve baseline if needed
         existing_data = {}
         try:
@@ -940,13 +961,13 @@ def refresh_mcp_bridge() -> bool:
 
 def get_or_create_daily_log_file(base_dir: str = LOGS_BASE_DIR, target_dt: datetime = None) -> str:
     """
-    Creates and returns daily log path: logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log
+    Creates and returns daily log path: logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log
     Separates logging into its own date-timestamped directory for easy backup and deletion.
     """
     now = target_dt or get_ist_now()
     year_str = now.strftime("%Y")
     month_str = now.strftime("%m")
-    date_str = now.strftime("%d%m%Y")
+    date_str = now.strftime("%Y%m%d")
     target_dir = os.path.join(base_dir, year_str, month_str, date_str)
     os.makedirs(target_dir, exist_ok=True)
     return os.path.join(target_dir, f"telemetry_{date_str}.log")
@@ -991,7 +1012,7 @@ def prune_older_logs(base_dir: str = LOGS_BASE_DIR, retention_days: int = 7) -> 
         for name in dirs:
             if len(name) == 8 and name.isdigit():
                 try:
-                    folder_date = datetime.strptime(name, "%d%m%Y").date()
+                    folder_date = datetime.strptime(name, "%Y%m%d").date()
                     if folder_date < cutoff_date:
                         target_path = os.path.join(root, name)
                         shutil.rmtree(target_path)
@@ -1108,13 +1129,13 @@ def get_24h_time_tag(timestamp_str: str) -> str:
 
 def get_or_create_daily_output_dir(base_dir: str = REPORTS_BASE_DIR, target_dt: datetime = None) -> str:
     """
-    Creates and returns daily report directory hierarchy: reports/YYYY/MM/DDMMYYYY/
+    Creates and returns daily report directory hierarchy: reports/YYYY/MM/YYYYMMDD/
     Keeps markdown and html audit reports safely partitioned from logs.
     """
     now = target_dt or get_ist_now()
     year_str = now.strftime("%Y")
     month_str = now.strftime("%m")
-    date_str = now.strftime("%d%m%Y")
+    date_str = now.strftime("%Y%m%d")
     daily_path = os.path.join(base_dir, year_str, month_str, date_str)
     os.makedirs(daily_path, exist_ok=True)
     return daily_path
@@ -2761,6 +2782,14 @@ def run_scheduler_loop():
             delta_str = format_timedelta(next_delta) if next_delta else "N/A"
             seconds_until_next = next_delta.total_seconds() if next_delta else float("inf")
 
+            # Write scheduler liveness file for watchdog to monitor
+            try:
+                liveness_path = os.path.join(STATE_DIR, "scheduler_liveness.txt")
+                with open(liveness_path, "w", encoding="utf-8") as f:
+                    f.write(now_ist.isoformat())
+            except OSError:
+                pass
+
             _now_min = now_ist.hour * 60 + now_ist.minute
             if not is_trading_day:
                 status_tag = "CLOSED_STANDBY"
@@ -2811,12 +2840,32 @@ def run_scheduler_loop():
                 # 12:15 slot entirely (the latch runs after this branch). Past
                 # the point of fit, skip straight to the capped countdown; the
                 # in-interval ingest uses the bridge as-is (JIT freshness rule).
+                # 2026-12-22: bounded pre-warm with thread-liveness guard.
+                # Run pre-warm in a helper thread with hard join timeout;
+                # skip if previous pre-warm still alive (prevents stacked leaks).
                 if is_trading_day and bridge_refreshed_for != next_dt:
                     bridge_refreshed_for = next_dt
                     if seconds_until_next > BRIDGE_REFRESH_BUDGET_SEC + 5:
-                        log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
-                        mcp_connector.refresh_connections(logger=log_telemetry)
-                        refresh_mcp_bridge()
+                        # Liveness guard: skip if previous pre-warm still in flight
+                        global _prewarm_thread
+                        if _prewarm_thread is not None and _prewarm_thread.is_alive():
+                            log_telemetry("MCP_BRIDGE", "Pre-warm still in flight from previous cycle; skipping this cycle", level="WARN")
+                        else:
+                            log_telemetry("MCP_BRIDGE", f"Pre-warming MCP data layer & handshake before {next_desc} (JIT tick will fire at T=0)...")
+                            def _prewarm_worker():
+                                try:
+                                    mcp_connector.refresh_connections(logger=log_telemetry)
+                                    log_telemetry("MCP_BRIDGE", "refresh_connections returned — starting primary batch fetch", level="INFO")
+                                    refresh_mcp_bridge()
+                                    log_telemetry("MCP_BRIDGE", "Primary batch fetch completed — pre-warm done", level="INFO")
+                                except Exception as _pw_exc:
+                                    log_telemetry("MCP_BRIDGE", f"Pre-warm worker error: {_pw_exc}", level="ERROR")
+                            _prewarm_thread = threading.Thread(target=_prewarm_worker, daemon=True, name="mcp-prewarm")
+                            _prewarm_thread.start()
+                            # Hard timeout: budget + 30s grace; scheduler must never block on pre-warm
+                            _prewarm_thread.join(timeout=BRIDGE_REFRESH_BUDGET_SEC + 30)
+                            if _prewarm_thread.is_alive():
+                                log_telemetry("MCP_BRIDGE", f"Pre-warm exceeded budget ({BRIDGE_REFRESH_BUDGET_SEC + 30:.0f}s) — proceeding with cached feed", level="WARN")
                     else:
                         log_telemetry("MCP_BRIDGE", f"Skipping pre-warm for {next_desc}: only {int(seconds_until_next)}s to trigger (budget {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); countdown continues.", level="WARN")
 
@@ -2939,6 +2988,23 @@ def main():
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, OSError):
         pass
+
+    # Disable QuickEdit mode on Windows console to prevent stdout block/freeze
+    # when user selects text in the console window (was a death vector in both incidents).
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            STD_INPUT_HANDLE = -10
+            ENABLE_QUICK_EDIT_MODE = 0x0040
+            ENABLE_EXTENDED_FLAGS = 0x0080
+            hstdin = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+            mode = ctypes.c_ulong()
+            if kernel32.GetConsoleMode(hstdin, ctypes.byref(mode)):
+                new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+                kernel32.SetConsoleMode(hstdin, new_mode)
+        except Exception:
+            pass  # Fail-soft: if console mode change fails, continue without it
 
     if hasattr(portfolio, "_get"):
         portfolio._get()

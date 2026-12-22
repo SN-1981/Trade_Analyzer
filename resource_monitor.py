@@ -19,6 +19,7 @@ class ResourceThresholds:
     disk_percent: float = 85.0
     memory_warning_mb: int = 400
     cpu_warning_percent: float = 60.0
+    thread_warning_count: int = 100
 @dataclass
 class ResourceSnapshot:
     """Snapshot of current resource usage."""
@@ -105,6 +106,7 @@ class ResourceMonitor:
         memory_mb = snapshot["memory_mb"]
         cpu_percent = snapshot["cpu_percent"]
         disk_percent = snapshot["disk_percent"]
+        thread_count = snapshot["threads"]
         # Critical alerts
         if memory_mb >= self.thresholds.memory_mb:
             self._alert("CRITICAL", "Memory limit exceeded", { "memory_mb": memory_mb, "threshold_mb": self.thresholds.memory_mb, })
@@ -117,6 +119,9 @@ class ResourceMonitor:
             self._alert("WARNING", "Memory usage elevated", { "memory_mb": memory_mb, "warning_threshold_mb": self.thresholds.memory_warning_mb, })
         if cpu_percent >= self.thresholds.cpu_warning_percent:
             self._alert("WARNING", "CPU usage elevated", { "cpu_percent": cpu_percent, "warning_threshold_percent": self.thresholds.cpu_warning_percent, })
+        # Thread count warning (early indicator of leaked worker threads from MCP subprocesses)
+        if thread_count >= self.thresholds.thread_warning_count:
+            self._alert("WARNING", "Thread count elevated — possible leaked MCP worker threads", { "thread_count": thread_count, "warning_threshold": self.thresholds.thread_warning_count, })
     def _alert(self, level: str, message: str, details: Dict[str, Any]):
         """Trigger alert if not already alerted for this condition."""
         alert_key = f"{level}:{message}"

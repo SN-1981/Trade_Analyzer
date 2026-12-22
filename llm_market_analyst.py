@@ -65,10 +65,10 @@ def _append_to_daily_log(line: str):
             "logs",
             now.strftime("%Y"),
             now.strftime("%m"),
-            now.strftime("%d%m%Y")
+            now.strftime("%Y%m%d")
         )
         os.makedirs(base_dir, exist_ok=True)
-        log_path = os.path.join(base_dir, f"telemetry_{now.strftime('%d%m%Y')}.log")
+        log_path = os.path.join(base_dir, f"telemetry_{now.strftime('%Y%m%d')}.log")
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except OSError as _e:

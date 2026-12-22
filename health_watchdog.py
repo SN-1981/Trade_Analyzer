@@ -3,7 +3,7 @@
 Evaluates the same signals as GET /ready (DB + bridge file) plus circuit
 states. On sustained un-readiness it logs WARN/ERROR via structured
 logging. Actual process restart happens ONLY when
-ENABLE_AUTO_RESTART=true (default off — alert-only is the safe default for a read-only desk monitor). Restart = os.execv re-exec of the same command,
+ENABLE_AUTO_RESTART=true (default off — alert-only is the safe default for a read-only desk monitor). Restart = subprocess.Popen + os._exit
 guarded by a cooldown so a persistently broken env cannot loop-restart.
 Never raises into the caller.
 
@@ -14,6 +14,7 @@ SA-31 enhancements:
 """
 import os
 import sys
+import subprocess
 import threading
 import time
 import json
@@ -67,14 +68,14 @@ def _get_interval_age_seconds(interval_path: Optional[str] = None) -> Optional[f
         ipath = interval_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "current_interval.json")
         if not os.path.exists(ipath):
             return None
-        with open(ipath, "r") as f:
-            data = json.load(f)
-        ts = data.get("updated_at")
-        dt = _parse_updated_at(ts)
-        if dt is None:
+        # Use file mtime instead of json.load to avoid parsing 27MB file every 300s
+        # updated_at in the file should be close to mtime; mtime is O(1) syscall
+        mtime = os.path.getmtime(ipath)
+        now_ts = time.time()
+        age = now_ts - mtime
+        if age < 0 or age > 86400 * 7:  # sanity: not future, not older than a week
             return None
-        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-        return (now - dt).total_seconds()
+        return age
     except Exception:
         return None
 
@@ -233,6 +234,8 @@ class HealthWatchdog:
                 logger.info("HEALTH_WATCHDOG", "HEALTH_WATCHDOG recovered to ready")
             self._failures = 0
             self._alerted_episode = False
+            # INFO tick every probe (closes 300s blind window that hid both incidents)
+            logger.info("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG ready " f"feed_age={health.get('feed_age_sec'):.0f}s interval_age={health.get('interval_age_sec'):.0f}s")
             return health
         self._failures += 1
         logger.warning("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG not ready " f"({self._failures}/{self.fail_threshold}) " f"checks={health['checks']} circuits={health['circuits']}")
@@ -275,10 +278,17 @@ class HealthWatchdog:
             return
         self._last_restart = now
         self._failures = 0
-        logger.error("HEALTH_WATCHDOG", "HEALTH_WATCHDOG restarting process via os.execv")
+        logger.error("HEALTH_WATCHDOG", "HEALTH_WATCHDOG restarting process via subprocess.Popen + os._exit")
         sys.stdout.flush()
         sys.stderr.flush()
-        os.execv(sys.executable, [sys.executable] + sys.argv)
+        # Use subprocess.Popen + os._exit instead of os.execv to avoid Windows
+        # multithread execv AV footgun (access violation in ntdll).
+        # The new process fully replaces this one; os._exit bypasses atexit/thread cleanup.
+        try:
+            subprocess.Popen([sys.executable] + sys.argv, close_fds=True)
+        except Exception as exc:
+            logger.error("HEALTH_WATCHDOG", f"Failed to spawn restart process: {exc}")
+        os._exit(1)
 _WATCHDOG: Optional[HealthWatchdog] = None
 def start_health_watchdog(interval_seconds: int = 300, fail_threshold: int = 3) -> HealthWatchdog:
     global _WATCHDOG
