@@ -3723,7 +3723,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
             self.assertEqual(by_und["NIFTY"][1], "W0")        # expiry <=7d from 2026-12-10
             self.assertAlmostEqual(by_und["NIFTY"][2], 14.2)   # nearest-ATM leg IV
             self.assertAlmostEqual(by_und["NIFTY"][3], 15.1)   # PE leg closest to |d|=0.25
-            self.assertAlmostEqual(by_und["BANKNIFTY"][1], "M1")  # 19d to expiry
+            self.assertEqual(by_und["BANKNIFTY"][1], "M1")  # 19d to expiry
 
     def test_110_wp_a_startup_backfill_guard(self):
         """B1: startup backfills daily snapshots only below the 750-row SLO (source-level guard).

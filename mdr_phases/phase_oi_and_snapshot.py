@@ -257,7 +257,8 @@ def _run_phase_oi_and_snapshot(
                 _htag_u = "W0"
                 try:
                     if _exp_u:
-                        _dte_u = (datetime.strptime(_exp_u, "%Y-%m-%d").date() - _mdr.get_ist_now().date()).days
+                        _ref_date = datetime.strptime(current_date_str[:10], "%Y-%m-%d").date()
+                        _dte_u = (datetime.strptime(_exp_u, "%Y-%m-%d").date() - _ref_date).days
                         _htag_u = "W0" if _dte_u <= 7 else "M1"
                 except (ValueError, TypeError):
                     _htag_u = "W0"

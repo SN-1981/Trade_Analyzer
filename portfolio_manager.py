@@ -385,6 +385,7 @@ class PortfolioManager:
             conn.execute("""
             CREATE TABLE IF NOT EXISTS forward_strike_forecasts (
                 fcst_id TEXT PRIMARY KEY,
+                underlying TEXT NOT NULL DEFAULT 'NIFTY',  -- ENH-15: 'NIFTY' | 'BANKNIFTY'
                 created_date TEXT NOT NULL,
                 target_expiry TEXT NOT NULL,
                 horizon_label TEXT NOT NULL,
@@ -775,7 +776,8 @@ class PortfolioManager:
             # 2. Forecast Ledger Table
             cur.execute("""
             CREATE TABLE IF NOT EXISTS forecast_ledger (
-                forecast_id TEXT PRIMARY KEY,         -- 'FCST_YYYYMMDD_HHMM'
+                forecast_id TEXT PRIMARY KEY,         -- 'FCST_YYYYMMDD_HHMM' | 'FCSTBN_...' (ENH-15)
+                underlying TEXT NOT NULL DEFAULT 'NIFTY',  -- ENH-15: 'NIFTY' | 'BANKNIFTY'
                 generation_date TEXT NOT NULL,        -- 'YYYY-MM-DD'
                 generation_interval INTEGER NOT NULL, -- e.g. 25 (08:45 PM)
                 target_date TEXT NOT NULL,            -- e.g. 'YYYY-MM-DD' (T+1)
@@ -875,6 +877,15 @@ class PortfolioManager:
             if "vix_source" not in _at_cols:
                 c.execute("ALTER TABLE adaptive_thresholds ADD COLUMN vix_source TEXT DEFAULT 'UNKNOWN'")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_thresh_date ON adaptive_thresholds(trading_date)")
+
+            # ENH-15 (2026-12-22): underlying scoping for multi-index parity.
+            # Guarded ALTERs keep legacy DBs compatible; DEFAULT 'NIFTY' marks all
+            # pre-existing rows so NIFTY-only queries stay byte-identical.
+            for _u_tbl in ("forward_strike_forecasts", "forecast_ledger"):
+                _u_cols = {r[1] for r in c.execute(f"PRAGMA table_info({_u_tbl})").fetchall()}
+                if "underlying" not in _u_cols:
+                    c.execute(f"ALTER TABLE {_u_tbl} ADD COLUMN underlying TEXT NOT NULL DEFAULT 'NIFTY'")
+                    _logger.info("[PORTFOLIO DB] ENH-15: added 'underlying' column to %s (legacy rows default 'NIFTY').", _u_tbl)
 
             c.commit()
 
@@ -1016,18 +1027,22 @@ class PortfolioManager:
         with self._get_connection() as c:
             return _run(c)
 
-    def get_snapshot_close_for_date(self, trading_date: str, conn: Optional[sqlite3.Connection] = None) -> Optional[float]:
-        """ENH-05 + E1 (2026-12-10): Retrieves actual Nifty close on or before trading_date.
+    def get_snapshot_close_for_date(self, trading_date: str, conn: Optional[sqlite3.Connection] = None, underlying: str = "NIFTY") -> Optional[float]:
+        """ENH-05 + E1 (2026-12-10) + ENH-15 (2026-12-22): Nifty/Bank Nifty close on or before trading_date.
 
         Prefers `daily_market_snapshot` (authoritative daily close incl.
         backfilled history); falls back to the last `derivatives_snapshot`
         tick on/before the date when no snapshot row exists.
+        ENH-15: `underlying='BANKNIFTY'` reads banknifty_close / banknifty_spot.
         """
+        _u_norm = str(underlying).upper()
+        _close_col = "banknifty_close" if _u_norm == "BANKNIFTY" else "nifty_close"
+        _spot_col = "banknifty_spot" if _u_norm == "BANKNIFTY" else "nifty_spot"
         def _run(c: sqlite3.Connection) -> Optional[float]:
             try:
-                row = c.execute("""
-                SELECT nifty_close FROM daily_market_snapshot
-                WHERE trading_date <= ? AND nifty_close IS NOT NULL AND nifty_close > 0
+                row = c.execute(f"""
+                SELECT {_close_col} FROM daily_market_snapshot
+                WHERE trading_date <= ? AND {_close_col} IS NOT NULL AND {_close_col} > 0
                   AND COALESCE(source,'') != 'MISSING_GAP'
                 ORDER BY trading_date DESC
                 LIMIT 1
@@ -1037,8 +1052,8 @@ class PortfolioManager:
             except sqlite3.Error:
                 pass
             cur = c.cursor()
-            cur.execute("""
-            SELECT nifty_spot FROM derivatives_snapshot
+            cur.execute(f"""
+            SELECT {_spot_col} FROM derivatives_snapshot
             WHERE trading_date <= ?
             ORDER BY trading_date DESC, id DESC
             LIMIT 1
@@ -1098,13 +1113,14 @@ class PortfolioManager:
             fcst_id = forecast.get("forecast_id", f"FCST_{now_ist().strftime('%Y%m%d_%H%M%S')}")
             cur.execute("""
             INSERT OR REPLACE INTO forecast_ledger (
-                forecast_id, generation_date, generation_interval,
+                forecast_id, underlying, generation_date, generation_interval,
                 target_date, target_interval, forecast_type,
                 predicted_gap_pts, predicted_band_low, predicted_band_high,
                 directional_bias, confidence_score, bias_offset_applied, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 fcst_id,
+                str(forecast.get("underlying", "NIFTY")).upper(),
                 forecast.get("generation_date", now_ist().strftime("%Y-%m-%d")),
                 forecast.get("generation_interval", 25),
                 forecast.get("target_date", now_ist().strftime("%Y-%m-%d")),
@@ -2238,21 +2254,28 @@ class PortfolioManager:
             return _run(c)
 
     def record_forward_strike_forecast(self, row: Dict[str, Any]) -> None:
-        """Persists 1 forward multi-horizon strangle strike forecast per (created_date, target_expiry)."""
+        """Persists 1 forward multi-horizon strangle strike forecast per (underlying, created_date, target_expiry, horizon_label)."""
         created_date = str(row["created_date"])[:10]
         target_expiry = str(row["target_expiry"])[:10]
-        fcst_id = f"FWD_{created_date.replace('-', '')}_{target_expiry.replace('-', '')}"
+        underlying = str(row.get("underlying", "NIFTY")).upper()
+        horizon_label = str(row.get("horizon_label", ""))
+        # ENH-15 B1 fix (2026-12-22): PK now includes underlying + horizon_label so
+        # (a) NIFTY and BANKNIFTY rows sharing (created_date, target_expiry) coexist,
+        # (b) two horizons sharing one expiry no longer clobber each other via
+        # INSERT OR REPLACE. Legacy IDs (FWD_{date}_{expiry}) keep their old format
+        # and never collide with new-format IDs.
+        fcst_id = f"FWD_{underlying}_{created_date.replace('-', '')}_{target_expiry.replace('-', '')}_{horizon_label}"
         with self._get_connection() as conn:
             conn.execute("""
             INSERT OR REPLACE INTO forward_strike_forecasts (
-                fcst_id, created_date, target_expiry, horizon_label,
+                fcst_id, underlying, created_date, target_expiry, horizon_label,
                 spot_at_forecast, hurst_h, daily_sigma, safety_multiplier,
                 ce_strike, pe_strike, ce_entry_prem, pe_entry_prem,
                 ce_theta_day, pe_theta_day, call_wall_strike, put_wall_strike,
                 status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
             """, (
-                fcst_id, created_date, target_expiry, str(row.get("horizon_label", "")),
+                fcst_id, underlying, created_date, target_expiry, horizon_label,
                 float(row["spot_at_forecast"]), float(row.get("hurst_h", 0.5)),
                 float(row.get("daily_sigma", 0.008)), float(row.get("safety_multiplier", 1.0)),
                 float(row["ce_strike"]), float(row["pe_strike"]),
