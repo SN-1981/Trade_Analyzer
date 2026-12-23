@@ -155,10 +155,18 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
     except Exception:
         checks["db"] = False
     
-    # Bridge file existence
+    # Bridge file existence and validity
     try:
         bpath = bridge_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_live_feed.json")
         checks["bridge"] = os.path.exists(bpath)
+        if checks["bridge"]:
+            # Also validate content has required fields
+            try:
+                with open(bpath, "r") as f:
+                    data = json.load(f)
+                checks["bridge"] = bool(data.get("nifty_50") is not None and data.get("bank_nifty") is not None)
+            except Exception:
+                checks["bridge"] = False
     except Exception:
         checks["bridge"] = False
     
@@ -235,7 +243,9 @@ class HealthWatchdog:
             self._failures = 0
             self._alerted_episode = False
             # INFO tick every probe (closes 300s blind window that hid both incidents)
-            logger.info("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG ready " f"feed_age={health.get('feed_age_sec'):.0f}s interval_age={health.get('interval_age_sec'):.0f}s")
+            feed_age = health.get('feed_age_sec')
+            interval_age = health.get('interval_age_sec')
+            logger.info("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG ready feed_age={feed_age:.0f}s interval_age={interval_age:.0f}s" if feed_age is not None and interval_age is not None else f"HEALTH_WATCHDOG ready feed_age={feed_age} interval_age={interval_age}")
             return health
         self._failures += 1
         logger.warning("HEALTH_WATCHDOG", f"HEALTH_WATCHDOG not ready " f"({self._failures}/{self.fail_threshold}) " f"checks={health['checks']} circuits={health['circuits']}")

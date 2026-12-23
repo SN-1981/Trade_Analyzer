@@ -276,17 +276,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                         proc.stdin.close()
                 except Exception:
                     _logger.debug("exception suppressed")
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except Exception:
-                        _logger.debug("exception suppressed")
-                except Exception:
-                    _logger.debug("exception suppressed")
+                _kill_proc_box(_proc_box, "option_chain")
 
     import threading
     t = threading.Thread(target=_chain_worker, daemon=True)
@@ -483,18 +473,7 @@ def _call_remote_mcp_tool(
             _logger.debug("bhavcopy JSON parse skipped: %s", _e)
         finally:
             if proc is not None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except (OSError, AttributeError) as _e:
-                    _logger.debug("proc.terminate skipped: %s", _e)
-                except subprocess.TimeoutExpired:
-                    _logger.debug("proc.terminate timed out; killing")
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except (OSError, AttributeError) as _e2:
-                        _logger.debug("proc.kill skipped: %s", _e2)
+                _kill_proc_box(_proc_box, client_name)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -1296,17 +1275,7 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
                         proc.stdin.close()
                 except Exception:
                     _logger.debug("exception suppressed")
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except Exception:
-                        _logger.debug("exception suppressed")
-                except Exception:
-                    _logger.debug("exception suppressed")
+                _kill_proc_box(_proc_box, "kite_raw")
 
     import threading
     t = threading.Thread(target=_worker, daemon=True)

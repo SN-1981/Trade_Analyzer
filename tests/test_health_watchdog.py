@@ -27,19 +27,21 @@ def test_evaluate_health_ready_with_real_tmp(tmp_path):
     interval = tmp_path / "current_interval.json"
     # Include freshness timestamps so bridge/file are NOT stale:
     # feed_fresh checks bridge timestamp age <= 900s; interval_fresh checks interval age <= 1800s
-    import time, json, datetime
+    # Bridge also requires nifty_50 and bank_nifty fields
+    import time, json
+    from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     with open(bridge, "w", encoding="utf-8") as bf:
         json.dump({
+            "nifty_50": 25000.0,
+            "bank_nifty": 55000.0,
             "timestamp": now.isoformat(),
-            "feed_fresh": True,
-            "interval_fresh": True,
         }, bf)
     with open(interval, "w", encoding="utf-8") as ifl:
         json.dump({
             "updated_at": now.isoformat(),
         }, ifl)
-    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge))
+    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge), interval_path=str(interval))
     assert h["ready"] is True and h["checks"]["db"] is True and h["checks"]["bridge"] is True and h["checks"]["feed_fresh"] is True and h["checks"]["interval_fresh"] is True
 
 
@@ -95,19 +97,24 @@ def test_tick_realerts_after_recovery(monkeypatch):
 def test_act_never_execv_when_disabled(monkeypatch):
     monkeypatch.delenv("ENABLE_AUTO_RESTART", raising=False)
     wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=1)
-    with patch.object(hw.os, "execv") as ex:
+    with patch.object(hw.subprocess, "Popen") as ex, \
+         patch.object(hw.os, "_exit") as ex_exit:
         wd._act(_unready())
         ex.assert_not_called()
+        ex_exit.assert_not_called()
 
 
 def test_act_execv_once_then_cooldown_when_enabled(monkeypatch):
     monkeypatch.setenv("ENABLE_AUTO_RESTART", "true")
     wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=1, restart_cooldown_seconds=1800)
-    with patch.object(hw.os, "execv") as ex:
+    with patch.object(hw.subprocess, "Popen") as ex, \
+         patch.object(hw.os, "_exit") as ex_exit:
         wd._act(_unready())
         assert ex.call_count == 1
+        assert ex_exit.call_count == 1
         wd._act(_unready())  # inside cooldown: suppressed
         assert ex.call_count == 1
+        assert ex_exit.call_count == 1
 
 
 def test_env_true_variants():
