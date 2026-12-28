@@ -6,9 +6,15 @@ on:
   pull_request:
     branches: [ main, master ]
 
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python 3.12
@@ -20,66 +26,20 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
-      # Compile check: catch syntax errors early
+      # Gate 1: syntax errors anywhere (this is what a broken merge looks like).
       - name: Compile check
         run: python -m compileall -q .
-      # Lint and undefined-name check
-      - name: Ruff check
+      # Gate 2: undefined names and other certain bugs (the other half of what a broken merge looks like).
+      - name: Ruff (syntax and undefined names)
         run: ruff check --select E9,F63,F7,F82 .
-      # Install test dependencies
-      - name: Install test deps
-        run: pip install pytest coverage xmlrunner
-      # Run pytest with no unexpected skips
-      - name: Run test suite
-        run: python -m pytest -q --tb=short
-      # Report unexpected skips
-      - name: Check for unexpected skips
-        run: python -c "
-import subprocess, sys
-result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '--tb=short'], capture_output=True, text=True)
-# Treat unexpected skips as failures
-if 'skipped' in result.stderr.lower() and 'unexpected' not in result.stderr.lower():
-    # Check if there are skips without clear reason
-    skip_count = result.stderr.count('skipped')
-    if skip_count > 0:
-        print(f'WARNING: {skip_count} tests skipped - ensure they have documented reasons')
-        sys.exit(1)
-        "
-      - name: Publish coverage
-        run: |
-          coverage run -m pytest -q
-          coverage xml
-          coverage html
-      # Enforce coverage floor (start at current baseline, ratchet up later)
-      - name: Enforce coverage minimum
-        run: python -c "
-import subprocess, sys
-result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '--tb=short', '--cov=.', '--cov-report=term-missing'], capture_output=True, text=True)
-# Check overall coverage from the last line
-lines = result.stdout.split('\\n')
-for line in reversed(lines):
-    if 'TOTAL' in line:
-        # Extract percentage - simple heuristic
-        parts = line.split()
-        for i, p in enumerate(parts):
-            if '%' in p:
-                pct = float(p.replace('%', ''))
-                if pct < 80:
-                    print(f'WARNING: Coverage {pct}% below 80% floor')
-                    sys.exit(1)
-                break
-        break
-print('Coverage OK')
-"
-      # Targeted coverage for critical modules
-      - name: Targeted coverage (kite_mcp_server, mobile_desktop_runner, config_drift, prometheus_metrics)
-        run: python -m pytest -q --cov=kite_mcp_server --cov=mobile_desktop_runner --cov=config_drift --cov=prometheus_metrics
-      # Pin development dependencies
-      - name: Verify pinned dependencies
-        run: python -c "
-import pip
-installed = pip.get_installed_distributions()
-for dist in installed:
-    if hasattr(dist, 'parsed_version'):
-        print(f'{dist.key}=={dist.version}')
-"
+      # Gate 3: the tests, run ONCE, with coverage measured in the same run.
+      # The floor is just under the measured baseline (77% on 2026-12-25); raise it when coverage improves.
+      - name: Tests with coverage floor
+        run: python -m pytest --cov=. --cov-report=term --cov-report=xml --cov-fail-under=75
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore

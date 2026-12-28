@@ -242,6 +242,7 @@ class StockActionEngine:
             "ticker": ticker,
             "asset_type": asset_type,
             "current_spot": spot,
+            "spot_updated_at": asset.get("spot_updated_at"),   # ENH-25: lets the DB record how fresh the price was
             "entry_price": entry,
             "safe_floor": floor,
             "target_price": target,

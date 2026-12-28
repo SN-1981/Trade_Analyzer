@@ -32,37 +32,33 @@ class StructuredLogger:
         # Console handler with JSON formatter
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(JsonFormatter())
+        handler.addFilter(_SkipDirectWritten())
         self.logger.addHandler(handler)
         
         # File handler for daily logs
     
     def _setup_file_handler(self):
-        """Set up daily rotating file handler."""
+        """Attach the daily file handler (once).
+
+        ENH-21: DailyFileHandler re-resolves logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log on every
+        record, so a daemon that runs past midnight rolls to the new day's file (the previous
+        FileHandler stayed pinned to the day the process started), and size rotation is shared
+        with the runner's direct writer.
+        """
         if self._file_handler_added:
             return
         try:
-            from mobile_desktop_runner import LOGS_BASE_DIR
-            log_dir = LOGS_BASE_DIR
-        except ImportError:
-            log_dir = "logs"
-        
-        now = datetime.now(IST_OFFSET)
-        date_str = now.strftime("%Y%m%d")
-        year_str = now.strftime("%Y")
-        month_str = now.strftime("%m")
-        log_path = f"{log_dir}/{year_str}/{month_str}/{date_str}/telemetry_{date_str}.log"
-        
-        import os
-        os.makedirs(os.path.dirname(log_path), exist_ok=True)
-        
-        file_handler = logging.FileHandler(log_path, encoding="utf-8")
+            from telemetry_files import DailyFileHandler
+        except ImportError:  # pragma: no cover - module ships with the engine
+            self._file_handler_added = True
+            return
+        file_handler = DailyFileHandler()
         file_handler.setFormatter(JsonFormatter())
+        file_handler.addFilter(_SkipDirectWritten())
         self.logger.addHandler(file_handler)
-        # FIX (2026-12-16): was never set, so EVERY _log() call added another
-        # FileHandler -- after N calls each record was written N times
-        # (observed 37,948 lines for 2,993 unique on 15-Dec).
+        # FIX (2026-12-16): was never set, so EVERY _log() call added another handler.
         self._file_handler_added = True
-    
+
     def _log(self, level: int, category: str, message: str, **kwargs):
         """Internal log method with correlation ID."""
         # Lazy file handler setup
@@ -101,12 +97,26 @@ class StructuredLogger:
         self._log(level, category, message, **kwargs)
 
 
+class _SkipDirectWritten(logging.Filter):
+    """Drop records the runner already printed and appended itself (log_telemetry sets this flag).
+
+    Without it every log_telemetry line reached the console and the file twice: once rich
+    (timestamp, level) via the runner and once bare via the logger's handlers.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(record, "sutrana_direct", False)
+
+
 class JsonFormatter(logging.Formatter):
-    """JSON formatter for structured logs."""
-    
+    """JSON formatter for structured logs; plain third-party lines get a timestamp and level prefix."""
+
     def format(self, record: logging.LogRecord) -> str:
-        # The message is already JSON string from StructuredLogger
-        return record.getMessage()
+        msg = record.getMessage()
+        if msg.startswith("{"):
+            return msg  # already a JSON document from StructuredLogger
+        ts = datetime.fromtimestamp(record.created, IST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+        return f"[{ts}] [{record.levelname}] {msg}"
 
 
 # Global logger instance

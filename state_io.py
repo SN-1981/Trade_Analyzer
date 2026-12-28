@@ -18,7 +18,8 @@ _logger = logging.getLogger("sutrana.state_io")
 
 
 def atomic_write_json(path: str, data: Any, retries: int = 3, backoff: float = 0.1,
-                      on_retry: Optional[Callable[[str, str, str], None]] = None) -> bool:
+                      on_retry: Optional[Callable[[str, str, str], None]] = None,
+                      indent: Optional[int] = 2) -> bool:
     """
     Atomically write ``data`` as JSON to ``path`` using temp file + os.replace.
 
@@ -32,6 +33,10 @@ def atomic_write_json(path: str, data: Any, retries: int = 3, backoff: float = 0
     mobile_desktop_runner (which made state_io unusable standalone and risked
     import cycles). Temp names are unique per attempt (pid + uuid) so
     concurrent writers cannot clobber each other's temp file (was fixed .tmp).
+
+    ENH-20: ``indent=None`` writes compact JSON (no whitespace). Pretty-printing
+    inflated current_interval.json about 6x; large hot-path state files should
+    pass ``indent=None``. The default stays 2 so every existing caller is unchanged.
     """
     def _notify(cat: str, msg: str, lvl: str) -> None:
         if on_retry is not None:
@@ -46,7 +51,10 @@ def atomic_write_json(path: str, data: Any, retries: int = 3, backoff: float = 0
         tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                if indent is None:
+                    json.dump(data, f, separators=(",", ":"))
+                else:
+                    json.dump(data, f, indent=indent)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)

@@ -13,7 +13,7 @@ Connects each discrete 15-minute operational interval into an adaptive, learning
 3. Formulates retrospective feedback summary passed into:
    - Canonical 6-Section markdown and HTML reports.
    - Google Gemini & OpenRouter LLM prompt for calibrated multi-interval analysis.
-4. Appends to daily feedback journal (logs/YYYY/MM/DDMMYYYY/feedback_journal_DDMMYYYY.json).
+4. Appends to daily feedback journal (logs/YYYY/MM/YYYYMMDD/feedback_journal_YYYYMMDD.json).
 ========================================================================================
 """
 
@@ -781,8 +781,7 @@ class InterIntervalFeedbackLoop:
         """Appends feedback record to the daily rolling journal."""
         now = now_ist()
         out_dir = base_dir or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            "logs",
+            os.getenv("LOGS_BASE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"),
             now.strftime("%Y"),
             now.strftime("%m"),
             now.strftime("%Y%m%d")

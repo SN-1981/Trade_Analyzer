@@ -349,6 +349,8 @@ class ForecastEngine:
             "bias_offset_applied": round(rolling_bias_offset, 2),
             "gift_source": gift_source,
             "gift_spread": round(gift_spread, 2),
+            "basis_points": round(float(basis), 2),          # ENH-23: stored so learning sees every model term
+            "iv_skew_points": round(-(iv_skew * 5.0), 2),    # ENH-23: signed contribution to the gap
             "macro_points": round(macro_pts, 2),
             "heavyweights_points": round(hw_pts, 2),
             "futures_buildup_points": round(fut_pts, 2),
@@ -696,6 +698,123 @@ class ForecastEngine:
             "summary_badge": badge
         }
 
+    # ENH-23: guarded walk-forward regression ------------------------------------------------------------
+    OLS_FEATURES = ("gift_spread", "macro_pts", "hw_pts", "fut_pts", "vwap_pts", "pcr_pts")
+    OLS_MIN_PAIRS = 30            # below this a 6-feature fit is noise
+    OLS_HOLDOUT_FRAC = 0.30       # newest 30% of pairs are never used for fitting
+    OLS_RIDGE_PER_SAMPLE = 0.25   # shrinkage strength (lambda = this * n_train, on standardised features)
+    OLS_MIN_IMPROVEMENT = 0.05    # must beat the engine's own prediction by >= 5% MAE out of sample
+    OLS_MIN_HOLDOUT = 8
+
+    @staticmethod
+    def _solve_linear_system(a: List[List[float]], b: List[float]) -> Optional[List[float]]:
+        """Gaussian elimination with partial pivoting; None if singular."""
+        n = len(b)
+        m = [row[:] + [b[i]] for i, row in enumerate(a)]
+        for col in range(n):
+            piv = max(range(col, n), key=lambda r: abs(m[r][col]))
+            if abs(m[piv][col]) < 1e-12:
+                return None
+            m[col], m[piv] = m[piv], m[col]
+            for r in range(col + 1, n):
+                f = m[r][col] / m[col][col]
+                for c in range(col, n + 1):
+                    m[r][c] -= f * m[col][c]
+        x = [0.0] * n
+        for i in range(n - 1, -1, -1):
+            x[i] = (m[i][n] - sum(m[i][j] * x[j] for j in range(i + 1, n))) / m[i][i]
+        return x
+
+    @classmethod
+    def _ridge_fit(cls, rows: List[List[float]], y: List[float], lam_per_sample: float):
+        """Ridge regression on standardised features. Returns (intercept, raw-scale betas) or None."""
+        n, k = len(rows), len(rows[0])
+        means = [sum(r[j] for r in rows) / n for j in range(k)]
+        sds = [math.sqrt(sum((r[j] - means[j]) ** 2 for r in rows) / n) for j in range(k)]
+        z = [[(r[j] - means[j]) / sds[j] for j in range(k)] for r in rows]
+        ybar = sum(y) / n
+        lam = lam_per_sample * n
+        xtx = [[sum(z[i][a] * z[i][b] for i in range(n)) + (lam if a == b else 0.0) for b in range(k)] for a in range(k)]
+        xty = [sum(z[i][a] * (y[i] - ybar) for i in range(n)) for a in range(k)]
+        coef = cls._solve_linear_system(xtx, xty)
+        if coef is None:
+            return None
+        betas = [coef[j] / sds[j] for j in range(k)]
+        intercept = ybar - sum(betas[j] * means[j] for j in range(k))
+        return intercept, betas
+
+    @classmethod
+    def estimate_coefficients_guarded(
+        cls,
+        eval_pairs: List[Dict[str, Any]],
+        min_pairs: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """ENH-23: safe version of the ENH-09 regression. ALWAYS returns a dict (never None, never raises).
+
+        Differences from ``estimate_coefficients_from_history`` (kept unchanged for its existing contract):
+          * needs ``OLS_MIN_PAIRS`` (30) usable pairs, not 5;
+          * drops features with no variance instead of failing on a singular matrix;
+          * ridge-shrinks on standardised features;
+          * is accepted (``ols_active`` True) only if, on the newest ``OLS_HOLDOUT_FRAC`` of pairs that were NOT
+            used for fitting, it beats the engine's own ``predicted_gap_pts`` (or a zero forecast when absent)
+            by at least ``OLS_MIN_IMPROVEMENT``.
+        Result is SHADOW only: nothing in the prediction path applies it. ``status`` explains the outcome:
+        INSUFFICIENT_DATA | NO_VARIABLE_FEATURES | FIT_FAILED | NOT_BETTER_OUT_OF_SAMPLE | ACCEPTED_SHADOW.
+        """
+        need = int(min_pairs if min_pairs is not None else cls.OLS_MIN_PAIRS)
+        base: Dict[str, Any] = {"ols_active": False, "mode": "SHADOW", "n_pairs": 0, "min_pairs": need}
+        try:
+            usable = []
+            for p in eval_pairs or []:
+                try:
+                    usable.append(({f: float(p[f]) for f in cls.OLS_FEATURES}, float(p["realized_gap_pts"]),
+                                   float(p["predicted_gap_pts"]) if p.get("predicted_gap_pts") is not None else 0.0))
+                except (KeyError, TypeError, ValueError):
+                    continue
+            usable.reverse()  # callers pass newest first; fit/holdout need oldest first
+            n = len(usable)
+            base["n_pairs"] = n
+            if n < need:
+                return {**base, "status": "INSUFFICIENT_DATA"}
+            varying = [f for f in cls.OLS_FEATURES
+                       if max(u[0][f] for u in usable) - min(u[0][f] for u in usable) > 1e-9]
+            if not varying:
+                return {**base, "status": "NO_VARIABLE_FEATURES"}
+            split = n - max(cls.OLS_MIN_HOLDOUT, int(round(n * cls.OLS_HOLDOUT_FRAC)))
+            train, test = usable[:split], usable[split:]
+            if len(train) < max(10, len(varying) + 2) or len(test) < cls.OLS_MIN_HOLDOUT:
+                return {**base, "status": "INSUFFICIENT_DATA"}
+            fit_cols = [f for f in varying
+                        if max(u[0][f] for u in train) - min(u[0][f] for u in train) > 1e-9]
+            if not fit_cols:
+                return {**base, "status": "NO_VARIABLE_FEATURES"}
+            res = cls._ridge_fit([[u[0][f] for f in fit_cols] for u in train], [u[1] for u in train],
+                                 cls.OLS_RIDGE_PER_SAMPLE)
+            if res is None:
+                return {**base, "status": "FIT_FAILED"}
+            icpt, betas = res
+            mae_ols = sum(abs(u[1] - (icpt + sum(b * u[0][f] for b, f in zip(betas, fit_cols)))) for u in test) / len(test)
+            mae_engine = sum(abs(u[1] - u[2]) for u in test) / len(test)
+            holdout = {"holdout_n": len(test), "holdout_mae_ols": round(mae_ols, 2),
+                       "holdout_mae_engine": round(mae_engine, 2)}
+            if not mae_ols <= (1.0 - cls.OLS_MIN_IMPROVEMENT) * mae_engine:
+                return {**base, **holdout, "status": "NOT_BETTER_OUT_OF_SAMPLE"}
+            res_all = cls._ridge_fit([[u[0][f] for f in fit_cols] for u in usable], [u[1] for u in usable],
+                                     cls.OLS_RIDGE_PER_SAMPLE)
+            if res_all is None:
+                return {**base, **holdout, "status": "FIT_FAILED"}
+            icpt_a, betas_a = res_all
+            ybar = sum(u[1] for u in usable) / n
+            ss_tot = sum((u[1] - ybar) ** 2 for u in usable)
+            ss_res = sum((u[1] - (icpt_a + sum(b * u[0][f] for b, f in zip(betas_a, fit_cols)))) ** 2 for u in usable)
+            weights = {f: 0.0 for f in cls.OLS_FEATURES}
+            weights.update({f: round(b, 4) for f, b in zip(fit_cols, betas_a)})
+            return {**base, **holdout, "ols_active": True, "status": "ACCEPTED_SHADOW",
+                    "learned_weights": weights, "intercept": round(icpt_a, 3),
+                    "r_squared": round(1.0 - ss_res / ss_tot, 4) if ss_tot > 0 else 0.0}
+        except Exception as exc:  # noqa: BLE001 - a diagnostic must never break the forecast phase
+            return {**base, "status": "FIT_FAILED", "error": str(exc)}
+
     @classmethod
     def estimate_coefficients_from_history(
         cls,
@@ -877,8 +996,10 @@ class ForecastEngine:
                 )
             else:
                 md.append(
-                    "| **Walk-Forward OLS Calibration** | Status: `STANDBY` | Pairs: `< 5 clean` | "
-                    "Awaiting 5+ clean overnight evaluation pairs before activating OLS deltas. |"
+                    f"| **Walk-Forward OLS Calibration** | Status: `STANDBY` "
+                    f"(`{(ols_cal or {}).get('status', 'INSUFFICIENT_DATA') if isinstance(ols_cal, dict) else 'INSUFFICIENT_DATA'}`) | "
+                    f"Pairs: `{(ols_cal or {}).get('n_pairs', 0) if isinstance(ols_cal, dict) else 0}/{ForecastEngine.OLS_MIN_PAIRS}` | "
+                    "Shadow mode: needs 30+ clean overnight pairs and must beat the engine out of sample; it is never applied to the forecast. |"
                 )
 
         next_calib = 0.0

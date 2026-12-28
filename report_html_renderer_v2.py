@@ -992,9 +992,9 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
         cycle_parts.append(f"Gann Wings: <strong>{fcst['gann_strike_guidance']}</strong>")
     ols_cal = fcst.get("ols_calibration")
     if isinstance(ols_cal, dict) and ols_cal.get("ols_active"):
-        cycle_parts.append(f"OLS: <strong style=\"color:#15803d;\">ACTIVE ({ols_cal.get('n_pairs', 0)} pairs, R&sup2;={ols_cal.get('r_squared', 0.0):.2f})</strong>")
+        cycle_parts.append(f"OLS: <strong style=\"color:#15803d;\">SHADOW ({ols_cal.get('n_pairs', 0)} pairs, R&sup2;={ols_cal.get('r_squared', 0.0):.2f}, not applied)</strong>")
     elif fcst:
-        cycle_parts.append("OLS: <strong>STANDBY (&lt;5 clean)</strong>")
+        cycle_parts.append("OLS: <strong>STANDBY (needs 30 clean)</strong>")
     cycle_footer_html = (
         f'<div style="margin-top:4px; color:#334155;">{" &bull; ".join(cycle_parts)}</div>'
         if cycle_parts else ""

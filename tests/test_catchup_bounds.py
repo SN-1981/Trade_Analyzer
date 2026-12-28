@@ -96,12 +96,13 @@ def test_stale_helper_still_excludes_critical():
 
 def test_structured_logger_file_handler_added_once():
     import structured_logging as sl
+    from telemetry_files import DailyFileHandler   # ENH-21: replaces logging.FileHandler (re-resolves the date per record)
     lg = sl.StructuredLogger("sutrana.test.handleronce")
     lg._file_handler_added = False
     lg._setup_file_handler()
-    n1 = len([h for h in lg.logger.handlers if isinstance(h, logging.FileHandler)])
+    n1 = len([h for h in lg.logger.handlers if isinstance(h, DailyFileHandler)])
     lg._setup_file_handler()
-    n2 = len([h for h in lg.logger.handlers if isinstance(h, logging.FileHandler)])
+    n2 = len([h for h in lg.logger.handlers if isinstance(h, DailyFileHandler)])
     assert lg._file_handler_added is True
     assert n1 == 1 and n2 == 1
     for h in list(lg.logger.handlers):
@@ -136,7 +137,8 @@ def test_watchdog_alert_once_enabled_mode(monkeypatch):
     monkeypatch.setenv("ENABLE_AUTO_RESTART", "true")
     wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=2, restart_cooldown_seconds=1800)
     with patch.object(hw, "evaluate_health", return_value=_unready()), \
-         patch.object(hw.os, "execv") as ex:
+         patch.object(hw.subprocess, "Popen") as ex, \
+         patch.object(hw.os, "_exit"):
         for _ in range(6):
             wd.tick()
         assert ex.call_count == 1
@@ -159,7 +161,8 @@ def test_watchdog_realerts_after_cooldown(monkeypatch):
     wd = hw.HealthWatchdog(interval_seconds=30, fail_threshold=1, restart_cooldown_seconds=60)
     _clock = {"now": 1000.0}
     with patch.object(hw, "evaluate_health", return_value=_unready()), \
-         patch.object(hw.os, "execv") as ex, \
+         patch.object(hw.subprocess, "Popen") as ex, \
+         patch.object(hw.os, "_exit"), \
          patch.object(hw.time, "time", side_effect=lambda: _clock["now"]):
         wd.tick()   # first alert -> execv attempted, _last_restart=1000
         assert ex.call_count == 1

@@ -57,22 +57,18 @@ def _record_disk_call(provider: str, model: str):
         _logger.debug("llm_usage write skipped: %s", _e)
 
 def _append_to_daily_log(line: str):
-    """Fallback file writer to append telemetry directly to logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log."""
+    """Append a telemetry line to logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log.
+
+    ENH-21: goes through the shared writer (honours LOGS_BASE_DIR, rotates by size)
+    instead of a third hand-rolled path that hard-coded the repo's logs/ folder.
+    """
     try:
-        now = now_ist()
-        base_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            "logs",
-            now.strftime("%Y"),
-            now.strftime("%m"),
-            now.strftime("%Y%m%d")
-        )
-        os.makedirs(base_dir, exist_ok=True)
-        log_path = os.path.join(base_dir, f"telemetry_{now.strftime('%Y%m%d')}.log")
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError as _e:
+        from telemetry_files import write_line
+        if not write_line(line):
+            _logger.debug("daily log append skipped")
+    except ImportError as _e:  # pragma: no cover
         _logger.debug("daily log append skipped: %s", _e)
+
 
 class LLMMarketAnalyst:
     def __init__(self, enabled=None, logger=None):

@@ -185,6 +185,27 @@ def _render_native_one_minute(md_path: str, prev_kpis=None) -> tuple:
     return fragment, kind, title, session_date, push_text, kpis_with_prev, None
 
 
+def _with_learning_block(fragment: str, stamp: str) -> str:
+    """Append the "what has the engine learned" card to the one-minute fragment.
+
+    SUTRANA_LEARNING_BLOCK: ``eod`` (default) = only the 08:45 PM report (file stamp 2040 or later),
+    ``always`` = every report, ``off`` = never. Never raises: on any problem the fragment is returned unchanged.
+    """
+    mode = os.getenv("SUTRANA_LEARNING_BLOCK", "eod").strip().lower()
+    if mode == "off" or not fragment:
+        return fragment
+    if mode != "always" and str(stamp) < "2040":
+        return fragment
+    try:
+        import learning_report
+        from portfolio_manager import portfolio
+        block = learning_report.render_html(learning_report.collect(portfolio))
+        return fragment + block if block else fragment
+    except Exception as exc:  # noqa: BLE001 - a diagnostic card must never break the report
+        _logger.debug("learning block skipped: %s", exc)
+        return fragment
+
+
 def _wrap_complete_document(fragment: str, title: str) -> str:
     """Wrap ViewModel fragment in a complete email-safe HTML document."""
     try:
@@ -252,6 +273,7 @@ def _render_latest_one_minute_inner(daily_dir: str, sidecar: bool = True) -> dic
     if not fragment or not fragment.strip():
         return _latest_result(False, "engine produced empty fragment", inputs=len(inputs))
 
+    fragment = _with_learning_block(fragment, stamp)    # ENH-27 (end-of-day only by default)
     doc = _wrap_complete_document(fragment, title)
 
     html_path = os.path.join(daily_dir, f"interval_{stamp}_{str(kind).lower()}_one_minute.html")

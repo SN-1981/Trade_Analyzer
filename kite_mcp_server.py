@@ -113,10 +113,14 @@ def _kill_proc_box(proc_box, label: str = "") -> None:
             return
     except (AttributeError, OSError):
         return
-    pid = proc.pid
+    # getattr: a Popen-like object without .pid must fall through to the single-process
+    # kill below instead of raising (this function is documented as never raising).
+    pid = getattr(proc, "pid", None)
     # Tree-kill on Windows: taskkill /T /F kills the PID and all descendants.
     # On Unix: psutil child recursion (SIGTERM then SIGKILL).
     try:
+        if pid is None:
+            raise AttributeError("process has no pid; using single-process kill")
         if os.name == "nt":
             _sp.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=5, check=False)
         else:
@@ -163,6 +167,17 @@ def _kill_proc_box(proc_box, label: str = "") -> None:
     _logger.debug("tree-killed timed-out MCP subprocess tree (%s, pid=%s)", label, pid)
 
 
+def _chain_result_from_payload(payload: Any) -> Dict[str, Any]:
+    """Parse the Kite `market` option_chain reply into {'expiry', 'expiries', 'strike_map', 'future'}.
+    Shared by the one-shot and the persistent-session paths. Raises ValueError/TypeError/KeyError on a malformed reply."""
+    d = payload.get("data", {})
+    strike_map = {}
+    for row in d.get("strikes", []):
+        stk = float(row["strike"])
+        strike_map[stk] = {"CE": row.get("call", {}), "PE": row.get("put", {})}
+    return {"expiry": d.get("expiry"), "expiries": d.get("expiries", []), "strike_map": strike_map, "future": d.get("future")}
+
+
 def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = None, limit: int = 150, timeout: int = 5) -> Optional[Dict[str, Any]]:
     """
     Fetches the live canonical option chain directly from Kite Remote MCP.
@@ -196,6 +211,24 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     _proc_box = [None]  # 2026-12-16: shared so the caller can kill on join-timeout
 
     _kite_rate_limiter.acquire("kite_option_chain", timeout=5.0)
+
+    import mcp_session
+    if mcp_session.persistent_enabled():                       # ENH-26 (opt-in; see mcp_session.py)
+        try:
+            _args = {"mode": "option_chain", "underlying": u_clean, "limit": limit}
+            if expiry:
+                _args["expiry"] = expiry
+            _payload = mcp_session.get_session("https://mcp.kite.trade/mcp", "sutrana-mcp-bridge").call(
+                "market", _args, min(timeout, 15))
+            try:
+                _res = _chain_result_from_payload(_payload) if isinstance(_payload, dict) else None
+            except (ValueError, TypeError, KeyError) as _pe:
+                _logger.debug("option chain parse skipped: %s", _pe)
+                _res = None
+            _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": _res}
+            return _res
+        except mcp_session.SessionUnavailable as _se:
+            _logger.debug("persistent MCP session unavailable (%s); using one-shot call", _se)
 
     def _chain_worker():
         proc = None
@@ -256,16 +289,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
                 return
 
             raw_text = content[0].get("text", "")
-            d = json.loads(raw_text).get("data", {})
-            exp = d.get("expiry")
-            expiries = d.get("expiries", [])
-            strike_map = {}
-            for s in d.get("strikes", []):
-                stk = float(s["strike"])
-                strike_map[stk] = {"CE": s.get("call", {}), "PE": s.get("put", {})}
-
-            res = {"expiry": exp, "expiries": expiries, "strike_map": strike_map, "future": d.get("future")}
-            chain_box[0] = res
+            chain_box[0] = _chain_result_from_payload(json.loads(raw_text))
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as _e:
             _logger.debug("option chain parse skipped: %s", _e)
         finally:
@@ -411,7 +435,17 @@ def _call_remote_mcp_tool(
     """
     Shared JSON-RPC stdio helper to call a tool on a remote MCP endpoint via npx mcp-remote.
     Returns parsed JSON dict from content[0].text, or None on failure/timeout.
+
+    ENH-26: with SUTRANA_MCP_PERSISTENT on, the call goes through a long-lived session (no process start per call).
+    A transport failure falls back to the one-shot path below; a plain timeout returns None as before.
     """
+    import mcp_session
+    if mcp_session.persistent_enabled():
+        try:
+            return mcp_session.get_session(url, client_name).call(tool_name, arguments, timeout)
+        except mcp_session.SessionUnavailable as _se:
+            _logger.debug("persistent MCP session unavailable (%s); using one-shot call", _se)
+
     import subprocess
     import shutil
     import threading
@@ -1194,6 +1228,16 @@ def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int =
     """
     if not instruments:
         return {}
+
+    import mcp_session
+    if mcp_session.persistent_enabled():                       # ENH-26 (opt-in; see mcp_session.py)
+        try:
+            payload = mcp_session.get_session("https://mcp.kite.trade/mcp", "sutrana-mcp-bridge").call(
+                "market", {"mode": mode, "instruments": instruments}, min(timeout, 15))
+            data = payload.get("data", {}) if isinstance(payload, dict) else {}
+            return data if isinstance(data, dict) else {}
+        except mcp_session.SessionUnavailable as _se:
+            _logger.debug("persistent MCP session unavailable (%s); using one-shot call", _se)
 
     import subprocess
     import shutil

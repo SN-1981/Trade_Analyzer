@@ -26,13 +26,13 @@ from ist_clock import now_ist
 # Enable faulthandler at the earliest possible point to catch C-level crashes (access violations, etc.)
 # Dumps all thread stacks to a dated crash traceback file for post-mortem forensics.
 try:
-    crash_log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "crash_tracebacks")
+    crash_log_dir = os.path.join(os.getenv("LOGS_BASE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"), "crash_tracebacks")
     os.makedirs(crash_log_dir, exist_ok=True)
     crash_log_path = os.path.join(crash_log_dir, f"crash_traceback_{now_ist().strftime('%Y%m%d')}.log")
     faulthandler.enable(open(crash_log_path, "w"), all_threads=True)
-except Exception:
-    # Fail-soft: if faulthandler setup fails, continue without it
-    pass
+except Exception as _fh_err:
+    # Fail-soft: if faulthandler setup fails, continue without it (stderr only: logging is not up yet)
+    sys.stderr.write(f"[WARN] faulthandler crash-log setup skipped: {_fh_err}\n")
 
 _logger = logging.getLogger("sutrana.runner")
 
@@ -584,6 +584,35 @@ QUOTE_SOURCE_THEORETICAL = "BLACK_SCHOLES_THEORETICAL"  # modelled premium, neve
 
 
 
+def _bridge_parallel_enabled() -> bool:
+    return os.getenv("SUTRANA_BRIDGE_PARALLEL", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _run_bridge_sections(sections, parallel: Optional[bool] = None) -> Dict[str, Any]:
+    """Run independent bridge sections and return {name: result} in every case.
+
+    Sequential (default): in the given order, exactly as before. Parallel (SUTRANA_BRIDGE_PARALLEL on): all at once on
+    worker threads. Either way an exception raised by a section propagates to the caller after the others finished,
+    so the behaviour (the refresh is reported as failed) does not depend on the mode.
+    """
+    parallel = _bridge_parallel_enabled() if parallel is None else parallel
+    if not parallel or len(sections) < 2:
+        return {name: fn() for name, fn in sections}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(sections), thread_name_prefix="bridge-sec") as pool:
+        futures = [(name, pool.submit(fn)) for name, fn in sections]
+        results: Dict[str, Any] = {}
+        first_error: Optional[BaseException] = None
+        for name, fut in futures:
+            try:
+                results[name] = fut.result()
+            except BaseException as exc:  # noqa: BLE001 - re-raised below, after every section has finished
+                first_error = first_error or exc
+    if first_error is not None:
+        raise first_error
+    return results
+
+
 def _bridge_fetch_derivatives_and_chain(
     nifty: float,
     stock_tickers: set,
@@ -603,74 +632,92 @@ def _bridge_fetch_derivatives_and_chain(
     def _past_deadline() -> bool:
         return deadline_t0 is not None and _bridge_over_budget(deadline_t0)
 
-    option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
-    fresh_chain = []
-    try:
-        if _past_deadline():
-            raise TimeoutError("bridge budget exceeded before NIFTY chain")
-        from kite_mcp_server import fetch_nifty_option_chain_with_oi
-        fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
-        if fresh_chain:
-            prev_oi_map = {
-                (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                for r in (option_chain_rows or []) if isinstance(r, dict)
-            }
-            for row in fresh_chain:
-                key = (float(row["strike"]), str(row["option_type"]).upper())
-                if key in prev_oi_map and prev_oi_map[key] > 0:
-                    row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
-            option_chain_rows = fresh_chain
-    except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
-        log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
-
-    bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
-    fresh_bn_chain = []
-    if bnifty and float(bnifty) > 0 and not _past_deadline():
+    # ENH-26: the four sections below read the same inputs and write separate results, so they do not depend on
+    # each other. _run_bridge_sections runs them one after another (default, as before) or concurrently when
+    # SUTRANA_BRIDGE_PARALLEL is on.
+    def _sec_nifty_chain():
+        option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
+        fresh_chain = []
         try:
-            from kite_mcp_server import fetch_index_option_chain_with_oi
-            fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
-            if fresh_bn_chain:
-                prev_bn_oi = {
+            if _past_deadline():
+                raise TimeoutError("bridge budget exceeded before NIFTY chain")
+            from kite_mcp_server import fetch_nifty_option_chain_with_oi
+            fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
+            if fresh_chain:
+                prev_oi_map = {
                     (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                    for r in (bn_chain_rows or []) if isinstance(r, dict)
+                    for r in (option_chain_rows or []) if isinstance(r, dict)
                 }
-                for row in fresh_bn_chain:
+                for row in fresh_chain:
                     key = (float(row["strike"]), str(row["option_type"]).upper())
-                    if key in prev_bn_oi and prev_bn_oi[key] > 0:
-                        row["change_oi"] = round(float(row["oi"]) - prev_bn_oi[key], 2)
-                bn_chain_rows = fresh_bn_chain
-        except (ImportError, OSError, ValueError, TypeError, KeyError) as _bnce:
-            log_telemetry("MCP_BRIDGE_REFRESH", f"Bank Nifty option chain OI fetch non-blocking note: {_bnce}", level="WARN")
+                    if key in prev_oi_map and prev_oi_map[key] > 0:
+                        row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
+                option_chain_rows = fresh_chain
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
+        return option_chain_rows, fresh_chain
 
-    index_futs: Dict[str, Any] = {}
-    for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
-        if same_day_fn("indices") and _fk in existing_data:
-            index_futs[_fk] = existing_data[_fk]
-    try:
-        if _past_deadline():
-            raise TimeoutError("bridge budget exceeded before index futures")
-        from kite_mcp_server import fetch_index_futures_quotes
-        fresh_futs = fetch_index_futures_quotes(timeout=8)
-        if fresh_futs:
-            index_futs.update(fresh_futs)
-    except (ImportError, OSError, ValueError, TypeError, KeyError) as _ife:
-        log_telemetry("MCP_BRIDGE_REFRESH", f"Index futures quote non-blocking note: {_ife}", level="WARN")
+    def _sec_bn_chain():
+        bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
+        fresh_bn_chain = []
+        if bnifty and float(bnifty) > 0 and not _past_deadline():
+            try:
+                from kite_mcp_server import fetch_index_option_chain_with_oi
+                fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
+                if fresh_bn_chain:
+                    prev_bn_oi = {
+                        (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                        for r in (bn_chain_rows or []) if isinstance(r, dict)
+                    }
+                    for row in fresh_bn_chain:
+                        key = (float(row["strike"]), str(row["option_type"]).upper())
+                        if key in prev_bn_oi and prev_bn_oi[key] > 0:
+                            row["change_oi"] = round(float(row["oi"]) - prev_bn_oi[key], 2)
+                    bn_chain_rows = fresh_bn_chain
+            except (ImportError, OSError, ValueError, TypeError, KeyError) as _bnce:
+                log_telemetry("MCP_BRIDGE_REFRESH", f"Bank Nifty option chain OI fetch non-blocking note: {_bnce}", level="WARN")
+        return bn_chain_rows, fresh_bn_chain
 
-    stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
-    fresh_sderiv = {}
-    try:
-        if _past_deadline():
-            raise TimeoutError("bridge budget exceeded before stock derivatives")
-        from kite_mcp_server import fetch_stock_futures_derivatives
-        fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10, deadline_t0=deadline_t0)
-        if fresh_sderiv:
-            prev_sd = stock_deriv_map or {}
-            for t_sym, sd_row in fresh_sderiv.items():
-                if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
-                    sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
-            stock_deriv_map = fresh_sderiv
-    except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
-        log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+    def _sec_index_futs():
+        index_futs: Dict[str, Any] = {}
+        for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
+            if same_day_fn("indices") and _fk in existing_data:
+                index_futs[_fk] = existing_data[_fk]
+        try:
+            if _past_deadline():
+                raise TimeoutError("bridge budget exceeded before index futures")
+            from kite_mcp_server import fetch_index_futures_quotes
+            fresh_futs = fetch_index_futures_quotes(timeout=8)
+            if fresh_futs:
+                index_futs.update(fresh_futs)
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as _ife:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Index futures quote non-blocking note: {_ife}", level="WARN")
+        return index_futs
+
+    def _sec_stock_deriv():
+        stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
+        fresh_sderiv = {}
+        try:
+            if _past_deadline():
+                raise TimeoutError("bridge budget exceeded before stock derivatives")
+            from kite_mcp_server import fetch_stock_futures_derivatives
+            fresh_sderiv = fetch_stock_futures_derivatives(sorted(stock_tickers), stocks_ltp, timeout=10, deadline_t0=deadline_t0)
+            if fresh_sderiv:
+                prev_sd = stock_deriv_map or {}
+                for t_sym, sd_row in fresh_sderiv.items():
+                    if t_sym in prev_sd and float(prev_sd[t_sym].get("fut_oi", 0) or 0) > 0:
+                        sd_row["fut_oi_delta"] = round(float(sd_row["fut_oi"]) - float(prev_sd[t_sym]["fut_oi"]), 2)
+                stock_deriv_map = fresh_sderiv
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+        return stock_deriv_map, fresh_sderiv
+
+    _res = _run_bridge_sections([("nifty_chain", _sec_nifty_chain), ("bn_chain", _sec_bn_chain),
+                                 ("index_futs", _sec_index_futs), ("stock_deriv", _sec_stock_deriv)])
+    option_chain_rows, fresh_chain = _res["nifty_chain"]
+    bn_chain_rows, fresh_bn_chain = _res["bn_chain"]
+    index_futs = _res["index_futs"]
+    stock_deriv_map, fresh_sderiv = _res["stock_deriv"]
 
     return option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv, bn_chain_rows, fresh_bn_chain, index_futs
 
@@ -948,6 +995,12 @@ def refresh_mcp_bridge() -> bool:
             f"{'WARN' if used_stale_fallback else 'SUCCESS'} ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Options: {len(payload['options_data'])} | Latency: {latency}s",
             level="WARN" if used_stale_fallback else "SUCCESS"
         )
+        try:
+            import mcp_session
+            if mcp_session.persistent_enabled():
+                log_telemetry("MCP_SESSION", mcp_session.stats_line())
+        except ImportError:
+            pass
         return True
 
     except Exception as exc:
@@ -975,13 +1028,14 @@ def get_or_create_daily_log_file(base_dir: str = LOGS_BASE_DIR, target_dt: datet
 def log_telemetry(category: str, message: str, level: str = "INFO", **kwargs):
     """
     1. Prints clean color-coded status to console.
-    2. Appends to dated daily file: logs/YYYY/MM/DDMMYYYY/telemetry_DDMMYYYY.log.
+    2. Appends to dated daily file: logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log (telemetry_files.write_line).
     """
     ist_str = get_ist_now().strftime("%Y-%m-%d %I:%M:%S %p IST")
     line = f"[{ist_str}] [{level.upper()}] [{category.upper()}] {message}"
     import logging as _logging
     _lvl_map = {"ERROR": _logging.ERROR, "WARN": _logging.WARNING, "WARNING": _logging.WARNING}.get(level.upper(), _logging.INFO)
-    _logging.getLogger("sutrana").log(_lvl_map, f"[{category.upper()}] {message}")
+    # sutrana_direct: this function prints and appends the line itself; the handlers skip it (no duplicates).
+    _logging.getLogger("sutrana").log(_lvl_map, f"[{category.upper()}] {message}", extra={"sutrana_direct": True})
     try:
         print(line, flush=True)
     except UnicodeEncodeError:
@@ -989,38 +1043,77 @@ def log_telemetry(category: str, message: str, level: str = "INFO", **kwargs):
         safe = line.encode("ascii", "replace").decode("ascii")
         print(safe, flush=True)
     
-    # Write to daily archive log
-    daily_log_path = get_or_create_daily_log_file()
-    try:
-        with open(daily_log_path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError as _e:
-        _logger.debug("daily telemetry file write skipped: %s", _e)
+    # Write to daily archive log (shared writer: rotation-safe, resolves the date on every write)
+    from telemetry_files import write_line as _write_telemetry_line
+    if not _write_telemetry_line(line, base_dir=LOGS_BASE_DIR, now=get_ist_now()):
+        _logger.debug("daily telemetry file write skipped")
+
+def _parse_day_folder(name: str):
+    """Date for a day-folder name in either layout, or None.
+
+    Current layout is YYYYMMDD. Older daemons wrote DDMMYYYY (logs/2026/12/21122026,
+    reports/2026/12/09122026), which the previous prune never matched, so those folders
+    were never removed. The two formats cannot be confused: a valid YYYYMMDD has month
+    digits 5-6 in 01-12, a valid DDMMYYYY has them in 19xx/20xx.
+    """
+    if len(name) != 8 or not name.isdigit():
+        return None
+    for fmt in ("%Y%m%d", "%d%m%Y"):
+        try:
+            return datetime.strptime(name, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _prune_day_folders(base_dir: str, retention_days: int, label: str) -> int:
+    """Delete dated day-folders under base_dir older than retention_days; remove emptied month/year dirs."""
+    if retention_days is None or int(retention_days) <= 0 or not os.path.exists(base_dir):
+        return 0
+    cutoff_date = get_ist_now().date() - timedelta(days=int(retention_days))
+    pruned_count = 0
+    for root, dirs, files in os.walk(base_dir, topdown=False):
+        for name in dirs:
+            folder_date = _parse_day_folder(name)
+            if folder_date is None or folder_date >= cutoff_date:
+                continue
+            target_path = os.path.join(root, name)
+            try:
+                shutil.rmtree(target_path)
+                pruned_count += 1
+                log_telemetry(label, f"Removed expired archive: {target_path} (Date: {folder_date})", level="WARN")
+            except OSError as _e:
+                _logger.debug("%s folder skipped: %s", label, _e)
+        # remove now-empty YYYY/MM containers (never the base dir itself)
+        if root != base_dir:
+            try:
+                if not os.listdir(root):
+                    os.rmdir(root)
+            except OSError:
+                pass
+    return pruned_count
+
 
 def prune_older_logs(base_dir: str = LOGS_BASE_DIR, retention_days: int = 7) -> int:
     """
     Scans the separate logs/ directory and deletes dated log folders older than retention_days.
-    Leaves report files in reports/ completely untouched.
+    Leaves report files in reports/ completely untouched. Handles YYYYMMDD and legacy DDMMYYYY folders.
     """
-    now_d = get_ist_now().date()
-    cutoff_date = now_d - timedelta(days=retention_days)
-    pruned_count = 0
-    if not os.path.exists(base_dir):
-        return 0
+    return _prune_day_folders(base_dir, retention_days, "LOG_PRUNED")
 
-    for root, dirs, files in os.walk(base_dir, topdown=False):
-        for name in dirs:
-            if len(name) == 8 and name.isdigit():
-                try:
-                    folder_date = datetime.strptime(name, "%Y%m%d").date()
-                    if folder_date < cutoff_date:
-                        target_path = os.path.join(root, name)
-                        shutil.rmtree(target_path)
-                        pruned_count += 1
-                        log_telemetry("LOG_PRUNED", f"Removed expired log archive: {target_path} (Date: {folder_date})", level="WARN")
-                except (OSError, ValueError) as _e:
-                    _logger.debug("log prune folder skipped: %s", _e)
-    return pruned_count
+
+def prune_older_reports(base_dir: str = None, retention_days: int = None) -> int:
+    """ENH-21: age-based purge of reports/YYYY/MM/<day>/ folders.
+
+    Opt-in: ``SUTRANA_REPORT_RETENTION_DAYS`` (default 0 = keep everything), because deleting past
+    reports is irreversible and they are the audit trail of what the desk advised.
+    """
+    if retention_days is None:
+        try:
+            retention_days = int(os.getenv("SUTRANA_REPORT_RETENTION_DAYS", "0") or 0)
+        except ValueError:
+            retention_days = 0
+    return _prune_day_folders(base_dir or REPORTS_BASE_DIR, retention_days, "REPORT_PRUNED")
 
 # -----------------------------------------------------------------------------
 # 1. OFFICIAL NSE TRADING CALENDAR & HOLIDAY GUARD (DYNAMIC MONTHLY REFRESH)
@@ -3003,8 +3096,9 @@ def main():
             if kernel32.GetConsoleMode(hstdin, ctypes.byref(mode)):
                 new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
                 kernel32.SetConsoleMode(hstdin, new_mode)
-        except Exception:
-            pass  # Fail-soft: if console mode change fails, continue without it
+        except Exception as _qe_err:
+            # Fail-soft: if console mode change fails, continue without it
+            _logger.debug("Quick-edit console mode change skipped: %s", _qe_err)
 
     if hasattr(portfolio, "_get"):
         portfolio._get()

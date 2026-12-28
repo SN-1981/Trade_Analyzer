@@ -1,4 +1,6 @@
 """SA-34 extracted seam: phase_execute_and_render."""
+import os
+import sys
 from typing import Any, Dict
 
 
@@ -184,3 +186,46 @@ def _run_phase_execute_and_render(
         volatility_context=df.get("volatility_context"),
         macro_vix_regime=df.get("macro_vix_regime"),
     )
+
+    _post_close_housekeeping(timestamp_str)
+
+
+def _post_close_housekeeping(timestamp_str: str) -> None:
+    """ENH-21 / ENH-22 / ENH-23: end-of-day work, run once after the 08:45 PM official-close interval.
+
+    * archive the day's decision rows (copy only; deletes nothing);
+    * score stock decisions whose 1/3/5-day horizon has arrived (ENH-24);
+    * delete old decision rows ONLY if SUTRANA_DECISION_PRUNE_ENABLED is set (default: off);
+    * optional report-folder purge (own opt-in variable);
+    * log the LEARNING_STATE line.
+    Never runs under --test, never raises (housekeeping must not fail an interval).
+    """
+    import mobile_desktop_runner as _mdr
+    if "08:45" not in str(timestamp_str) or "--test" in sys.argv:
+        return
+    try:
+        if os.getenv("SUTRANA_DECISION_PRUNE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+            keep = int(os.getenv("SUTRANA_DECISION_RETENTION_SESSIONS", "5") or 5)
+            res = _mdr.portfolio.prune_stock_decision_matrix(keep_sessions=keep)
+            _mdr.log_telemetry("DB_RETENTION", f"stock_decision_matrix pruned: {res}")
+        else:
+            res = _mdr.portfolio.archive_stock_decision_matrix()
+            _mdr.log_telemetry("DB_ARCHIVE", f"stock_decision_matrix archived (rows kept in DB): {res}")
+    except Exception as exc:  # noqa: BLE001 - housekeeping is best effort
+        _mdr.log_telemetry("DB_ARCHIVE", f"decision-matrix archive/prune skipped: {exc}", level="WARN")
+    try:
+        import decision_outcomes
+        _mdr.log_telemetry("OUTCOMES_SCORED", f"stock decision outcomes: {decision_outcomes.score_pending_outcomes(_mdr.portfolio)}")
+    except Exception as exc:  # noqa: BLE001
+        _mdr.log_telemetry("OUTCOMES_SCORED", f"outcome scoring skipped: {exc}", level="WARN")
+    try:
+        n = _mdr.prune_older_reports()
+        if n:
+            _mdr.log_telemetry("REPORT_RETENTION", f"Removed {n} expired report day-folder(s).")
+    except Exception as exc:  # noqa: BLE001
+        _mdr.log_telemetry("REPORT_RETENTION", f"report prune skipped: {exc}", level="WARN")
+    try:
+        import learning_state
+        _mdr.log_telemetry("LEARNING_STATE", learning_state.format_line(learning_state.summarize(_mdr.portfolio)))
+    except Exception as exc:  # noqa: BLE001
+        _mdr.log_telemetry("LEARNING_STATE", f"unavailable ({exc})", level="WARN")

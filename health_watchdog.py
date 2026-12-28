@@ -139,11 +139,59 @@ Check the dashboard at http://127.0.0.1:8080/health
             logger.warning("HEALTH_WATCHDOG", f"Dead-man's switch email failed: {exc}")
 
 
-def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = None, interval_path: Optional[str] = None) -> Dict:
+# ENH-21(d): freshness is only meaningful while the scheduler is expected to be producing data.
+# (start, end, enforce_feed, enforce_interval) in IST, trading days only. The intraday window starts
+# at 09:20 so the 09:02 run has finished; the overnight window covers the 08:45 PM run, where only
+# the interval is checked (the feed is not refreshed again after the 04:30 PM run's pre-warm).
+# Outside the windows only DB and bridge-file health are required, so the post-close and weekend
+# stretches no longer produce "sustained unready" episodes (and, with ENABLE_AUTO_RESTART=true,
+# restart attempts every cooldown).
+ENFORCE_WINDOWS = (
+    ("09:20", "16:45", True, True),
+    ("20:50", "21:20", False, True),
+)
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _is_trading_day_ist(day) -> bool:
+    """Weekday + holidays_YYYY.json check without importing the runner (which may be __main__)."""
+    if day.weekday() >= 5:
+        return False
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in (f"holidays_{day.year}.json", "holidays_2026.json"):
+        path = os.path.join(here, name)
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    holidays = (json.load(f) or {}).get("holidays", {})
+                return day.strftime("%Y-%m-%d") not in holidays
+            except (OSError, ValueError):
+                break
+    return True
+
+
+def _enforcement(now: Optional[datetime] = None) -> Dict[str, bool]:
+    """Which freshness checks apply at ``now`` (IST). Never raises."""
+    try:
+        now = (now or datetime.now(_IST))
+        if not _is_trading_day_ist(now.date()):
+            return {"session_active": False, "feed": False, "interval": False}
+        hm = now.strftime("%H:%M")
+        for start, end, feed, interval in ENFORCE_WINDOWS:
+            if start <= hm <= end:
+                return {"session_active": True, "feed": feed, "interval": interval}
+        return {"session_active": False, "feed": False, "interval": False}
+    except Exception:  # noqa: BLE001 - on any doubt, enforce (the old behaviour)
+        return {"session_active": True, "feed": True, "interval": True}
+
+
+def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = None, interval_path: Optional[str] = None,
+                    now: Optional[datetime] = None) -> Dict:
     """Return {"ready": bool, "checks": {...}, "circuits": {...}, "feed_age_sec": float, "interval_age_sec": float}."""
     checks: Dict[str, bool] = {}
     feed_age = None
     interval_age = None
+    enforce = _enforcement(now)
     
     # DB check
     try:
@@ -175,18 +223,18 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
     if feed_age is not None:
         checks["feed_age_sec"] = feed_age
         # Stale if older than 15 minutes (900 sec) during market hours
-        checks["feed_fresh"] = feed_age <= 900
+        checks["feed_fresh"] = feed_age <= 900 or not enforce["feed"]
     else:
-        checks["feed_fresh"] = False
+        checks["feed_fresh"] = not enforce["feed"]
     
     # Interval age check (scheduler progress)
     interval_age = _get_interval_age_seconds(interval_path)
     if interval_age is not None:
         checks["interval_age_sec"] = interval_age
         # Stale if no interval completed in 30 minutes (1800 sec) during market hours
-        checks["interval_fresh"] = interval_age <= 1800
+        checks["interval_fresh"] = interval_age <= 1800 or not enforce["interval"]
     else:
-        checks["interval_fresh"] = False
+        checks["interval_fresh"] = not enforce["interval"]
     
     # Circuit breakers
     circuits: Dict[str, str] = {}
@@ -206,6 +254,7 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
         "circuits": circuits,
         "feed_age_sec": feed_age,
         "interval_age_sec": interval_age,
+        "session_active": enforce["session_active"],
     }
 class HealthWatchdog:
     """Daemon thread: probe every interval; alert, optionally restart."""

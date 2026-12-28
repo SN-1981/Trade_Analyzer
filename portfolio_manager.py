@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from ist_clock import now_ist
 
 _logger = logging.getLogger("sutrana.portfolio")
+_BACKUP_NOTICE_SEEN: set = set()   # ENH-21: db paths whose pre-migration notice was already logged at INFO
 
 from exchange_specs import current_lot_size, lot_size as contract_lot_size, normalize_underlying, settlement_basis
 
@@ -735,7 +736,10 @@ class PortfolioManager:
                     backup_path = f"{os.path.splitext(self.db_path)[0]}_backup_{ts_backup}.db"
                     try:
                         shutil.copy2(self.db_path, backup_path)
-                        _logger.info("[PORTFOLIO DB] Pre-migration automated snapshot created at '%s'.", backup_path)
+                        # ENH-21: INFO once per database file per process, DEBUG after (test suites create many)
+                        _lvl = logging.DEBUG if self.db_path in _BACKUP_NOTICE_SEEN else logging.INFO
+                        _BACKUP_NOTICE_SEEN.add(self.db_path)
+                        _logger.log(_lvl, "[PORTFOLIO DB] Pre-migration automated snapshot created at '%s'.", backup_path)
                     except (OSError, shutil.Error) as e:
                         _logger.warning("[PORTFOLIO DB WARNING] Backup creation note: %s", e)
 
@@ -886,6 +890,70 @@ class PortfolioManager:
                 if "underlying" not in _u_cols:
                     c.execute(f"ALTER TABLE {_u_tbl} ADD COLUMN underlying TEXT NOT NULL DEFAULT 'NIFTY'")
                     _logger.info("[PORTFOLIO DB] ENH-15: added 'underlying' column to %s (legacy rows default 'NIFTY').", _u_tbl)
+
+            # ENH-23 (2026-12-25): store the factor breakdown with every forecast so walk-forward learning
+            # has real inputs (previously four of six features were hard-coded to 0.0). Nullable: forecasts
+            # made before this column existed stay NULL and are excluded from learning, never zero-filled.
+            _fl_cols = {r[1] for r in c.execute("PRAGMA table_info(forecast_ledger)").fetchall()}
+            if "factors_json" not in _fl_cols:
+                c.execute("ALTER TABLE forecast_ledger ADD COLUMN factors_json TEXT")
+                _logger.info("[PORTFOLIO DB] ENH-23: added 'factors_json' column to forecast_ledger.")
+
+            # ENH-24 (2026-12-25): outcome scoring for stock decisions.
+            #  * stock_decision_matrix.spot: the price the decision was made at (nullable; older rows stay NULL
+            #    and are never scored, because a return cannot be computed without a starting price).
+            #  * stock_daily_close: one post-close price per ticker per trading day, captured from the fresh
+            #    quote the mark-to-market step already fetches (no extra API call).
+            #  * stock_decision_outcomes: forward returns and hit/miss per decision and horizon.
+            _sdm_cols = {r[1] for r in c.execute("PRAGMA table_info(stock_decision_matrix)").fetchall()}
+            if "spot" not in _sdm_cols:
+                c.execute("ALTER TABLE stock_decision_matrix ADD COLUMN spot REAL")
+                _logger.info("[PORTFOLIO DB] ENH-24: added 'spot' column to stock_decision_matrix.")
+            c.execute("""
+            CREATE TABLE IF NOT EXISTS stock_daily_close (
+                trading_date TEXT NOT NULL,
+                ticker TEXT NOT NULL,
+                close REAL NOT NULL,
+                source TEXT NOT NULL DEFAULT 'UNKNOWN',
+                captured_at TEXT NOT NULL,
+                PRIMARY KEY (trading_date, ticker)
+            )
+            """)
+            c.execute("""
+            CREATE TABLE IF NOT EXISTS stock_decision_outcomes (
+                decision_id INTEGER NOT NULL,
+                horizon_days INTEGER NOT NULL,
+                trading_date TEXT NOT NULL,
+                interval_id INTEGER,
+                ticker TEXT NOT NULL,
+                directive TEXT NOT NULL,
+                composite_score REAL,
+                spot REAL NOT NULL,
+                target_date TEXT NOT NULL,
+                close_price REAL NOT NULL,
+                ret_pct REAL NOT NULL,
+                nifty_ret_pct REAL,
+                excess_pct REAL,
+                hit_abs INTEGER,
+                hit_rel INTEGER,
+                scored_at TEXT NOT NULL,
+                PRIMARY KEY (decision_id, horizon_days)
+            )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS idx_sdo_date ON stock_decision_outcomes(trading_date, horizon_days)")
+
+            # ENH-25 (2026-12-25): was the decision's price fetched fresh?
+            #  * stocks.spot_updated_at is set ONLY by update_spot() (stocks.updated_at also changes on status edits,
+            #    so it cannot tell a fresh price from a stale one).
+            #  * stock_decision_matrix.spot_age_min / spot_fresh are derived when the decision is recorded.
+            #    spot_fresh: 1 = price updated within SPOT_FRESH_MAX_MIN minutes, 0 = older, NULL = unknown.
+            _st_cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)").fetchall()}
+            if "spot_updated_at" not in _st_cols:
+                c.execute("ALTER TABLE stocks ADD COLUMN spot_updated_at TEXT")
+            _sdm_cols2 = {r[1] for r in c.execute("PRAGMA table_info(stock_decision_matrix)").fetchall()}
+            for _col, _ddl in (("spot_age_min", "REAL"), ("spot_fresh", "INTEGER")):
+                if _col not in _sdm_cols2:
+                    c.execute(f"ALTER TABLE stock_decision_matrix ADD COLUMN {_col} {_ddl}")
 
             c.commit()
 
@@ -1068,42 +1136,66 @@ class PortfolioManager:
 
     def get_clean_eval_pairs(self, limit: int = 30, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
         """
-        ENH-09: Returns clean overnight forecast evaluation pairs (generation_interval == 25)
-        joined with derivatives_snapshot features for Walk-Forward OLS regression.
+        ENH-09 / ENH-23: clean overnight forecast evaluation pairs (generation_interval == 25), newest first.
+
+        Features are the factor terms stored with the forecast (``forecast_ledger.factors_json``). Forecasts
+        without a stored breakdown (made before ENH-23) are SKIPPED: earlier versions filled four features with
+        a constant 0.0, which made the regression singular so it could never run. ``predicted_gap_pts`` is
+        included so a candidate correction can be compared with what the engine actually predicted.
         """
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             cur = c.cursor()
             cur.execute("""
-            SELECT fl.generation_date, fl.predicted_gap_pts, fe.realized_gap_pts,
-                   ds.nifty_basis, ds.pcr_oi
+            SELECT fl.generation_date, fl.predicted_gap_pts, fl.factors_json, fe.realized_gap_pts
             FROM forecast_evaluation fe
             JOIN forecast_ledger fl ON fe.forecast_id = fl.forecast_id
-            LEFT JOIN derivatives_snapshot ds ON ds.id = (
-                SELECT MAX(id) FROM derivatives_snapshot WHERE trading_date = fl.generation_date
-            )
-            WHERE fl.generation_interval = 25
+            WHERE fl.generation_interval = 25 AND fl.factors_json IS NOT NULL
             ORDER BY fe.eval_id DESC
             LIMIT ?
             """, (int(limit),))
             pairs: List[Dict[str, Any]] = []
             for r in cur.fetchall():
-                basis = float(r["nifty_basis"]) if r["nifty_basis"] is not None else 0.0
-                pcr = float(r["pcr_oi"]) if r["pcr_oi"] is not None else 1.05
-                pairs.append({
-                    "gift_spread": basis,
-                    "macro_pts": 0.0,
-                    "hw_pts": 0.0,
-                    "fut_pts": 0.0,
-                    "vwap_pts": 0.0,
-                    "pcr_pts": max(-12.0, min(12.0, (pcr - 1.05) * 30.0)),
-                    "realized_gap_pts": float(r["realized_gap_pts"]),
-                })
+                try:
+                    f = json.loads(r["factors_json"])
+                    row = {k: float(f[k]) for k in ("gift_spread", "macro_pts", "hw_pts", "fut_pts", "vwap_pts", "pcr_pts")}
+                except (ValueError, TypeError, KeyError):
+                    continue  # incomplete breakdown: never fabricate a value
+                row["basis"] = float(f.get("basis", 0.0))
+                row["predicted_gap_pts"] = float(r["predicted_gap_pts"])
+                row["realized_gap_pts"] = float(r["realized_gap_pts"])
+                pairs.append(row)
             return pairs
 
         if conn is not None:
             return _run(conn)
         with self._get_connection() as c:
             return _run(c)
+
+    # Forecast-dict key -> stored factor name. These are the additive terms of the overnight-gap model.
+    _FACTOR_KEYS = (
+        ("gift_spread", "gift_spread"),
+        ("basis_points", "basis"),
+        ("macro_points", "macro_pts"),
+        ("heavyweights_points", "hw_pts"),
+        ("futures_buildup_points", "fut_pts"),
+        ("vwap_spread_points", "vwap_pts"),
+        ("pcr_points", "pcr_pts"),
+        ("iv_skew_points", "iv_skew_pts"),
+    )
+
+    @classmethod
+    def _factors_json_from_forecast(cls, forecast: Dict[str, Any]) -> Optional[str]:
+        """JSON of the model's factor terms, or None if the forecast carries none (nothing is invented)."""
+        out: Dict[str, float] = {}
+        for src, dst in cls._FACTOR_KEYS:
+            v = forecast.get(src)
+            if v is None:
+                continue
+            try:
+                out[dst] = float(v)
+            except (TypeError, ValueError):
+                continue
+        return json.dumps(out, separators=(",", ":")) if out else None
 
     def record_forecast(self, forecast: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> str:
         """Stores a directional/gap forecast into forecast_ledger with status PENDING."""
@@ -1116,8 +1208,8 @@ class PortfolioManager:
                 forecast_id, underlying, generation_date, generation_interval,
                 target_date, target_interval, forecast_type,
                 predicted_gap_pts, predicted_band_low, predicted_band_high,
-                directional_bias, confidence_score, bias_offset_applied, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                directional_bias, confidence_score, bias_offset_applied, status, created_at, factors_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 fcst_id,
                 str(forecast.get("underlying", "NIFTY")).upper(),
@@ -1133,7 +1225,8 @@ class PortfolioManager:
                 float(forecast.get("confidence_score", 50.0)),
                 float(forecast.get("bias_offset_applied", 0.0)),
                 "PENDING",
-                now_str
+                now_str,
+                self._factors_json_from_forecast(forecast),
             ))
             c.commit()
             return fcst_id
@@ -1310,8 +1403,8 @@ class PortfolioManager:
                 INSERT INTO stock_decision_matrix (
                     trading_date, interval_id, ticker, asset_type,
                     composite_score, action_directive, tech_score, deriv_score,
-                    floor_score, cushion_pct, rationale, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    floor_score, cushion_pct, rationale, created_at, spot, spot_age_min, spot_fresh
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     d.get("trading_date", now_ist().strftime("%Y-%m-%d")),
                     d.get("interval_id", 0),
@@ -1324,7 +1417,9 @@ class PortfolioManager:
                     float(d.get("floor_score", 0.0)),
                     float(d.get("cushion_pct", 0.0)),
                     d.get("rationale", ""),
-                    now_str
+                    now_str,
+                    self._valid_price(d.get("current_spot")),
+                    *self._spot_freshness(d.get("spot_updated_at"), now_str),
                 ))
             c.commit()
 
@@ -1333,6 +1428,54 @@ class PortfolioManager:
         else:
             with self._get_connection() as c:
                 _run(c)
+
+    SPOT_FRESH_MAX_MIN = float(os.getenv("SUTRANA_SPOT_FRESH_MAX_MIN", "20") or 20)
+
+    @classmethod
+    def _spot_freshness(cls, spot_updated_at: Any, now_str: str) -> Tuple[Optional[float], Optional[int]]:
+        """(age in minutes, fresh flag) of a decision's price. Both None when the update time is unknown or
+        implausible (more than 2 minutes in the future): unknown is never silently treated as fresh."""
+        try:
+            then = datetime.strptime(str(spot_updated_at)[:19], "%Y-%m-%d %H:%M:%S")
+            now = datetime.strptime(now_str[:19], "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            return (None, None)
+        age = (now - then).total_seconds() / 60.0
+        if age < -2.0:
+            return (None, None)
+        return (round(age, 2), 1 if age <= cls.SPOT_FRESH_MAX_MIN else 0)
+
+    @staticmethod
+    def _valid_price(value: Any) -> Optional[float]:
+        """A positive, finite price as float, else None (nothing is invented for a missing price)."""
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return None
+        return v if (v > 0.0 and v == v and v != float("inf")) else None
+
+    def record_stock_daily_closes(self, trading_date: str, closes: Dict[str, Any],
+                                  sources: Optional[Dict[str, str]] = None,
+                                  default_source: str = "LIVE_QUOTE_POST_CLOSE") -> int:
+        """ENH-24: store one post-close price per ticker for ``trading_date`` (later captures the same day
+        replace earlier ones, so the last post-close quote wins). Invalid or non-positive prices are skipped.
+        Returns the number of rows written."""
+        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+        rows = []
+        for ticker, price in (closes or {}).items():
+            px = self._valid_price(price)
+            if px is None or not ticker:
+                continue
+            rows.append((str(trading_date)[:10], str(ticker).upper().strip(), px,
+                         (sources or {}).get(ticker, default_source), now_str))
+        if not rows:
+            return 0
+        with self._get_connection() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO stock_daily_close (trading_date, ticker, close, source, captured_at) "
+                "VALUES (?, ?, ?, ?, ?)", rows)
+            c.commit()
+        return len(rows)
 
     def get_latest_stock_decisions(
         self, 
@@ -1362,6 +1505,137 @@ class PortfolioManager:
             return _run(conn)
         with self._get_connection() as c:
             return _run(c)
+
+    # ------------------------------------------------------------------ decision-matrix archive / retention
+    def _decision_archive_folder(self, archive_dir: Optional[str] = None) -> str:
+        return archive_dir or os.getenv("SUTRANA_ARCHIVE_DIR") or os.path.join(
+            os.path.dirname(os.path.abspath(self.db_path)), "archive", "stock_decision_matrix")
+
+    def _read_archive_watermark(self, folder: str) -> int:
+        try:
+            with open(os.path.join(folder, ".archive_state.json"), "r", encoding="utf-8") as f:
+                return int(json.load(f).get("last_id", 0))
+        except (OSError, ValueError, TypeError):
+            return 0
+
+    def get_decision_archive_watermark(self, archive_dir: Optional[str] = None) -> int:
+        """Highest stock_decision_matrix.id that has been safely archived (0 = nothing yet)."""
+        return self._read_archive_watermark(self._decision_archive_folder(archive_dir))
+
+    def archive_stock_decision_matrix(self, archive_dir: Optional[str] = None) -> Dict[str, Any]:
+        """ENH-22: copy not-yet-archived decision rows to monthly gzip-CSV files. NEVER deletes anything.
+
+        Incremental and idempotent: a watermark (``.archive_state.json``, last archived row id) is advanced only
+        after the files were written, so a crash or a second call cannot lose or duplicate rows. Files:
+        ``<archive folder>/YYYY-MM.csv.gz`` (default folder: ``<db folder>/archive/stock_decision_matrix``,
+        override with ``SUTRANA_ARCHIVE_DIR``). Each run appends a gzip member; gzip/zcat/pandas read the
+        concatenation as one file, and the header is written once per file.
+        Returns {"archived", "last_id", "files"}; on OSError returns {"archived": 0, ..., "error": str} (never raises).
+        """
+        folder = self._decision_archive_folder(archive_dir)
+        conn = self._get_connection()
+        try:
+            last = self._read_archive_watermark(folder)
+            max_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM stock_decision_matrix").fetchone()[0]
+            if last > max_id:
+                _logger.warning("[PORTFOLIO DB] decision archive watermark %s is ahead of table max id %s "
+                                "(database recreated?); re-archiving from the start.", last, max_id)
+                last = 0
+            rows = conn.execute("SELECT * FROM stock_decision_matrix WHERE id > ? ORDER BY id", (last,)).fetchall()
+            if not rows:
+                return {"archived": 0, "last_id": last, "files": []}
+            try:
+                count, files = self._archive_decision_rows(rows, folder)
+                new_last = max(int(r["id"]) for r in rows)
+                atomic_write_json(os.path.join(folder, ".archive_state.json"),
+                                  {"last_id": new_last, "updated_at": now_ist().strftime("%Y-%m-%d %H:%M:%S")})
+            except OSError as _ae:
+                _logger.warning("[PORTFOLIO DB] decision-matrix archive failed (nothing deleted): %s", _ae)
+                return {"archived": 0, "last_id": last, "files": [], "error": str(_ae)}
+            return {"archived": count, "last_id": new_last, "files": files}
+        finally:
+            conn.close()
+
+    def prune_stock_decision_matrix(self, keep_sessions: int = 5, vacuum: bool = True,
+                                    archive: bool = True, archive_dir: Optional[str] = None) -> Dict[str, Any]:
+        """ENH-22: delete old stock_decision_matrix rows (opt-in; the runner does NOT call this by default).
+
+        Keeps the newest ``keep_sessions`` distinct trading dates (floor 2: the 09:10 reconcile reads today's
+        09:02 rows, and a re-run after midnight must still see the prior session). With ``archive=True`` (default)
+        only rows that are already in the archive (id <= watermark) are deleted, after archiving anything
+        pending, so a failed archive can never cost data. ``archive=False`` deletes without a copy.
+        Optionally checkpoints the WAL and VACUUMs. Returns {"before", "deleted", "after", "vacuumed",
+        "archived", "archive_files"} (+ "skipped" when nothing was deleted because archiving failed).
+        """
+        keep = max(2, int(keep_sessions))
+        archived, archive_files, watermark_clause, params = 0, [], "", [keep]
+        if archive:
+            res = self.archive_stock_decision_matrix(archive_dir)
+            archived, archive_files = res.get("archived", 0), res.get("files", [])
+            if res.get("error"):
+                conn = self._get_connection()
+                try:
+                    n = conn.execute("SELECT COUNT(*) FROM stock_decision_matrix").fetchone()[0]
+                finally:
+                    conn.close()
+                return {"before": n, "deleted": 0, "after": n, "vacuumed": False, "archived": 0,
+                        "archive_files": [], "skipped": "archive_failed"}
+            watermark_clause = " AND id <= ?"
+            params = [keep, int(res["last_id"])]
+        conn = self._get_connection()
+        try:
+            before = conn.execute("SELECT COUNT(*) FROM stock_decision_matrix").fetchone()[0]
+            cur = conn.execute(
+                f"""
+                DELETE FROM stock_decision_matrix
+                WHERE trading_date NOT IN (
+                    SELECT DISTINCT trading_date FROM stock_decision_matrix
+                    ORDER BY trading_date DESC LIMIT ?
+                ){watermark_clause}
+                """,
+                tuple(params),
+            )
+            deleted = max(0, cur.rowcount or 0)
+            conn.commit()
+            vacuumed = False
+            if vacuum and deleted:
+                try:
+                    conn.isolation_level = None  # VACUUM cannot run inside a transaction
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    conn.execute("VACUUM")
+                    vacuumed = True
+                except sqlite3.Error as _ve:
+                    _logger.warning("[PORTFOLIO DB] VACUUM after decision-matrix prune skipped: %s", _ve)
+            return {"before": before, "deleted": deleted, "after": before - deleted, "vacuumed": vacuumed,
+                    "archived": archived, "archive_files": archive_files}
+        finally:
+            conn.close()
+
+    def _archive_decision_rows(self, rows, archive_dir: Optional[str] = None):
+        """Append rows to monthly gzip-CSV archives. Returns (row_count, [files]). Raises OSError on failure."""
+        import csv
+        import gzip
+        import io
+        folder = self._decision_archive_folder(archive_dir)
+        os.makedirs(folder, exist_ok=True)
+        by_month: Dict[str, list] = {}
+        for r in rows:
+            by_month.setdefault(str(r["trading_date"])[:7], []).append(r)
+        cols = list(rows[0].keys())
+        files = []
+        for month, group in by_month.items():
+            path = os.path.join(folder, f"{month}.csv.gz")
+            new_file = not os.path.exists(path) or os.path.getsize(path) == 0
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            if new_file:
+                w.writerow(cols)
+            for r in group:
+                w.writerow([r[c] for c in cols])
+            with gzip.open(path, "ab") as f:
+                f.write(buf.getvalue().encode("utf-8"))
+            files.append(path)
+        return len(rows), files
 
     def record_adaptive_thresholds(self, thresh_data: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> int:
         """Stores daily calibrated Fibonacci-Volatility thresholds."""
@@ -2709,9 +2983,9 @@ class PortfolioManager:
             action_val = "PRE_REMOVAL_WARNING" if new_status == "PRE_REMOVAL_WARNING" else "HOLD"
             cursor.execute("""
             UPDATE stocks 
-            SET current_spot = ?, status = ?, action = ?, probation_notes = ?, updated_at = ?
+            SET current_spot = ?, status = ?, action = ?, probation_notes = ?, updated_at = ?, spot_updated_at = ?
             WHERE ticker = ?
-            """, (current_spot, new_status, action_val, notes, now_str, ticker))
+            """, (current_spot, new_status, action_val, notes, now_str, now_str, ticker))
 
             if event_type:
                 cursor.execute("""

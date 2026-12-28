@@ -68,3 +68,11 @@ backups/
 
 # Exchange-published settlement prices entered by hand (ENH-17)
 settlement_prices.json
+
+# ENH-22: archived decision-matrix rows (monthly gzip CSV)
+archive/
+
+# coverage output (CI uploads coverage.xml as an artifact)
+.coverage
+coverage.xml
+htmlcov/

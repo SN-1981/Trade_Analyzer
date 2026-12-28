@@ -88,10 +88,11 @@ def _run_phase_forecasts_and_paper_horizons(
                 india_vix=live_vix_val,
             )
             try:
-                clean_pairs = _mdr.portfolio.get_clean_eval_pairs(limit=30)
-                ols_cal = forecast_engine.estimate_coefficients_from_history(clean_pairs)
-                if ols_cal:
-                    latest_forecast["ols_calibration"] = ols_cal
+                # ENH-23: guarded SHADOW regression (30+ pairs, ridge, out-of-sample check). Always returns a
+                # dict with a status; nothing in the prediction path applies it.
+                clean_pairs = _mdr.portfolio.get_clean_eval_pairs(limit=60)
+                ols_cal = forecast_engine.estimate_coefficients_guarded(clean_pairs)
+                latest_forecast["ols_calibration"] = ols_cal
             except (ValueError, TypeError, KeyError) as _e:
                 _logger.debug("OLS calibration skipped: %s", _e)
 

@@ -9,6 +9,20 @@ from trading_automation_engine import CanonicalReportAssembler
 _logger = logging.getLogger("sutrana.runner")
 
 
+
+# ENH-20: tripwire for the snapshot-chain regression (steady state is ~0.1 MiB).
+CURRENT_INTERVAL_MAX_BYTES = int(os.getenv("SUTRANA_CURRENT_INTERVAL_MAX_BYTES", str(2 * 1024 * 1024)) or 2 * 1024 * 1024)
+
+
+def _snapshot_for_embedding(prev: Any) -> Optional[Dict[str, Any]]:
+    """Depth-1 copy of the previous interval snapshot: everything except its own ``prev_kpis``.
+
+    Returns None for anything that is not a non-empty dict. Never mutates ``prev``.
+    """
+    if not isinstance(prev, dict) or not prev:
+        return None
+    return {k: v for k, v in prev.items() if k != "prev_kpis"}
+
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
     interval_num: int,
@@ -305,17 +319,33 @@ def _run_phase_render_and_dispatch(
     size_json = round(os.path.getsize(out_json) / 1024, 1)
     _mdr.log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
 
-    # Load previous interval KPIs for hero delta bar (ENH-02)
-    prev_kpis = None
+    # Load previous interval KPIs for hero delta bar (ENH-02).
+    # ENH-20: embed depth 1 only. The previous snapshot carries its own prev_kpis,
+    # so embedding it whole nested one more generation every interval (117 deep,
+    # 99% of a 27 MiB file). Every consumer reads prev_kpis[<scalar>] only.
+    prev_kpis_raw = None
     try:
         with open("current_interval.json", "r", encoding="utf-8") as f:
-            prev_kpis = json.load(f)
+            prev_kpis_raw = json.load(f)
     except (OSError, ValueError):
-        prev_kpis = None
-    if prev_kpis and isinstance(prev_kpis, dict):
+        prev_kpis_raw = None
+    prev_kpis = _snapshot_for_embedding(prev_kpis_raw)
+    if prev_kpis:
         interval_kpis.setdefault("prev_kpis", prev_kpis)
 
-    _mdr.atomic_write_json("current_interval.json", interval_kpis)
+    # Compact JSON (ENH-20): about 6x smaller than indent=2 and the file is machine-read
+    # (dashboard poll, watchdog, next interval). Pretty-print on demand: python -m json.tool
+    _mdr.atomic_write_json("current_interval.json", interval_kpis, indent=None)
+    try:
+        _ci_bytes = os.path.getsize("current_interval.json")
+        if _ci_bytes > CURRENT_INTERVAL_MAX_BYTES:
+            _mdr.log_telemetry(
+                "CURRENT_INTERVAL_BLOAT",
+                f"current_interval.json is {_ci_bytes:,} bytes (> {CURRENT_INTERVAL_MAX_BYTES:,}); check for nested snapshots.",
+                level="WARN",
+            )
+    except OSError:
+        pass
 
     html_content = _mdr.convert_report_markdown_to_html(
         report_md,

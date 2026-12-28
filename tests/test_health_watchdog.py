@@ -2,7 +2,7 @@
 No network, no real DB: temp paths + monkeypatched evaluate_health."""
 import json, time
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -51,7 +51,8 @@ def test_evaluate_health_stale_bridge_tmp(tmp_path):
     db.write_bytes(b"")
     bridge = tmp_path / "mcp_live_feed.json"
     bridge.write_text("{}", encoding="utf-8")
-    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge))
+    in_session = datetime(2026, 12, 14, 11, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))  # Monday, intraday
+    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge), now=in_session)
     assert h["ready"] is False
     assert h["checks"]["db"] is True
     assert h["checks"]["bridge"] is False

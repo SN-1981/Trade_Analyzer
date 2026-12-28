@@ -8,8 +8,16 @@ runs. Existing files are never overwritten, so a live daemon day directory is
 left untouched.
 """
 
+import os
 import shutil
+import tempfile
 from pathlib import Path
+
+# ENH-21: keep test runs out of the daemon's real telemetry logs. Set before any test module
+# imports mobile_desktop_runner (which reads LOGS_BASE_DIR at import). A developer-set value wins.
+os.environ.setdefault("LOGS_BASE_DIR", tempfile.mkdtemp(prefix="sutrana_test_logs_"))
+# ENH-27: the learning card reads the real portfolio.db; keep existing report tests independent of it.
+os.environ.setdefault("SUTRANA_LEARNING_BLOCK", "off")
 
 import pytest
 
