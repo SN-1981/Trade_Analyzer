@@ -107,6 +107,8 @@ def _category(label: str) -> str:
     u = label.upper()
     if "HARVEST" in u:
         return "HARVEST"
+    if "PARTIAL" in u and "EXIT" in u:  # sell half, never the whole position
+        return "PARTIAL"
     if "EXIT" in u:
         return "EXIT"
     if any(k in u for k in ("TRIM", "WATCH", "⚠")):
@@ -238,6 +240,18 @@ def _hist_update(hist: Dict[str, Any], D: Dict[str, Any]) -> None:
         e["obs"] = sorted(obs)[-400:]
 
 
+def _apply_day_margin(hist: Dict[str, Any], D: Dict[str, Any]) -> None:
+    """Keep today's peak options margin in the return base, so closing legs does not lift the return."""
+    om = _num(D["ot"][3]) if D.get("ot") else 0.0
+    seen = hist.setdefault("_margin", {})
+    day = D["dt"][0]
+    peak = seen[day] = max(float(seen.get(day, 0.0)), om)
+    D["margin"] = peak
+    if peak > om and D["cap"]:
+        D["cap"] += peak - om
+        D["roi"] = D["net"] / D["cap"] * 100
+
+
 def _hist_save(path: Optional[str], hist: Dict[str, Any]) -> None:
     if not path:
         return
@@ -296,6 +310,9 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
             Q.append((0, "Exit", h["t"],
                       f"Engine directive is EXIT. {h['cush']:.1f}% from its safe floor. Net {_inr(h['net'])}. "
                       f"It stays listed until the sale is recorded: python portfolio_manager.py remove --ticker {h['t']}", "x"))
+        elif c == "PARTIAL":
+            Q.append((1, "Harvest half" if h["prog"] >= 70 else "Sell half", h["t"],
+                      f"Engine says partial exit: sell 50%, not all. {h['prog']:.0f}% of target met, {h['cush']:.1f}% from its safe floor. Net {_inr(h['net'])} on the whole position.", "a"))
         elif c == "HARVEST":
             Q.append((1, "Harvest half", h["t"], f"{h['prog']:.0f}% of target met. Sell 50%, trail a stop under the rest. Locks about {_inr(h['net'] / 2)} net.", "a"))
         elif c == "DEFEND" and "TRIM" in u:
@@ -327,7 +344,16 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
     # A leg named by an engine directive is not also listed as a plain Hold.
     named = {d[0] for d in D["dirs"]}
     hold = [x for x in hold if x.split(" (")[0] not in named]
-    if hold:
+    expiring = 0
+    for r in D["opt"]:
+        try:
+            expiring += datetime.strptime(r[1], "%d-%b-%Y").date() == D.get("day")
+        except (ValueError, TypeError, IndexError):
+            pass
+    if hold and expiring:
+        Q.append((3, "Expiry today", f"{len(hold)} option leg{'s' if len(hold) != 1 else ''}",
+                  "Decide before the market closes: close or let settle. Roll triggers: " + ", ".join(hold) + ".", "w"))
+    elif hold:
         Q.append((5, "Hold", f"{len(hold)} option leg{'s' if len(hold) != 1 else ''}", "No roll needed. Roll triggers: " + ", ".join(hold) + ".", "h"))
     seen: Dict[str, set] = {}
     for nm, tag, _why, act in D["dirs"]:
@@ -439,6 +465,21 @@ def _ladder(name: str, spot: float, lo: float, hi: float) -> str:
 
 
 # --------------------------------------------------------------------------- sections
+def _ledger(kpis) -> List[Tuple[str, float]]:
+    k = kpis or {}
+    return [(lbl, float(k[key])) for lbl, key in (("Options booked, month to date", "realized_mtd_net"),
+                                                  ("Options booked, all time", "realized_cumulative_net"))
+            if isinstance(k.get(key), (int, float))]
+
+
+def _ledger_line(kpis) -> str:
+    rows = _ledger(kpis)
+    if not rows:
+        return ""
+    body = " · ".join(f"{_E(a)} {_c(v, _inr(v), True)}" for a, v in rows)
+    return f'<div style="font-size:12px;margin:6px 0;">{body}</div>'
+
+
 def _sec_hero(D, P, Q, F, kpis) -> str:
     urgent = [q for q in Q if q[0] <= 4]
     verdict = (f"{len(urgent)} action{'s' if len(urgent) != 1 else ''} needed" if urgent else "No trades to place") + \
@@ -446,7 +487,7 @@ def _sec_hero(D, P, Q, F, kpis) -> str:
     vk = "w" if urgent else "a"
     mx = max(abs(D["pil"]), abs(D["sw"]), abs(D["fno"]), 1.0)
     pt, st, ot, ct = D["pt"], D["st"], D["ot"], D["ct"]
-    om = _num(ot[3]) if ot else 0.0
+    om = D.get("margin") or (_num(ot[3]) if ot else 0.0)
     og = (_num(ot[8]) if ot else 0.0) + (_num(ct[4]) if ct else 0.0)
     ox = (_num(ot[9]) if ot else 0.0) + (_num(ct[5]) if ct else 0.0)
 
@@ -487,6 +528,7 @@ def _sec_hero(D, P, Q, F, kpis) -> str:
             f'{sleeve("Pillars", f"{n_p} stocks", D["pil"])}{sleeve("Swings", f"{n_s} stocks", D["sw"])}'
             f'{sleeve("Options", "session: " + _inr(D["fno_open"]) + " open, " + _inr(D["fno_real"]) + " booked", D["fno"])}'
             f'{since}<div style="margin-top:14px;">{money}</div>'
+            f'{_ledger_line(kpis)}'
             f'<div style="font-size:11px;color:{_MUT};">Tax split: F&amp;O {_inr(ox)}, equity {_inr(eq_tax)}. Net is also after transaction costs.</div>'
             + (f'<div style="margin-top:8px;font-size:11px;color:{_MUT};">Engine push alert: {_E(D["flash"])}</div>' if D["flash"] else "") + pre)
     return _card("Portfolio result", body, f"{_E(D['date'])} · {_E(D['time'])}")
@@ -619,9 +661,9 @@ def _sec_checks(F) -> str:
 
 
 def _sec_holdings(D, H) -> str:
-    chip = {"HARVEST": ("Harvest ½", "a"), "DEFEND": ("Trim", "x"), "EXIT": ("Exit", "x")}
+    chip = {"HARVEST": ("Harvest ½", "a"), "DEFEND": ("Trim", "x"), "EXIT": ("Exit", "x"), "PARTIAL": ("Sell ½", "a")}
     rows, hi = [], []
-    for i, h in enumerate(sorted(H, key=lambda h: ({"EXIT": 0, "HARVEST": 1, "DEFEND": 1}.get(_category(h["dirv"]), 2), -h["score"]))):
+    for i, h in enumerate(sorted(H, key=lambda h: ({"EXIT": 0, "HARVEST": 1, "PARTIAL": 1, "DEFEND": 1}.get(_category(h["dirv"]), 2), -h["score"]))):
         c = _category(h["dirv"])
         lab, kind = chip.get(c, ("Add", "a") if "ACCUM" in h["dirv"].upper() else ("Hold", "h"))
         if c == "DEFEND" and "TRIM" not in h["dirv"].upper():
@@ -690,9 +732,113 @@ def _sec_options(D, hist) -> str:
     return _card("Options book", out + foot) if out else ""
 
 
+# --------------------------------------------------------------------------- one-minute brief (phone first)
+def _roll_levels(D, name: str) -> Tuple[float, float]:
+    """(put trigger, call trigger) nearest to spot for one index; 0 when there is no such leg."""
+    legs = [r for r in D["opt"] if r[0].startswith(name)]
+    lo = [_num(m.group(1)) for r in legs for m in [re.search(r"Spot ≤ ₹([\d,]+)", r[11])] if m]
+    hi = [_num(m.group(1)) for r in legs for m in [re.search(r"Spot ≥ ₹([\d,]+)", r[11])] if m]
+    return (max(lo) if lo else 0.0, min(hi) if hi else 0.0)
+
+
+def _chg(text: str) -> str:
+    m = re.search(r"([+-][\d,.]+) pts \(([+-][\d.]+)%\)", _n(text))
+    if not m:
+        return ""
+    up = not m.group(1).startswith("-")
+    return (f'<span style="color:{"#86efac" if up else "#fca5a5"};">{"▲" if up else "▼"} '
+            f'{m.group(1)[1:]} ({m.group(2)[1:]}%)</span>')
+
+
+def _sec_market(D, kpis) -> str:
+    k = kpis or {}
+    cells = []
+    for label, name, key, pre in (("NIFTY 50", "Nifty", "nifty", "nifty"), ("BANK NIFTY", "Bank Nifty", "bank", "banknifty")):
+        spot = float(k.get(pre + "_spot") or D[key][0] or 0.0)
+        if not spot:
+            continue
+        lo, hi = _roll_levels(D, name)
+        day = _chg(k.get(pre + "_change", "")) or _E(f"{D[key][1]:+.2f}%")
+        opened = _chg(k.get(pre + "_open_change", ""))
+        levels = " · ".join(x for x in (f"put roll ≤ {lo:,.0f}" if lo else "", f"call roll ≥ {hi:,.0f}" if hi else "") if x)
+        cells.append(f'<td width="50%" valign="top" style="padding:0 6px;color:#ffffff;">'
+                     f'<div style="font-size:11px;color:#94a3b8;">{label}</div>'
+                     f'<div style="font-size:22px;font-weight:800;">{spot:,.2f}</div><div style="font-size:12px;">{day}</div>'
+                     + (f'<div style="font-size:11px;color:#94a3b8;">from open {opened}</div>' if opened else "")
+                     + (f'<div style="font-size:11px;color:#cbd5e1;margin-top:4px;">{levels}</div>' if levels else "") + '</td>')
+    if not cells:
+        return ""
+    vix = f" · India VIX {D['vix']:.2f}" if D["vix"] else ""
+    return (f'<div style="background:{_INK};border-radius:10px;padding:12px 8px;margin-bottom:12px;">'
+            f'<div style="font-size:11px;color:#94a3b8;padding:0 6px 6px;">{_E(D["date"])} · {_E(D["time"])}{vix}</div>'
+            f'<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{"".join(cells)}</tr></table></div>')
+
+
+def _kv_rows(rows: List[Tuple[str, float]]) -> str:
+    body = "".join(f'<tr><td style="padding:3px 0;font-size:14px;">{_E(a)}</td>'
+                   f'<td align="right" style="font-size:14px;">{_c(v, _inr(v), True)}</td></tr>' for a, v in rows)
+    return f'<table width="100%" cellpadding="0" cellspacing="0" border="0">{body}</table>'
+
+
+def _sec_money(D, kpis) -> str:
+    rows = [("Pillars", D["pil"]), ("Swings", D["sw"]), ("Options today", D["fno"])] + _ledger(kpis)
+    body = (f'<div style="font-size:34px;font-weight:800;color:{_col(D["net"])};">{_inr(D["net"])}</div>'
+            f'<div style="font-size:12px;color:{_MUT};margin-bottom:8px;">Net after tax and costs · {_pc(D["roi"], 2)} on ₹{D["cap"] / 1e5:.1f} L</div>'
+            + _kv_rows(rows))
+    return _card("Money", body)
+
+
+def _first_flagged(hist: Dict[str, Any], D, key: str) -> str:
+    day = hist.setdefault("_alerts", {}).setdefault(D["dt"][0], {})
+    mn, label = day.setdefault(key, [D["mn"], D["time"]])
+    return label if mn < D["mn"] else ""
+
+
+def _sec_do_now(D, Q, hist) -> str:
+    verbs = {"Exit": "Sell all", "Harvest half": "Sell half"}
+    cards = []
+    for pri, label, name, text, kind in Q:
+        if pri > 3:
+            continue
+        verb = verbs.get(label, label)
+        row = D["mat"].get(name)
+        price = f" near {row[2]}" if row and len(row) > 2 else ""
+        since = _first_flagged(hist, D, f"{verb}|{name}")
+        age = f'<div style="font-size:11px;color:{_WARN};">Open since {_E(since)}</div>' if since else ""
+        edge, bg = ((_NEG, "#fef2f2") if pri == 0 or kind == "x" else (_WARN, "#fffbeb"))
+        cards.append(f'<div style="border-left:4px solid {edge};background:{bg};border-radius:6px;padding:8px 10px;margin-bottom:8px;">'
+                     f'<div style="font-size:15px;font-weight:800;">{_E(verb.upper())} {_E(name)}{_E(price)}</div>'
+                     f'<div style="font-size:12.5px;color:#475569;">{_E(text)}</div>{age}</div>')
+    body = "".join(cards) or f'<div style="font-size:14px;">No trades to place.</div>'
+    if not D["opt"]:
+        body += f'<div style="font-size:12px;color:{_MUT};">No open option legs. This report proposes no new ones.</div>'
+    return _card("Do now", body)
+
+
+def _sec_moves(D, H) -> str:
+    mv = sum(h["mv"] for h in H)
+    rows = []
+    for k in ("Spot -2%", "Spot -1%", "Spot +1%", "Spot +2%"):
+        if k not in D["stress"] and D["opt"]:
+            continue
+        pct = int(re.search(r"([+-]\d+)%", k).group(1)) / 100
+        rows.append((f"Market {pct:+.0%}", D["stress"].get(k, 0.0) + pct * mv))
+    if not rows or not mv:
+        return ""
+    note = f'<div style="font-size:11px;color:{_MUT};margin-top:6px;">Shares plus options. Share impact is a beta-1 estimate.</div>'
+    return _card("If the market moves", _kv_rows(rows) + note)
+
+
+def _collapsed(parts: List[str]) -> str:
+    return ('<details style="margin-bottom:20px;"><summary style="font-size:14px;font-weight:800;padding:10px 0;cursor:pointer;">'
+            'Full detail: tables, holdings, options book, engine checks</summary>'
+            f'<div style="overflow-x:auto;">{"".join(parts)}</div></details>')
+
+
 # --------------------------------------------------------------------------- public entry point
 def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, title: str = "", session_date: str = "",
-                          push_text: str = "", extra_text: str = "", history_path: Optional[str] = None) -> str:
+                          push_text: str = "", extra_text: str = "", history_path: Optional[str] = None,
+                          brief: bool = False) -> str:
     """Build the priority-layer HTML, or "" if the report has no recognisable ledger tables or on any error."""
     try:
         # SA-15 / SA-42: typed ViewModel first (interval JSON).
@@ -731,7 +877,7 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
             return ""
         hist = _hist_load(history_path)
         _hist_update(hist, D)
-        _hist_save(history_path, hist)
+        _apply_day_margin(hist, D)
         H = holdings(D)
         pk = (kpis or {}).get("prev_kpis") or {}
         P = {"day": None}
@@ -742,15 +888,24 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
             except ValueError:
                 pass
         Q, F = build_actions(D, P, H)
+        top: List[str] = []
+        if brief:
+            for fn, args in ((_sec_market, (D, kpis)), (_sec_timing, (D,)), (_sec_money, (D, kpis)),
+                             (_sec_do_now, (D, Q, hist)), (_sec_moves, (D, H))):
+                try:
+                    top.append(fn(*args))
+                except Exception:
+                    _log.exception("priority layer section %s failed", fn.__name__)
+        _hist_save(history_path, hist)
         banks = frozenset((kpis or {}).get("bank_tickers") or DEFAULT_BANKS)
         parts = []
-        for fn, args in ((_sec_timing, (D,)), (_sec_hero, (D, P, Q, F, kpis)), (_sec_actions, (Q,)), (_sec_together, (D, H, banks)), (_sec_state, (D,)),
+        for fn, args in (*(() if brief else ((_sec_timing, (D,)),)), (_sec_hero, (D, P, Q, F, kpis)), (_sec_actions, (Q,)), (_sec_together, (D, H, banks)), (_sec_state, (D,)),
                          (_sec_checks, (F,)), (_sec_holdings, (D, H)), (_sec_options, (D, hist))):
             try:
                 parts.append(fn(*args))
             except Exception:  # one broken card must never take down the rest
                 _log.exception("priority layer section %s failed", fn.__name__)
-        return "".join(parts)
+        return "".join(top) + _collapsed(parts) if brief else "".join(parts)
     except Exception:
         _log.exception("priority layer skipped")
         return ""

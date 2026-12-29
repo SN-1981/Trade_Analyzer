@@ -178,6 +178,7 @@ def _render_native_one_minute(md_path: str, prev_kpis=None) -> tuple:
             md_text, kpis_with_prev,
             title=title, session_date=session_date, push_text=push_text,
             history_path=_leg_history_path(os.path.dirname(os.path.abspath(md_path))),
+            brief=True,
         )
     except Exception as exc:
         return None, None, title, session_date, push_text, kpis_with_prev, f"render failed: {type(exc).__name__}: {exc}"
