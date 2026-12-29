@@ -1468,7 +1468,7 @@ def fetch_index_option_chain_with_oi(
             "oi_day_low": oi_low,
             "volume": float(q.get("volume") or 0.0),
             "ltp": float(q.get("last_price") or 0.0),
-            "change_oi": round(oi_val - oi_low, 2),
+            "change_oi": 0.0,  # unknown until a previous reading exists (bridge fills it)
         })
     return rows
 
@@ -1647,7 +1647,7 @@ def fetch_stock_futures_derivatives(
             "coc_pct": coc_pct,
             "fut_oi": fut_oi,
             "oi_day_low": oi_low,
-            "fut_oi_delta": round(fut_oi - oi_low, 2),
+            "fut_oi_delta": 0.0,  # unknown until a previous reading exists (bridge fills it)
             "day_change_pct": day_chg_pct,
         }
         # Optional non-blocking per-stock Options OI (PCR + Put/Call Wall) when available.
@@ -1667,9 +1667,9 @@ def fetch_stock_futures_derivatives(
                     entry["stock_pcr"] = round(tot_pe_oi / tot_ce_oi, 2)
                 pe_strikes = [(float(k), float((v.get("PE") or {}).get("oi") or 0.0)) for k, v in s_map.items()]
                 ce_strikes = [(float(k), float((v.get("CE") or {}).get("oi") or 0.0)) for k, v in s_map.items()]
-                if pe_strikes:
+                if any(x[1] > 0 for x in pe_strikes):
                     entry["put_wall"] = max(pe_strikes, key=lambda x: x[1])[0]
-                if ce_strikes:
+                if any(x[1] > 0 for x in ce_strikes):
                     entry["call_wall"] = max(ce_strikes, key=lambda x: x[1])[0]
         except (ValueError, TypeError, KeyError) as _e:
             _logger.debug("call_wall compute skipped: %s", _e)
@@ -1930,6 +1930,7 @@ def _fetch_spot_from_bridge(logger: Optional[Callable[[str, str, str], None]] = 
                 "stocks_ltp", "options_data", "india_vix", "market_breadth",
                 "nifty_ohlc", "banknifty_ohlc", "option_chain", "banknifty_option_chain",
                 "stock_derivatives", "nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi",
+                "section_timestamps",
                 "paper_quotes", "gift_nifty", "us_10y_change_bp", "brent_pct", "dxy_pct",
             ):
                 if _extra_k in bridge_data:

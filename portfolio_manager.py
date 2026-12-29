@@ -1774,6 +1774,29 @@ class PortfolioManager:
                 _logger.debug("can_roll_wing timestamp parse skipped: %s", _e)
         return True, "ALLOWED"
 
+    def exit_option_leg(self, leg_name: str, reason: str = "EXIT_CLOSED") -> bool:
+        """Close one short leg at its current premium without opening a replacement."""
+        now = now_ist()
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT * FROM options_legs WHERE name = ? AND status != 'ARCHIVED'", (leg_name,)
+            ).fetchone()
+            if not row or float(row["curr_prem"] or 0.0) <= 0:
+                return False
+            self._insert_realized_option_row(
+                cur, row["name"], row["underlying"], row["option_type"], float(row["strike_price"]),
+                int(row["lot_qty"]), float(row["entry_prem"]), float(row["curr_prem"]), reason,
+                now.strftime("%Y-%m-%d %H:%M:%S"), now.strftime("%Y-%m-%d"), row["expiry_date"],
+            )
+            cur.execute(
+                "UPDATE options_legs SET name = name || ' [ARCHIVED ' || ? || ' #' || rowid || ']', "
+                "status = 'ARCHIVED', action = ?, updated_at = ? WHERE name = ? AND status != 'ARCHIVED'",
+                (now.strftime("%Y-%m-%d %H:%M:%S"), reason, now.strftime("%Y-%m-%d %H:%M:%S"), leg_name),
+            )
+            conn.commit()
+        return True
+
     def _insert_realized_option_row(
         self,
         cur: sqlite3.Cursor,
@@ -1848,6 +1871,7 @@ class PortfolioManager:
         target_expiry: Optional[str] = None,
         horizon_tag: Optional[str] = None,
         close_reason_override: Optional[str] = None,
+        strike_override: Optional[Dict[Tuple[str, str], float]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Intelligent Options Strangle Calibration & Single-Wing Strike Roll:
@@ -1912,24 +1936,26 @@ class PortfolioManager:
                 _logger.debug("delta_safe_strike BSM refinement skipped: %s", _e)
             return raw_k
 
+        picked = strike_override or {}
+
         if target_underlying is None or target_underlying == "NIFTY":
             n_ce_strike = _delta_safe_strike(nifty_spot, n_offset, "CE", nifty_iv, 50)
             n_pe_strike = _delta_safe_strike(nifty_spot, n_offset, "PE", nifty_iv, 50)
             if "CE" in target_types:
-                c_nce = _resolve_otm("NIFTY", n_ce_strike, "CE", nifty_spot)
+                c_nce = _resolve_otm("NIFTY", picked.get(("NIFTY", "CE"), n_ce_strike), "CE", nifty_spot)
                 inst_ids.append(c_nce.get("instrument_id"))
             if "PE" in target_types:
-                c_npe = _resolve_otm("NIFTY", n_pe_strike, "PE", nifty_spot)
+                c_npe = _resolve_otm("NIFTY", picked.get(("NIFTY", "PE"), n_pe_strike), "PE", nifty_spot)
                 inst_ids.append(c_npe.get("instrument_id"))
 
         if target_underlying is None or target_underlying == "BANKNIFTY":
             bn_ce_strike = _delta_safe_strike(banknifty_spot, bn_offset, "CE", banknifty_iv, 100)
             bn_pe_strike = _delta_safe_strike(banknifty_spot, bn_offset, "PE", banknifty_iv, 100)
             if "CE" in target_types:
-                c_bnce = _resolve_otm("BANKNIFTY", bn_ce_strike, "CE", banknifty_spot)
+                c_bnce = _resolve_otm("BANKNIFTY", picked.get(("BANKNIFTY", "CE"), bn_ce_strike), "CE", banknifty_spot)
                 inst_ids.append(c_bnce.get("instrument_id"))
             if "PE" in target_types:
-                c_bnpe = _resolve_otm("BANKNIFTY", bn_pe_strike, "PE", banknifty_spot)
+                c_bnpe = _resolve_otm("BANKNIFTY", picked.get(("BANKNIFTY", "PE"), bn_pe_strike), "PE", banknifty_spot)
                 inst_ids.append(c_bnpe.get("instrument_id"))
 
         # Query live entry quotes for dynamically resolved instruments

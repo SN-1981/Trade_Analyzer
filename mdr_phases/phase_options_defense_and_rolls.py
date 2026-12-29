@@ -2,7 +2,9 @@
 import os
 import sys
 from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+import roll_decision_gate as _gate
 
 
 def _is_live_session_window(now_ist=None) -> bool:
@@ -37,6 +39,7 @@ def _run_phase_options_defense_and_rolls(
     live_vix_val: float,
     options_greeks_engine: Any,
     feedback_loop: Any,
+    mcp_data: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str, List[Dict[str, Any]], bool]:
     """V-28: Proactive strangle defense, asymmetric put roll-up, symmetric harvest, and single-wing defensive rolls."""
     import mobile_desktop_runner as _mdr
@@ -132,6 +135,41 @@ def _run_phase_options_defense_and_rolls(
                 _mdr.log_telemetry("PROACTIVE_DEFENSE_STANDBY", f"Proactive roll threshold reached on {_u_norm} {_ot}, but live session window is closed ({session_desc}; wall-clock guard 09:15-15:45 IST).", level="INFO")
                 continue
 
+            # Derivative-data gate: decides HOLD / EXIT / ROLL from the live chain.
+            _decision = None
+            if _gate.enabled():
+                _key = "banknifty_option_chain" if _u_norm == "BANKNIFTY" else "option_chain"
+                _md = mcp_data or {}
+                if not (_md.get(_key) and _md.get("section_timestamps")):
+                    # The spot fetch can come back without the chain; the bridge file holds it.
+                    from kite_mcp_server import read_mcp_bridge_data
+                    _md = read_mcp_bridge_data() or {}
+                try:
+                    _exp_d = datetime.strptime(str(leg.get("expiry_date") or "")[:10], "%Y-%m-%d").date()
+                    _dte = float(max(0, (_exp_d - _mdr.get_ist_now().date()).days))
+                except ValueError:
+                    _dte = 0.0
+                _iv_floor = (float(live_vix_val or 0.0) / 100.0) or (0.18 if _u_norm == "BANKNIFTY" else 0.14)
+                _decision = _gate.decide(
+                    leg, _spot, _md.get(_key) or [], (_md.get("section_timestamps") or {}).get(_key),
+                    _dte, _delta if (_u_raw, _ot) in _greek_map or (_u_norm, _ot) in _greek_map else None,
+                    _tier2_unconditional, _iv_floor, f"{_u_norm}_{_ot}_{_k:.0f}_{str(leg.get('expiry_date'))[:10]}",
+                )
+                _gate.record(_decision)
+                _act = _decision["action"]
+                _mdr.log_telemetry("ROLL_GATE", f"{_u_norm} {_ot} {_k:.0f}: {_act} - {_decision['reason']}", level="INFO")
+                if _act != "LEGACY":
+                    for _d in directives:
+                        if _d.get("leg") == leg.get("name") and "HARVEST" not in str(_d.get("type")):
+                            _d["recommendation"] = f"{_act} {leg.get('name')}: {_decision['reason']}."
+                if _act == "HOLD":
+                    continue
+                if _act == "EXIT":
+                    if _mdr.portfolio.exit_option_leg(leg.get("name")):
+                        options_legs = _mdr.portfolio.get_options_legs()
+                        _rolled_any = True
+                    continue
+
             _allowed, _reason = _mdr.portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
             if _allowed:
                 _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
@@ -148,7 +186,11 @@ def _run_phase_options_defense_and_rolls(
                         _cal_target_exp = _mdr.portfolio.get_next_horizon_expiry(_u_norm, _leg_exp)
                         _cal_htag = "W1" if _u_norm == "NIFTY" else "M2"
                         _cal_close_reason = f"ROLLED_CALENDAR_{_cal_htag}"
-                _roll_desc = f" -> Calendar {_cal_htag} ({_cal_target_exp})" if _cal_target_exp else ""
+                _override = None
+                if _decision and _decision["action"] == "ROLL" and not _cal_target_exp:
+                    _override = {(_u_norm, _ot): _decision["new_strike"]}
+                    _cal_target_exp = str(leg.get("expiry_date") or "")[:10]  # same expiry the gate priced
+                _roll_desc = f" -> Calendar {_cal_htag} ({_cal_target_exp})" if _cal_htag else ""
                 _mdr.log_telemetry("PROACTIVE_STRANGLE_ROLL", f"Single-wing defense ({_reason}{_esc_tag}): rolling ONLY {_u_norm} {_ot} around spot ₹{_spot:,.2f}{_roll_desc}...")
                 options_legs = _mdr.portfolio.rebalance_or_roll_strangle(
                     nifty_spot,
@@ -159,6 +201,7 @@ def _run_phase_options_defense_and_rolls(
                     target_expiry=_cal_target_exp,
                     horizon_tag=_cal_htag,
                     close_reason_override=_cal_close_reason,
+                    strike_override=_override,
                 )
                 _rolled_any = True
             else:

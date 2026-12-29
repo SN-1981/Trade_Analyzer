@@ -288,10 +288,14 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
     F: List[str] = []
     ex = {x[0]: x[1] for x in D["act"] if len(x) > 1 and x[1].upper() in ("EXIT", "TRIM")}
     watch: List[str] = []
+    listed = set()
     for h in H:
         c, u, fl = _category(h["dirv"]), h["dirv"].upper(), D["floor"].get(h["t"])
         if c == "EXIT":
-            Q.append((0, "Exit", h["t"], f"Engine directive is EXIT. {h['cush']:.1f}% from its safe floor. Net {_inr(h['net'])}.", "x"))
+            listed.add(h["t"])
+            Q.append((0, "Exit", h["t"],
+                      f"Engine directive is EXIT. {h['cush']:.1f}% from its safe floor. Net {_inr(h['net'])}. "
+                      f"It stays listed until the sale is recorded: python portfolio_manager.py remove --ticker {h['t']}", "x"))
         elif c == "HARVEST":
             Q.append((1, "Harvest half", h["t"], f"{h['prog']:.0f}% of target met. Sell 50%, trail a stop under the rest. Locks about {_inr(h['net'] / 2)} net.", "a"))
         elif c == "DEFEND" and "TRIM" in u:
@@ -303,6 +307,9 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
             F.append(f"{h['t']} carries conflicting labels: ledger “{h['led'].replace('_', ' ').title()}”, directive “{h['dirv'].replace('🎯 ', '')}”, push alert “{ex.get(h['t'], 'none')}”. The directive is treated as the source of truth.")
         if "ACCUM" in u and 0 < h["cush"] < WATCH_CUSHION_PCT:
             F.append(f"{h['t']} is rated an add but sits only {h['cush']:.1f}% above its safe floor. Add and stop signals disagree.")
+    for t, v in ex.items():
+        if _category(v) == "EXIT" and t not in listed and t not in {h["t"] for h in H}:
+            Q.append((0, "Exit", t, "Exit call raised by the engine.", "x"))
     if watch:
         Q.append((4, "Watch", ", ".join(watch), f"Within {WATCH_CUSHION_PCT:.0f}% of safe floors. No action unless one breaks.", "w"))
     hold: List[str] = []

@@ -73,6 +73,7 @@ def _run_phase_execute_and_render(
         live_vix_val=live_vix_val,
         options_greeks_engine=options_greeks_engine,
         feedback_loop=feedback_loop,
+        mcp_data=mcp_data,
     )
 
     live_pcr_oi, live_pcr_vol, live_max_pain, bn_pcr_oi, bn_max_pain, bn_net_gex_cr, snapshot_dict = _mdr._run_phase_oi_and_snapshot(
