@@ -28,6 +28,7 @@ from enum import Enum
 from typing import Dict, List, Optional, Any, Tuple
 import numpy as np
 from exchange_specs import current_lot_size
+from exchange_specs import option_status, roll_trigger_level
 from directive_presenter import present_stock_directive
 from options_greeks import find_leg_greeks
 import pandas as pd
@@ -502,24 +503,18 @@ class CanonicalReportAssembler:
                 if m_st:
                     strike = float(m_st.group(1).replace(',', ''))
             underlying = "BANKNIFTY" if "BANK" in name.upper() else "NIFTY"
-            buf_pts = 350.0 if underlying == "BANKNIFTY" else 125.0
-            barrier_str = (
-                f"Roll if Spot ≥ ₹{strike - buf_pts:,.0f} / Δ≥0.35"
-                if opt_type == "CE"
-                else f"Roll if Spot ≤ ₹{strike + buf_pts:,.0f} / Δ≥0.35"
-            )
+            barrier = roll_trigger_level(underlying, strike, opt_type)
+            barrier_str = f"Roll if Spot {'≥' if opt_type == 'CE' else '≤'} ₹{barrier:,.0f} / Δ≥0.35"
 
             if exp_raw <= today_iso and is_expiry_window:
                 leg_badge = "⏰ EXPIRY_SETTLE"
-            elif tot_decay >= 60.0 or (margin > 0 and (net_pnl / margin * 100.0) >= 4.0):
+            elif (status := option_status(tot_decay, net_pnl, margin, is_new_entry)) == "HARVEST_READY":
                 leg_badge = "🟠 HARVEST_READY"
                 has_harvest_ready = True
-            elif is_new_entry:
+            elif status == "NEW_ENTRY":
                 leg_badge = f"🟢 NEW_ENTRY ({entry_badge_ts})" if entry_badge_ts else "🟢 NEW_ENTRY"
-            elif tot_decay >= 0.0:
-                leg_badge = "🟢 HOLD_DECAY"
             else:
-                leg_badge = "🟡 WATCH_DEFENSE"
+                leg_badge = f"{'🟢' if status == 'HOLD_DECAY' else '🟡'} {status}"
 
             total_margin += margin
             total_gross += gross_pnl

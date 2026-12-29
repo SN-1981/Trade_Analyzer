@@ -219,13 +219,20 @@ def _hist_load(path: Optional[str]) -> Dict[str, Any]:
     return {}
 
 
+def _leg_key(hist: Dict[str, Any], contract: str, expiry: str, entry: float) -> str:
+    base = f"{contract}|{expiry}"
+    seen = hist.get(base, {}).get("px", entry)
+    return base if abs(seen - entry) < 0.005 else f"{base}|{entry:.2f}"
+
+
 def _hist_update(hist: Dict[str, Any], D: Dict[str, Any]) -> None:
     for r in D["opt"]:
         try:
-            ltp = _num(r[5].split("→")[1])
-        except IndexError:
+            en, ltp = [_num(x) for x in r[5].split("→")]
+        except ValueError:
             continue
-        e = hist.setdefault(f"{r[0]}|{r[1]}", {"ent": r[2], "obs": []})
+        e = hist.setdefault(_leg_key(hist, r[0], r[1], en), {"ent": r[2], "obs": []})
+        e.setdefault("px", en)
         obs = [o for o in e["obs"] if (o[0], o[1]) != tuple(D["dt"])]
         obs.append([D["dt"][0], D["dt"][1], ltp, D["time"]])
         e["obs"] = sorted(obs)[-400:]
@@ -283,7 +290,9 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
     watch: List[str] = []
     for h in H:
         c, u, fl = _category(h["dirv"]), h["dirv"].upper(), D["floor"].get(h["t"])
-        if c == "HARVEST":
+        if c == "EXIT":
+            Q.append((0, "Exit", h["t"], f"Engine directive is EXIT. {h['cush']:.1f}% from its safe floor. Net {_inr(h['net'])}.", "x"))
+        elif c == "HARVEST":
             Q.append((1, "Harvest half", h["t"], f"{h['prog']:.0f}% of target met. Sell 50%, trail a stop under the rest. Locks about {_inr(h['net'] / 2)} net.", "a"))
         elif c == "DEFEND" and "TRIM" in u:
             Q.append((2, "Trim / stop", h["t"], f"{h['cush']:.1f}% above its floor" + (f" of ₹{fl[0]:,.2f} (₹{fl[1]:,.2f} buffer)" if fl else "") + ". Exit on breach.", "x"))
@@ -291,7 +300,7 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
             watch.append(f"{h['t']} {h['cush']:.1f}%")
         cats = {_category(h["led"]), c} | ({_category(ex[h["t"]])} if h["t"] in ex else set())
         if len(cats - {"DEFEND"}) > 1 and cats != {"HOLD", "DEFEND"}:
-            F.append(f"{h['t']} carries conflicting labels: ledger “{h['led']}”, directive “{h['dirv'].replace('🎯 ', '')}”, push alert “{ex.get(h['t'], 'none')}”. The directive is treated as the source of truth.")
+            F.append(f"{h['t']} carries conflicting labels: ledger “{h['led'].replace('_', ' ').title()}”, directive “{h['dirv'].replace('🎯 ', '')}”, push alert “{ex.get(h['t'], 'none')}”. The directive is treated as the source of truth.")
         if "ACCUM" in u and 0 < h["cush"] < WATCH_CUSHION_PCT:
             F.append(f"{h['t']} is rated an add but sits only {h['cush']:.1f}% above its safe floor. Add and stop signals disagree.")
     if watch:
@@ -308,6 +317,9 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
             Q.append((3, "Defend", r[0], "Under pressure. Roll if " + (tg.group(1) if tg else "trigger hit") + ".", "w"))
         else:
             hold.append(f"{r[0]} ({trig.group(1)}₹{trig.group(2)})" if trig else r[0])
+    # A leg named by an engine directive is not also listed as a plain Hold.
+    named = {d[0] for d in D["dirs"]}
+    hold = [x for x in hold if x.split(" (")[0] not in named]
     if hold:
         Q.append((5, "Hold", f"{len(hold)} option leg{'s' if len(hold) != 1 else ''}", "No roll needed. Roll triggers: " + ", ".join(hold) + ".", "h"))
     seen: Dict[str, set] = {}
@@ -346,6 +358,14 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
                 a, b = _num(r[5].split("→")[1]), _num(o[5].split("→")[1])
                 if a and b > 2 * a:
                     F.append(f"{o[0]} ({o[1]}) is quoted at ₹{b:,.2f} in the live book but ₹{a:,.2f} in the paper tracker at the same time. One of the two prices is for a different expiry; premium and theta may be overstated.")
+    left = 0.0
+    for r in D["opt"]:
+        try:
+            left += _num(r[5].split("→")[1]) * _num(r[4])
+        except IndexError:
+            continue
+    if left > 0 and D["theta"] > left:
+        F.append(f"Theta reads {_inr(D['theta'])}/day but only ₹{left:,.0f} of premium is left to decay. Treat theta as overstated.")
     if D["vixp"] == 0:
         F.append("India VIX percentile reads 0.0%. With a short history this is not meaningful; treat volatility context as unavailable.")
     if "+₹0/day" in D["T"] and D["theta"] > 0:
@@ -402,7 +422,8 @@ def _ladder(name: str, spot: float, lo: float, hi: float) -> str:
     p = min(100.0, max(0.0, (spot - lo) / (hi - lo) * 100.0)) if hi > lo else 50.0
     a, b = max(1, int(p)), max(1, 100 - int(p))
     return (f'<div style="margin:14px 0 4px;font-size:13px;"><b>{_E(name)}: {spot:,.0f}</b> '
-            f'<span style="color:{_MUT};">{(spot / lo - 1) * 100:.1f}% above put trigger · {(hi / spot - 1) * 100:.1f}% below call trigger</span></div>'
+            f'<span style="color:{_MUT};">{"put trigger breached" if spot <= lo else f"{(spot / lo - 1) * 100:.1f}% above put trigger"} · '
+            f'{"call trigger breached" if spot >= hi else f"{(hi / spot - 1) * 100:.1f}% below call trigger"}</span></div>'
             f'<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
             f'<td width="{a}%" height="12" style="background:#e2e8f0;font-size:1px;">&nbsp;</td><td width="4" style="background:{_INK};font-size:1px;">&nbsp;</td>'
             f'<td width="{b}%" style="background:#e2e8f0;font-size:1px;">&nbsp;</td></tr></table>'
@@ -432,7 +453,7 @@ def _sec_hero(D, P, Q, F, kpis) -> str:
     def delta(k: str):
         a, b = (kpis or {}).get(k), pk.get(k)
         return a - b if isinstance(a, (int, float)) and isinstance(b, (int, float)) else None
-    ds = [delta("heavyweights_net"), delta("swings_net"), delta("options_net")]
+    ds = [delta("heavyweights_net"), delta("swings_net"), delta("options_combined_net" if "options_combined_net" in pk else "options_net")]
     tot = sum(x for x in ds if x is not None) if any(x is not None for x in ds) else None
     cell = lambda lbl, v: (f'<td style="background:#f8fafc;border-radius:6px;padding:8px 10px;font-size:11px;color:{_MUT};">{lbl}'
                            f'<div style="font-size:15px;font-weight:800;font-family:\'JetBrains Mono\',Consolas,monospace;color:{_col(v) if v is not None else _MUT};">{_inr(v) if v is not None else "–"}</div></td>')
@@ -462,6 +483,34 @@ def _sec_hero(D, P, Q, F, kpis) -> str:
             f'<div style="font-size:11px;color:{_MUT};">Tax split: F&amp;O {_inr(ox)}, equity {_inr(eq_tax)}. Net is also after transaction costs.</div>'
             + (f'<div style="margin-top:8px;font-size:11px;color:{_MUT};">Engine push alert: {_E(D["flash"])}</div>' if D["flash"] else "") + pre)
     return _card("Portfolio result", body, f"{_E(D['date'])} · {_E(D['time'])}")
+
+
+def _timing_notes(D) -> List[str]:
+    out: List[str] = []
+    if 0 < D["mn"] < 9 * 60 + 15:
+        out.append("Pre-open: option prices are from the previous close. Act after 9:15 AM on live quotes.")
+    elif D["mn"] >= 15 * 60 + 30:
+        out.append("Market closed: these actions apply to the next session.")
+    soon: Dict[str, int] = {}
+    for r in D["opt"]:
+        try:
+            left = (datetime.strptime(r[1], "%d-%b-%Y").date() - D["day"]).days
+        except (ValueError, TypeError):
+            continue
+        if 0 <= left <= 1:
+            label = f"{'today' if left == 0 else 'tomorrow'} ({r[1]})"
+            soon[label] = soon.get(label, 0) + 1
+    out += [f"{n} open option leg{'s' if n != 1 else ''} expire{'' if n != 1 else 's'} {k}." for k, n in soon.items()]
+    return out
+
+
+def _sec_timing(D) -> str:
+    notes = _timing_notes(D)
+    if not notes:
+        return ""
+    body = "".join(f"<div>{_E(x)}</div>" for x in notes)
+    return (f'<div style="margin:0 0 16px;padding:10px 14px;background:#fef2f2;border-left:4px solid {_NEG};'
+            f'font-size:13px;font-weight:700;">{body}</div>')
 
 
 def _sec_actions(Q) -> str:
@@ -510,7 +559,7 @@ def _sec_state(D) -> str:
         if val:
             kv.append((label, val))
     for n, sg, sk in D["tech"]:
-        A(n + " signal", f"{sg} · skew {sk.replace('_', ' ').lower()}")
+        A(n + " signal", f"{sg} · skew {sk.replace('_', ' ').lower().removeprefix('skew ')}")
     if X["cor"]:
         A("Intraday trend and corridor", f"{X['cor'][0].title()} · corridor {X['cor'][1]} · RSI {X['cor'][2]}")
     if X["breadth"]:
@@ -565,7 +614,7 @@ def _sec_checks(F) -> str:
 def _sec_holdings(D, H) -> str:
     chip = {"HARVEST": ("Harvest ½", "a"), "DEFEND": ("Trim", "x"), "EXIT": ("Exit", "x")}
     rows, hi = [], []
-    for i, h in enumerate(sorted(H, key=lambda h: (_category(h["dirv"]) == "HOLD", -h["score"]))):
+    for i, h in enumerate(sorted(H, key=lambda h: ({"EXIT": 0, "HARVEST": 1, "DEFEND": 1}.get(_category(h["dirv"]), 2), -h["score"]))):
         c = _category(h["dirv"])
         lab, kind = chip.get(c, ("Add", "a") if "ACCUM" in h["dirv"].upper() else ("Hold", "h"))
         if c == "DEFEND" and "TRIM" not in h["dirv"].upper():
@@ -573,11 +622,11 @@ def _sec_holdings(D, H) -> str:
         if c != "HOLD":
             hi.append(i)
         rows.append([f'<b>{_E(h["t"])}</b>{_small(_E(h["sub"]))}', f'{h["days"]}d', _c(h["ret"], _pc(h["ret"])), _c(h["net"], _inr(h["net"])),
-                     f'{h["prog"]:.0f}%', f'{h["cush"]:.1f}%', f'{h["score"]:+.0f}', _pill(lab, kind) + _small(_E(h["bucket"].title()))])
+                     f'{h["prog"]:.0f}%', f'{h["cush"]:.1f}%', f'{round(h["score"]) + 0:+d}', _pill(lab, kind) + _small(_E(h["bucket"].title()))])
     n_p, n_s = len(D["pill"]), len(D["swg"])
     return _card(f"All {len(H)} holdings, one rule set",
                  _tbl(["Stock", "Held", "Return", "Net after tax", "To target", "Floor cushion", "Score", "Call"], rows, right=(1, 2, 3, 4, 5, 6), hi=tuple(hi)),
-                 f"{n_p} pillars and {n_s} swings · hover a row for the engine’s rationale")
+                 f"{n_p} pillars and {n_s} swings · exits and risks first")
 
 
 def _sec_options(D, hist) -> str:
@@ -596,7 +645,7 @@ def _sec_options(D, hist) -> str:
             en, lt = [_num(x) for x in r[5].split("→")]
         except ValueError:
             continue
-        bs = _day_base(hist, f"{r[0]}|{r[1]}", D, en)
+        bs = _day_base(hist, _leg_key(hist, r[0], r[1], en), D, en)
         tg = re.search(r"Roll if (.*?)\)", r[11])
         st = re.search(r"[A-Z][A-Z_]{3,}", r[11])
         net = _num(r[10])
@@ -618,8 +667,9 @@ def _sec_options(D, hist) -> str:
                 closed = datetime.strptime(r[8][:16], "%Y-%m-%d %H:%M").strftime("%d-%b %H:%M")
             except (ValueError, IndexError):
                 continue
-            e = hist.get(f"{r[0]}|{r[1]}")
-            bs = _day_base(hist, f"{r[0]}|{r[1]}", D, en)
+            key = _leg_key(hist, r[0], r[1], en)
+            e = hist.get(key)
+            bs = _day_base(hist, key, D, en)
             net = _num(r[6])
             crow.append([f"<b>{_E(r[0])}</b>{_small(_E(f'{r[1]} · {r[2]} qty'))}", _E(e["ent"]) if e else "–", closed, _E(r[3]),
                          dcell(((bs[0] - ex) / bs[0] * 100) if bs and bs[0] else 0.0, bs[1]) if bs else "–",
@@ -687,7 +737,7 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
         Q, F = build_actions(D, P, H)
         banks = frozenset((kpis or {}).get("bank_tickers") or DEFAULT_BANKS)
         parts = []
-        for fn, args in ((_sec_hero, (D, P, Q, F, kpis)), (_sec_actions, (Q,)), (_sec_together, (D, H, banks)), (_sec_state, (D,)),
+        for fn, args in ((_sec_timing, (D,)), (_sec_hero, (D, P, Q, F, kpis)), (_sec_actions, (Q,)), (_sec_together, (D, H, banks)), (_sec_state, (D,)),
                          (_sec_checks, (F,)), (_sec_holdings, (D, H)), (_sec_options, (D, hist))):
             try:
                 parts.append(fn(*args))

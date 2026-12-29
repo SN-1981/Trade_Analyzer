@@ -218,7 +218,7 @@ def _run_phase_render_and_dispatch(
     bn_change_str, bn_open_str = bn_g["change_str"], bn_g["open_str"]
 
     opt_net_delta = portfolio_greeks.get("net_delta", 0.0) if portfolio_greeks else 0.0
-    opt_daily_theta = portfolio_greeks.get("total_daily_theta", 0.0) if portfolio_greeks else 0.0
+    opt_daily_theta = portfolio_greeks.get("total_theta_daily_inr", 0.0) if portfolio_greeks else 0.0
     tot_realized_net = opt_sum.get("total_realized_net", 0.0)
     # SA-03: cumulative/MTD realized ledger alongside the session figure.
     try:
@@ -269,6 +269,12 @@ def _run_phase_render_and_dispatch(
         "realized_cumulative_trades": _real_summary.get("cumulative_trade_count", 0),
         "realized_swings": _mdr.portfolio.get_realized_swing_trades(current_date_str),
         "options_tax": opt_sum.get("total_tax", 0.0),
+        # Open + booked F&O for the session, as printed in the full report.
+        "options_combined_gross": opt_sum.get("combined_fno_gross", 0.0),
+        "options_combined_tax": opt_sum.get("combined_fno_tax", 0.0),
+        "options_combined_net": opt_sum.get("combined_fno_net", 0.0),
+        "realized_fno_net": opt_sum.get("total_realized_net", 0.0),
+        "realized_options_trades": _mdr.portfolio.get_realized_options_trades(current_date_str),
         "options_roi": f"{opt_sum.get('net_roi_pct', 0.0):+.2f}%",
         "options_detail": options_detail_str,
         "swings_net": swing_sum.get("total_net", 0.0),

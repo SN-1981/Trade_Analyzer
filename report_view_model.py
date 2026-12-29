@@ -11,6 +11,7 @@ interval KPIs (caller falls back to markdown parsing). Stdlib only.
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -18,14 +19,7 @@ import logging
 
 _log = logging.getLogger("sutrana.report_view_model")
 
-# SA-43: roll thresholds from shared config (exchange_specs)
-try:
-    from exchange_specs import roll_threshold_nifty as _rtn, roll_threshold_banknifty as _rtnbn  # type: ignore
-except ImportError:  # pragma: no cover - legacy baseline
-    _rtn = 125.0   # default: 125-point Nifty buffer
-    _rtnbn = 350.0  # default: 350-point BN buffer
-roll_threshold_nifty = _rtn  # noqa: F811 re-assign after try/except
-roll_threshold_banknifty = _rtnbn  # noqa: F811 re-assign after try/except
+from exchange_specs import option_status, roll_trigger_level
 
 from ist_clock import now_ist  # sweep: single IST clock
 
@@ -37,6 +31,11 @@ def _f(v: Any, default: float = 0.0) -> float:
         return float(v)
     except (TypeError, ValueError):
         return default
+
+
+def _f_pct(v: Any) -> float:
+    """ROI values arrive as formatted text ('+3.45%'); float() alone reads them as 0."""
+    return _f(v.replace("%", "").replace(",", "") if isinstance(v, str) else v)
 
 
 def _inr(v: float) -> str:
@@ -75,15 +74,14 @@ def _days_active(asset: Dict[str, Any]) -> int:
         return 0
 
 
-def _roll_trigger_text(spot: float, opt_type: str) -> str:
-    # SA-43: roll thresholds from shared exchange_specs config (not hard-coded).
-    nifty_thresh = roll_threshold_nifty  # e.g. 125.0
-    bn_thresh = roll_threshold_banknifty  # e.g. 350.0
-    if opt_type == "CE" and spot > 0:
-        return f"Roll if Spot ≥ ₹{spot + nifty_thresh:,.0f} / Δ≥0.35)"
-    if opt_type == "PE" and spot > 0:
-        return f"Roll if Spot ≤ ₹{spot - nifty_thresh:,.0f} / Δ≥0.35)"
-    return "Roll if Spot ≥ ₹0 / Δ≥0.35)"
+def _roll_trigger_text(name: str, strike: float, opt_type: str) -> str:
+    if strike <= 0:
+        m = re.search(r"(\d[\d,]+)\s*(?:CE|PE)", name.upper())
+        strike = _f(m.group(1).replace(",", "")) if m else 0.0
+    if strike <= 0:
+        return "Roll trigger unavailable)"
+    sign = "≥" if opt_type == "CE" else "≤"
+    return f"Roll if Spot {sign} ₹{roll_trigger_level(name, strike, opt_type):,.0f} / Δ≥0.35)"
 
 
 def _option_badge(leg: Dict[str, Any], greek: Optional[Dict[str, Any]]) -> str:
@@ -98,14 +96,11 @@ def _option_badge(leg: Dict[str, Any], greek: Optional[Dict[str, Any]]) -> str:
     margin = _f(leg.get("min_margin_inr") or leg.get("margin"))
     tot_decay = ((entry - curr) / entry) * 100.0 if entry > 0 else 0.0
     net_pnl = (entry - curr) * _f(leg.get("lot_qty"), 1.0)
-    spot = _f(greek.get("spot_ref")) if greek else 0.0
     opt_type = str(leg.get("option_type") or ("CE" if "CE" in str(leg.get("name") or "").upper() else "PE")).upper()
-    trig = _roll_trigger_text(spot, opt_type)
-    if tot_decay >= 60.0 or (margin > 0 and net_pnl >= 0 and (net_pnl / margin * 100.0) >= 4.0):
-        return f"🟠 HARVEST_READY ({trig}"
-    if str(leg.get("status", "ACTIVE")).upper() == "ACTIVE":
-        return f"🟢 HOLD_DECAY ({trig}"
-    return f"🟡 WATCH_DEFENSE ({trig}"
+    trig = _roll_trigger_text(str(leg.get("name") or ""), _f(leg.get("strike_price")), opt_type)
+    status = option_status(tot_decay, net_pnl, margin)
+    icon = {"HARVEST_READY": "🟠", "HOLD_DECAY": "🟢"}.get(status, "🟡")
+    return f"{icon} {status} ({trig}"
 
 
 def _greek_row(leg: Dict[str, Any], greek: Optional[Dict[str, Any]]) -> List[str]:
@@ -151,13 +146,18 @@ def build_view_model(kpis: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
             return greek_by_key.get(key) or greek_by_key.get((key[0], ""))
 
         opt_rows: List[List[str]] = []
+        # The engine does not store tax on the leg: apportion the book's tax over
+        # the winning legs, the same way the full report does.
+        _leg_gross = lambda l: (_f(l.get("entry_prem")) - _f(l.get("curr_prem"), _f(l.get("entry_prem")))) * int(_f(l.get("lot_qty")) or 0)
+        pos_gross = sum(max(0.0, _leg_gross(l)) for l in legs)
+        book_tax = _f(kpis.get("options_tax"))
         for leg in legs:
             entry, prev = _f(leg.get("entry_prem")), _f(leg.get("prev_prem"))
             curr = _f(leg.get("curr_prem"), entry)
             qty = int(_f(leg.get("lot_qty")) or 0)
             margin = _f(leg.get("min_margin_inr") or leg.get("margin"))
             gross = (entry - curr) * qty
-            tax = _f(leg.get("tax"))
+            tax = round(book_tax * gross / pos_gross, 2) if gross > 0 and pos_gross > 0 and book_tax > 0 else 0.0
             opt_rows.append([
                 str(leg.get("name") or ""),
                 _expiry_disp(str(leg.get("expiry_date") or "")),
@@ -193,11 +193,13 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
 
     closed_src = [t for t in (kpis.get("realized_options_trades") or []) if isinstance(t, dict)]
     closed_rows: List[List[str]] = []
+    closed_pos = sum(max(0.0, _f(t.get("gross_pnl"))) for t in closed_src)
+    closed_tax = _f(kpis.get("options_combined_tax")) - _f(kpis.get("options_tax")) if "options_combined_tax" in kpis else 0.0
     for t in closed_src:
         entry, exitp = _f(t.get("entry_prem")), _f(t.get("exit_prem"))
         qty = int(_f(t.get("lot_qty")) or 0)
         gross = _f(t.get("gross_pnl"), (entry - exitp) * qty)
-        tax = _f(t.get("fno_tax") or t.get("tax"))
+        tax = round(closed_tax * gross / closed_pos, 2) if gross > 0 and closed_pos > 0 and closed_tax > 0 else 0.0
         reason = str(t.get("close_reason") or "")
         badge = f"🔄 ROLLED_OUT ({reason})" if "ROLL" in reason.upper() else f"🔴 EXIT ({reason})"
         closed_rows.append([
@@ -211,7 +213,7 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
     closed_total_row = [
         f"SESSION CLOSED TOTAL ({len(closed_rows)} Legs)", "—", "—", "—",
         _inr(sum(_f(t.get("gross_pnl")) for t in closed_src)),
-        _inr(sum(_f(t.get("fno_tax") or t.get("tax")) for t in closed_src)),
+        _inr(closed_tax),
         _inr(sum(_f(t.get("net_pnl")) for t in closed_src)),
         "NET_OF_LOSS_TAX_31.2%", "—",
     ]
@@ -236,7 +238,7 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
         ])
     hv_total = [
         "TOTAL / INDEX PILLARS", "—", "—", "—", "—", "—",
-        _pct(_f(kpis.get("heavyweights_roi"))), _price(_f(kpis.get("heavyweights_capital"))),
+        _pct(_f_pct(kpis.get("heavyweights_roi"))), _price(_f(kpis.get("heavyweights_capital"))),
         _inr(_f(kpis.get("heavyweights_gross"))), _inr(_f(kpis.get("heavyweights_tax"))),
         _inr(_f(kpis.get("heavyweights_net"))), "—", "—", "CORE_HOLD",
     ]
@@ -264,7 +266,7 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
         "TOTAL / SWING EQUITIES", "—", "—", _price(_f(kpis.get("swings_capital"))),
         "—", "—", "—", "—", "—",
         _inr(_f(kpis.get("swings_gross"))), _inr(_f(kpis.get("swings_tax"))),
-        _inr(_f(kpis.get("swings_net"))), _pct(_f(kpis.get("swings_roi"))), "ACTIVE_SWINGS",
+        _inr(_f(kpis.get("swings_net"))), _pct(_f_pct(kpis.get("swings_roi"))), "ACTIVE_SWINGS",
     ]
 
 
@@ -313,6 +315,17 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
     cap = _f(kpis.get("portfolio_total_capital"))
     net = _f(kpis.get("portfolio_total_net"))
 
+    # Older JSON has no combined keys: keep the previous open-legs figures, and leave
+    # the closed-trade totals to the markdown parse instead of overwriting them with 0.
+    combined = kpis.get("options_combined_net")
+    has = combined is not None
+    fno = _f(combined) if has else opt_net
+    total_net = net + (_f(combined) - opt_net) if has else net
+    if has:
+        closed_total_row[4] = _inr(_f(kpis.get("options_combined_gross")) - _f(kpis.get("options_gross")))
+        closed_total_row[5] = _inr(_f(kpis.get("options_combined_tax")) - _f(kpis.get("options_tax")))
+        closed_total_row[6] = _inr(_f(kpis.get("realized_fno_net")))
+
     return {
         "T": "",
         "time": str(kpis.get("timestamp") or ""),
@@ -323,11 +336,11 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
         "nifty": (_f(kpis.get("nifty_spot")), _f(kpis.get("nifty_change"))),
         "bank": (_f(kpis.get("banknifty_spot")), _f(kpis.get("banknifty_change"))),
         "flash": str(kpis.get("push_alert") or ""),
-        "net": net, "roi": (net / cap * 100.0 if cap > 0 else 0.0), "cap": cap,
-        "gross": _f(kpis.get("heavyweights_gross")) + _f(kpis.get("swings_gross")) + _f(kpis.get("options_gross")),
-        "tax": _f(kpis.get("heavyweights_tax")) + _f(kpis.get("swings_tax")) + _f(kpis.get("options_tax")),
+        "net": total_net, "roi": (total_net / cap * 100.0 if cap > 0 else 0.0), "cap": cap,
+        "gross": _f(kpis.get("heavyweights_gross")) + _f(kpis.get("swings_gross")) + _f(kpis.get("options_combined_gross" if has else "options_gross")),
+        "tax": _f(kpis.get("heavyweights_tax")) + _f(kpis.get("swings_tax")) + _f(kpis.get("options_combined_tax" if has else "options_tax")),
         "pil": _f(kpis.get("heavyweights_net")), "sw": _f(kpis.get("swings_net")),
-        "fno": opt_net, "fno_open": opt_net, "fno_real": _f(kpis.get("realized_fno_net")),
+        "fno": fno, "fno_open": opt_net, "fno_real": _f(kpis.get("realized_fno_net")),
         "dn": _f(greeks_root.get("notional_delta_inr")),
         "theta": _f(greeks_root.get("total_theta_daily_inr")), "sl1": 0.0,
         "vix": _f(macro.get("india_vix") if macro.get("india_vix") is not None else vc.get("india_vix")),
@@ -337,7 +350,7 @@ def _build_rest(kpis, legs, _greek_for, opt_rows, opt_rows_total, opt_net):
         "regime": str((fb.get("composite_regime") or {}).get("regime") or "n/a"),
         "pre": None, "floor": {},
         "opt": opt_rows, "closed": closed_rows, "pill": hv_rows, "swg": sw_rows,
-        "pt": hv_total, "st": sw_total, "ot": opt_rows_total, "ct": closed_total_row,
+        "pt": hv_total, "st": sw_total, "ot": opt_rows_total, "ct": closed_total_row if has else [],
         "mat": mat, "act": [], "paper": paper_rows,
         "greek": {r[0]: r for r in (_greek_row(l, _greek_for(l)) for l in legs)},
         "stress": {}, "spct": {}, "dirs": dirs, "tech": [],

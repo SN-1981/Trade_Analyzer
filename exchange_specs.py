@@ -50,6 +50,25 @@ _ALIASES = {
 _WEEKLY_UNDERLYINGS = {"NIFTY"}          # only Nifty 50 has weekly contracts on NSE
 
 
+def roll_buffer_pts(underlying: str) -> float:
+    return 350.0 if "BANK" in underlying.upper() else 125.0
+
+
+def roll_trigger_level(underlying: str, strike: float, opt_type: str) -> float:
+    """Spot level that calls for a roll. Anchored to the strike, so it does not move with spot."""
+    buf = roll_buffer_pts(underlying)
+    return strike - buf if opt_type == "CE" else strike + buf
+
+
+def option_status(total_decay_pct: float, net_pnl: float, margin: float, is_new: bool = False) -> str:
+    """Single badge rule shared by the full and one-minute reports (expiry is handled by the caller)."""
+    if total_decay_pct >= 60.0 or (margin > 0 and (net_pnl / margin * 100.0) >= 4.0):
+        return "HARVEST_READY"
+    if is_new:
+        return "NEW_ENTRY"
+    return "HOLD_DECAY" if total_decay_pct >= 0.0 else "WATCH_DEFENSE"
+
+
 def _d(x: DateLike) -> date:
     return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
 
