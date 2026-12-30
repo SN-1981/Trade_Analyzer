@@ -180,6 +180,7 @@ def parse_report(md: str, extra_text: str = "", title: str = "", session_date: s
     D["pt"], D["st"], D["ot"], D["ct"] = totals(p_rows), totals(s_rows), totals(o_rows), totals(c_rows)
     D["mat"] = {r[0]: r for r in pick("Ticker", "Type")}
     D["act"], D["paper"] = pick("Instrument", "Action"), pick("Contract", "Horizon")
+    D["fwd"] = pick("Horizon", "Expiry (DTE)")
     D["greek"] = {r[0]: r for r in pick("Contract", "Strike") if not r[0].startswith("TOTAL")}
     D["stress"] = {r[0].replace("−", "-"): _num(r[1]) for r in pick("Scenario", "Est.")}
     D["spct"] = {r[0].replace("−", "-"): r[2] for r in pick("Scenario", "Est.") if len(r) > 2}
@@ -337,7 +338,7 @@ def build_actions(D: Dict[str, Any], P: Optional[Dict[str, Any]], H: List[Dict[s
         trig = re.search(r"Spot ([≤≥]) ₹([\d,]+)", r[11])
         if "HARVEST" in st:
             Q.append((1, "Harvest", r[0], f"{r[7]} of premium captured. Book it and roll closer.", "a"))
-        elif "DEFENSE" in st or st.startswith("ROLL"):
+        elif ("DEFENSE" in st and st != "WATCH_DEFENSE") or st.startswith("ROLL"):
             Q.append((3, "Defend", r[0], "Under pressure. Roll if " + (tg.group(1) if tg else "trigger hit") + ".", "w"))
         else:
             hold.append(f"{r[0]} ({trig.group(1)}₹{trig.group(2)})" if trig else r[0])
@@ -781,10 +782,11 @@ def _kv_rows(rows: List[Tuple[str, float]]) -> str:
 
 
 def _sec_money(D, kpis) -> str:
+    from report_brief import since_last as rb_since
     rows = [("Pillars", D["pil"]), ("Swings", D["sw"]), ("Options today", D["fno"])] + _ledger(kpis)
     body = (f'<div style="font-size:34px;font-weight:800;color:{_col(D["net"])};">{_inr(D["net"])}</div>'
             f'<div style="font-size:12px;color:{_MUT};margin-bottom:8px;">Net after tax and costs · {_pc(D["roi"], 2)} on ₹{D["cap"] / 1e5:.1f} L</div>'
-            + _kv_rows(rows))
+            + _kv_rows(rows) + rb_since(kpis))
     return _card("Money", body)
 
 
@@ -870,6 +872,11 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
         else:
             # No VM available — keep fully markdown-parsed report
             pass
+        assets = ((kpis or {}).get("heavyweights") or []) + ((kpis or {}).get("swing_assets") or [])
+        if _vm is not None and not any("tax" in a for a in assets):
+            md_rows = parse_report(md, extra_text, title, session_date, push_text)
+            for _k in ("pill", "swg"):
+                D[_k] = md_rows[_k] or D[_k]
         for key, sk, ck in (("nifty", "nifty_spot", "nifty_change"), ("bank", "banknifty_spot", "banknifty_change")):
             if not D[key][0] and kpis and kpis.get(sk):
                 D[key] = (float(kpis[sk]), _num(kpis.get(ck, 0)))
@@ -887,11 +894,15 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
                 P["day"] = datetime.strptime(pd.group(), "%d-%B-%Y").date()
             except ValueError:
                 pass
+        import report_brief as rb  # imports helpers from this module
+        advice = rb.split_advisories(D, kpis)
         Q, F = build_actions(D, P, H)
         top: List[str] = []
         if brief:
-            for fn, args in ((_sec_market, (D, kpis)), (_sec_timing, (D,)), (_sec_money, (D, kpis)),
-                             (_sec_do_now, (D, Q, hist)), (_sec_moves, (D, H))):
+            for fn, args in ((_sec_market, (D, kpis)), (rb.headline, (D, Q)), (_sec_timing, (D,)),
+                             (_sec_do_now, (D, Q, hist)), (_sec_money, (D, kpis)), (rb.levels, (D, kpis)),
+                             (rb.watch_stocks, (D, H, kpis)), (rb.market_read, (D, kpis, advice)),
+                             (_sec_moves, (D, H)), (rb.next_entries, (D,))):
                 try:
                     top.append(fn(*args))
                 except Exception:
