@@ -63,3 +63,9 @@ def pytest_runtest_makereport(item, call):
                 f"or fix the fixture dependency instead."
             )
 
+
+
+@pytest.fixture(autouse=True)
+def _no_same_day_rule(monkeypatch):
+    """Older tests roll on the live calendar; the expiry-day rule has its own test."""
+    monkeypatch.setenv("SUTRANA_NO_SAME_DAY_LEGS", "false")

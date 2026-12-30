@@ -1774,6 +1774,18 @@ class PortfolioManager:
                 _logger.debug("can_roll_wing timestamp parse skipped: %s", _e)
         return True, "ALLOWED"
 
+    @staticmethod
+    def entry_block_reason(premium: float, expiry: str) -> Optional[str]:
+        """Why a new short leg should not be opened, or None if it may be."""
+        floor = float(os.getenv("SUTRANA_MIN_CREDIT", "10"))
+        if float(premium) < floor:
+            return f"premium Rs {float(premium):.2f} is below the Rs {floor:.0f} minimum"
+        now = now_ist()
+        same_day_rule = os.getenv("SUTRANA_NO_SAME_DAY_LEGS", "true").strip().lower() not in ("0", "false", "no", "off")
+        if same_day_rule and str(expiry)[:10] == now.strftime("%Y-%m-%d") and (now.hour, now.minute) > (9, 35):
+            return "contract expires today and the calibration window has passed"
+        return None
+
     def exit_option_leg(self, leg_name: str, reason: str = "EXIT_CLOSED") -> bool:
         """Close one short leg at its current premium without opening a replacement."""
         now = now_ist()
@@ -2013,7 +2025,19 @@ class PortfolioManager:
                 resolved_pairs.add(("BANKNIFTY", "PE"))
                 new_legs.append((f"Bank Nifty {int(c_bnpe['strike']):,} PE", bn_pe_lot, bn_pe_prem, bn_pe_prem, bn_pe_prem, 90000.0, "ACTIVE", "ACTIVE", now_str, "BANKNIFTY", c_bnpe["expiry"], c_bnpe["strike"], "PE", 1, bn_pe_lot, c_bnpe.get("instrument_id", "")))
 
-        if not new_legs:
+        # Never open a leg for too little credit. A single-wing call (defence, harvest,
+        # ITM repair) still closes the old leg; a full re-centring leaves it in place.
+        blocked = {}
+        for leg in new_legs:
+            why = self.entry_block_reason(leg[2], leg[10])
+            if why:
+                blocked[(leg[9], leg[12])] = why
+                _logger.warning("[NO_NEW_LEG] %s: %s", leg[0], why)
+        new_legs = [l for l in new_legs if (l[9], l[12]) not in blocked]
+        close_only = set(blocked) if target_underlying and option_types else set()
+        resolved_pairs = (resolved_pairs - set(blocked)) | close_only
+
+        if not new_legs and not close_only:
             return self.get_options_legs()
 
         def _run(c: sqlite3.Connection):
@@ -2043,7 +2067,11 @@ class PortfolioManager:
                 curr_p = float(leg.get("curr_prem", ent_p))
                 self._insert_realized_option_row(
                     cur, l_name, u_lying, opt_t, k_strike, l_qty,
-                    ent_p, curr_p, close_reason_override or "ROLLED_CLOSED", now_str, session_d,
+                    ent_p, curr_p,
+                    "EXIT_CLOSED" if (str(u_lying).upper(), str(opt_t).upper()) in close_only
+                    else close_reason_override
+                    or ("ROLLED_CLOSED" if target_underlying and option_types else "ROLLED_CALIBRATION"),
+                    now_str, session_d,
                     expiry_date=str(leg.get("expiry_date") or "")[:10],
                 )
 
@@ -2282,6 +2310,10 @@ class PortfolioManager:
                     _logger.debug("roll_profitable_put_wing live quote skipped: %s", _e)
             if new_prem is None:
                 return _roll_aborted(f"live quote unavailable for {inst_id}; refusing theoretical/hardcoded entry premium")
+
+            blocked_why = self.entry_block_reason(new_prem, intended_expiry)
+            if blocked_why:
+                return None  # old leg stays; the harvest step can book it without a replacement
 
             # 1. Record realized trade with incremental cross-trade set-off
             gross_pnl, _chg, fno_tax, net_pnl = self._insert_realized_option_row(

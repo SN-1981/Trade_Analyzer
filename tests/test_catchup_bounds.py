@@ -492,8 +492,9 @@ def test_stock_derivatives_enrichment_deadline_cap(monkeypatch):
     """Per-ticker chain enrichment must stop once the deadline passes
     (the py-spy wedge site: fetch_stock_futures_derivatives:1249)."""
     import kite_mcp_server as kms
+    # Answer whatever futures symbol is asked for, so the test does not expire with a contract month.
     monkeypatch.setattr(kms, "_query_kite_remote_mcp_raw",
-                        lambda *a, **k: {"NFO:RELIANCE26DECFUT": {"last_price": 1400.0, "oi": 100.0}})
+                        lambda mode, ids, **k: {i: {"last_price": 1400.0, "oi": 100.0} for i in ids})
     def _chain(*a, **k):
         # First call = expiry discovery (allowed); per-ticker enrichment
         # calls must be capped by the deadline before reaching here.

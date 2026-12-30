@@ -3073,6 +3073,21 @@ def _acquire_runner_lock(lock_path: str) -> None:
     sys.exit(1)
 
 
+def _alert_if_stopped_in_market_hours(cause: str) -> bool:
+    """Tell the user the engine has stopped while the market is open. Never raises."""
+    try:
+        now = get_ist_now()
+        if now.weekday() >= 5 or not (9 * 60 + 15) <= now.hour * 60 + now.minute <= (15 * 60 + 40):
+            return False
+        from trading_automation_engine import dispatch_native_alert
+        dispatch_native_alert(f"Engine stopped at {now:%H:%M} IST ({cause}). Open positions are not being watched.",
+                              title="SuTrAna STOPPED")
+        return True
+    except Exception as exc:  # an alert failure must not block shutdown
+        _logger.warning("stop alert failed: %s", exc)
+        return False
+
+
 def main():
     """V-53: Runtime entrypoint (initializes portfolio DB only when executed, never on import)."""
     # V-63: force UTF-8 on stdout/stderr so ₹/emoji never crash the process
@@ -3165,6 +3180,7 @@ def main():
             return
         _shutdown_requested = True
         log_telemetry("SHUTDOWN_SIGNAL", f"Received signal {signum}, initiating graceful shutdown...", level="WARN")
+        _alert_if_stopped_in_market_hours(f"signal {signum}")
         try:
             _release_runner_lock(lock_path)
         except Exception as e:

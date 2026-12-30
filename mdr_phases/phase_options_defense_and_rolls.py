@@ -23,6 +23,12 @@ def _is_live_session_window(now_ist=None) -> bool:
     return (9 * 60 + 15) <= mins < (15 * 60 + 45)
 
 
+def _set_note(directives: Any, leg: Dict[str, Any], note: str) -> None:
+    for d in directives:
+        if d.get("leg") == leg.get("name") and "HARVEST" not in str(d.get("type")):
+            d["recommendation"] = note
+
+
 def _run_phase_options_defense_and_rolls(
 
     options_legs: List[Dict[str, Any]],
@@ -72,7 +78,17 @@ def _run_phase_options_defense_and_rolls(
             _hep = float(_h_leg.get("entry_prem", 0.0) or 0.0)
             _hcp = float(_h_leg.get("curr_prem", _hep) or _hep)
             if _hot in ("CE", "PE") and _hep > 0 and _hcp <= _hep * (1.0 - _OPT_HARVEST_DECAY_PCT / 100.0):
+                if str(_h_leg.get("expiry_date") or "")[:10] == _mdr.get_ist_now().strftime("%Y-%m-%d"):
+                    # Expiry day: book the profit without a replacement; the roll cap does not apply.
+                    # Very cheap legs are left to expire, since buying back costs more than it saves.
+                    if _hcp >= float(os.getenv("SUTRANA_HARVEST_MIN_BUYBACK", "2")):
+                        if _mdr.portfolio.exit_option_leg(_h_leg.get("name"), "HARVEST_PROFIT_EXPIRY"):
+                            _mdr.log_telemetry("EXPIRY_HARVEST", f"Booked {_h_leg.get('name')} (₹{_hep:.2f} -> ₹{_hcp:.2f}).")
+                            options_legs = _mdr.portfolio.get_options_legs()
+                    continue
                 _h_ok, _h_why = _mdr.portfolio.can_roll_wing(_hu, _hot, hard_stop_breached=False)
+                if not _h_ok:
+                    _mdr.log_telemetry("ANTI_CHURN_HOLD", f"Profit harvest skipped for {_hu} {_hot}: {_h_why}.", level="INFO")
                 if _h_ok:
                     _h_decay = ((_hep - _hcp) / _hep) * 100.0
                     _h_spot = banknifty_spot if _hu == "BANKNIFTY" else nifty_spot
@@ -159,9 +175,7 @@ def _run_phase_options_defense_and_rolls(
                 _act = _decision["action"]
                 _mdr.log_telemetry("ROLL_GATE", f"{_u_norm} {_ot} {_k:.0f}: {_act} - {_decision['reason']}", level="INFO")
                 if _act != "LEGACY":
-                    for _d in directives:
-                        if _d.get("leg") == leg.get("name") and "HARVEST" not in str(_d.get("type")):
-                            _d["recommendation"] = f"{_act} {leg.get('name')}: {_decision['reason']}."
+                    _set_note(directives, leg, f"{_act} {leg.get('name')}: {_decision['reason']}.")
                 if _act == "HOLD":
                     continue
                 if _act == "EXIT":
@@ -171,6 +185,17 @@ def _run_phase_options_defense_and_rolls(
                     continue
 
             _allowed, _reason = _mdr.portfolio.can_roll_wing(_u_norm, _ot, hard_stop_breached=_hard_stop)
+            if not _allowed and _decision and _decision["action"] == "ROLL":
+                # The gate found the leg needs action, so do not leave it open: close it.
+                if _mdr.portfolio.exit_option_leg(leg.get("name")):
+                    options_legs = _mdr.portfolio.get_options_legs()
+                    _rolled_any = True
+                    _note = f"EXIT {leg.get('name')}: roll blocked by {_reason}, so the leg was closed."
+                else:
+                    _note = f"NOT DONE {leg.get('name')}: roll blocked by {_reason} and no price to close it."
+                _mdr.log_telemetry("ROLL_GATE", _note, level="WARN")
+                _set_note(directives, leg, _note)
+                continue
             if _allowed:
                 _esc_tag = " [FEEDBACK_ESCALATION_OVERRIDE]" if _is_escalated else ""
                 _cal_target_exp = None
@@ -204,6 +229,14 @@ def _run_phase_options_defense_and_rolls(
                     strike_override=_override,
                 )
                 _rolled_any = True
+                if _override:
+                    # Report what the book shows, not what was intended.
+                    _same = [l for l in options_legs if str(l.get("option_type", "")).upper() == _ot
+                             and ("BANKNIFTY" if "BANK" in str(l.get("underlying", "")).upper() else "NIFTY") == _u_norm]
+                    if not _same:
+                        _set_note(directives, leg, f"EXIT {leg.get('name')}: closed, no replacement leg was allowed.")
+                    elif any(l.get("name") == leg.get("name") for l in _same):
+                        _set_note(directives, leg, f"NOT DONE {leg.get('name')}: the roll did not execute.")
             else:
                 _mdr.log_telemetry("ANTI_CHURN_HOLD", f"Skipped rolling {_u_norm} {_ot}: {_reason} (Delta {_delta:.2f}, Dist {_dist:+.0f} pts).", level="INFO")
 

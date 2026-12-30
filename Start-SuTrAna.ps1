@@ -65,6 +65,21 @@ if ($LASTEXITCODE -ne 0) {
 switch ($Mode) {
     "test"  { python mobile_desktop_runner.py --test }
     "clean" { python mobile_desktop_runner.py --clean-logs $Days }
-    default { python mobile_desktop_runner.py }
+    default {
+        # Restart after a crash (non-zero exit). A deliberate stop exits 0 and is not restarted.
+        $crashes = @()
+        while ($true) {
+            python mobile_desktop_runner.py
+            if ($LASTEXITCODE -eq 0) { break }
+            $now = Get-Date
+            $crashes = @($crashes | Where-Object { $_ -gt $now.AddHours(-1) }) + $now
+            if ($crashes.Count -gt 5) {
+                Write-Host "ERROR: more than 5 crashes in an hour; not restarting." -ForegroundColor Red
+                break
+            }
+            Write-Host "Runner exited with code $LASTEXITCODE. Restarting in 15 seconds..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 15
+        }
+    }
 }
 exit $LASTEXITCODE
