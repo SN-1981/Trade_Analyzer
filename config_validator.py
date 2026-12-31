@@ -232,7 +232,7 @@ def validate_config() -> Dict[str, Any]:
         log_msg = f"Config validation [{severity.value}]: {key} - {message}"
         if value is not None:
             log_msg += f" (value: {value})"
-        getattr(logger, level)(log_msg)
+        getattr(logger, level)("CONFIG_VALIDATION", log_msg)
 
     errors = [r[1] for r in validator.results if r[0].value == "ERROR"]
     if errors:

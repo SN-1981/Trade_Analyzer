@@ -731,6 +731,35 @@ class InterIntervalFeedbackLoop:
         }
 
     @staticmethod
+    def self_healing_transitions(prior_state: Optional[Dict[str, Any]], current: Dict[str, Any],
+                                 today: str) -> List[str]:
+        """Telemetry lines for what CHANGED in the self-healing state since the previous interval.
+
+        A previous state from another day counts as the default, so a condition still active in the
+        morning is logged once that day. ``current["reasons"]`` itself (report text) is not altered.
+        """
+        prior = prior_state or {}
+        prev = {}
+        if str(prior.get("updated_at", ""))[:10] == today:
+            prev = (prior.get("inter_interval_feedback") or {}).get("self_healing") or {}
+        old_w = float(prev.get("width_scale", 1.15) or 1.15)
+        new_w = float(current.get("width_scale", 1.15) or 1.15)
+        old_e = set(prev.get("escalated_legs") or [])
+        new_e = set(current.get("escalated_legs") or [])
+        reasons = current.get("reasons") or []
+        lines: List[str] = []
+        if old_w != new_w:
+            why = next((r for r in reasons if "width_scale" in r), "")
+            why = why[why.find("("):].rstrip(".") if "(" in why else ""
+            lines.append(f"Dynamic OTM width_scale {old_w:.2f}x -> {new_w:.2f}x {why}".rstrip())
+        for key in sorted(new_e - old_e):
+            why = next((r for r in reasons if f"OVERRIDE on {key}:" in r), f"FEEDBACK_ESCALATION_OVERRIDE on {key}")
+            lines.append(f"off -> on: {why}")
+        for key in sorted(old_e - new_e):
+            lines.append(f"on -> off: FEEDBACK_ESCALATION_OVERRIDE on {key}")
+        return lines
+
+    @staticmethod
     def evaluate_reversal_confluence(
         option_type: str,
         spot: float,

@@ -1398,8 +1398,9 @@ def build_email_subject(
         n_tech = (tech_bundle.get("nifty") or tech_bundle.get("nifty_50") or {}) if tech_bundle else {}
         n_dir = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
         vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
-        vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
-        sub_parts.append(f"Trend: {n_dir} ({vwap_sp:+.2f}%)")
+        vwap_raw = vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0))
+        vwap_txt = f"{float(vwap_raw):+.2f}%" if vwap_raw is not None else "n/a"
+        sub_parts.append(f"Trend: {n_dir} ({vwap_txt})")
 
     if rolling_metrics and n_evals > 0:
         acc_val = rolling_metrics.get("directional_accuracy_7d")

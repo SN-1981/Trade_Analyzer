@@ -594,13 +594,15 @@ def render_intelligence_banner(kpis: Optional[Dict[str, Any]]) -> str:
         n_tech = tech.get("nifty") or tech.get("nifty_50") or {}
         direction = (n_tech.get("regime") or n_tech.get("direction") or "NEUTRAL").replace("_", " ")
         vwap_dict = n_tech.get("vwap") if isinstance(n_tech.get("vwap"), dict) else {}
-        vwap_sp = float(vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0)))
-        rsi = float(n_tech.get("rsi", 50.0))
+        vwap_raw = vwap_dict.get("diff_pct", n_tech.get("vwap_spread_pct", 0.0))
+        vwap_txt = f"{float(vwap_raw):+.2f}%" if vwap_raw is not None else "n/a"
+        rsi_raw = n_tech.get("rsi", 50.0)
+        rsi_txt = f"{float(rsi_raw):.1f}" if rsi_raw is not None else "n/a"
         half_band = (n_spot * 0.006) if isinstance(n_spot, (int, float)) and n_spot > 0 else 150.0
         band_low = n_spot - half_band if isinstance(n_spot, (int, float)) and n_spot > 0 else 0
         band_high = n_spot + half_band if isinstance(n_spot, (int, float)) and n_spot > 0 else 0
-        col1_val = f"{direction} ({vwap_sp:+.2f}%)"
-        col1_sub = f"Corridor: {band_low:,.0f} &ndash; {band_high:,.0f} &bull; RSI {rsi:.1f}"
+        col1_val = f"{direction} ({vwap_txt})"
+        col1_sub = f"Corridor: {band_low:,.0f} &ndash; {band_high:,.0f} &bull; RSI {rsi_txt}"
         col1_color = "#15803d" if "BULL" in direction else ("#b91c1c" if "BEAR" in direction else "#2563eb")
 
     # Cycle / Gann / OLS footer strip (ENH-02 to ENH-09)

@@ -95,6 +95,7 @@ def watch_stocks(D, H, kpis) -> str:
     """The price that matters for each stock that is close to one."""
     k = kpis or {}
     assets = {a.get("ticker"): a for a in (k.get("heavyweights") or []) + (k.get("swing_assets") or [])}
+    interim = (k.get("interim_directives") or {}).get("tickers") or {}
     found: List[Tuple[float, str, float, float, str]] = []
     for h in H:
         a = assets.get(h["t"]) or {}
@@ -105,18 +106,29 @@ def watch_stocks(D, H, kpis) -> str:
         floor = float(a.get("safe_floor") or (D["floor"].get(h["t"]) or (0.0,))[0])
         stop = re.search(r"Stop ₹([\d,.]+)", h["led"])
         line, what = (_num(stop.group(1)), "trailing stop") if stop else (floor, "safe floor")
-        if not line:
+        standing = str(h["t"]).upper() in interim
+        if not line and not standing:
             continue
-        room = (price / line - 1) * 100
-        if stop or room <= WATCH_PCT or _category(h["dirv"]) == "EXIT":
+        room = (price / line - 1) * 100 if line else float("inf")
+        if standing or stop or room <= WATCH_PCT or _category(h["dirv"]) == "EXIT":
             found.append((room, h["t"], price, line, what))
     if not found:
         return ""
     rows = []
-    for room, t, price, line, what in sorted(found)[:8]:
+    ranked = sorted(found)
+    # The 8 closest to their line, plus any with a standing EXIT/TRIM from an earlier day.
+    shown = ranked[:8] + [f for f in ranked[8:] if str(f[1]).upper() in interim]
+    for room, t, price, line, what in shown:
         tone = _NEG if room < 0 else (_WARN if room <= 3 else _POS)
         state = "below" if room < 0 else "above"
-        rows.append(_row(f"<b>{_E(t)}</b> ₹{price:,.2f}", f'<b style="color:{tone};">{abs(room):.1f}% {state}</b>', f"{what} ₹{line:,.2f}"))
+        right = f'<b style="color:{tone};">{abs(room):.1f}% {state}</b>' if line else ""
+        sub = f"{what} ₹{line:,.2f}" if line else ""
+        since = interim.get(str(t).upper())
+        if since:
+            note = (f"since directive: {float(since['ret_pct']):+.1f}% (interim) · "
+                    f"{_E(str(since['directive']).replace('_', ' ').title())} since {_E(str(since['since']))}")
+            sub = f"{sub}<br>{note}" if sub else note
+        rows.append(_row(f"<b>{_E(t)}</b> ₹{price:,.2f}", right, sub))
     add = sorted((h for h in H if "ACCUM" in h["dirv"].upper()), key=lambda h: -h["score"])[:3]
     foot = (f'<div style="font-size:12px;margin-top:8px;">Strongest to add (optional): '
             f'{_E(", ".join(h["t"] for h in add))}.</div>') if add else ""
@@ -146,6 +158,13 @@ def market_read(D, kpis, advice) -> str:
     if hit is not None:
         note += (f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">Forecast direction has been right {float(hit):.0f}% '
                  f'of the time over 7 days. Weigh the bias accordingly.</div>')
+    acc = k.get("intraday_accuracy") or {}
+    if acc.get("graded"):
+        note += (f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">Today\'s direction: '
+                 f'{int(acc["hits"])}/{int(acc["graded"])} intervals ({100.0 * acc["hits"] / acc["graded"]:.0f}%)</div>')
+    learned = (k.get("learning_state") or {}).get("line")
+    if learned:
+        note += f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">Engine learning: {_E(str(learned))}.</div>'
     if advice:
         items = "".join(f"<div>{_E(_n(text))}</div>" for _leg, text in advice)
         note += (f'<div style="font-size:12px;margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:6px;">'

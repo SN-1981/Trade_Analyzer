@@ -66,3 +66,8 @@ SUTRANA_ALERT_ASCII_RUPEE=false
 
 # Seconds reserved for EACH index option chain in the bridge refresh (NIFTY, BANKNIFTY)
 # SUTRANA_BRIDGE_CHAIN_BUDGET_SEC=15
+
+# Learning card in the one-minute report: eod (default, 08:45 PM only) | always (every interval) | off
+#SUTRANA_LEARNING_BLOCK=eod
+# Interim (intraday) directive scoring shown in the brief. Display only. Default: on
+#SUTRANA_INTERIM_SCORING=on

@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import sys
 from typing import Any, Dict, List, Optional
 
 from trading_automation_engine import CanonicalReportAssembler
@@ -22,6 +23,54 @@ def _snapshot_for_embedding(prev: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(prev, dict) or not prev:
         return None
     return {k: v for k, v in prev.items() if k != "prev_kpis"}
+
+def _session_learning_kpis(timestamp_str: str, interval_num: int, nifty_spot: float,
+                           stock_decisions: List[Dict[str, Any]], feedback: Dict[str, Any],
+                           current_date_str: str, data_is_stale: bool) -> Dict[str, Any]:
+    """Display-only learning KPIs for this interval. Each part fails soft on its own."""
+    import mobile_desktop_runner as _mdr
+    out: Dict[str, Any] = {}
+    try:
+        import learning_state
+        state = learning_state.summarize(_mdr.portfolio)
+        out["learning_state"] = {"line": learning_state.format_brief_line(state), "ok": bool(state.get("ok"))}
+        _mdr.log_telemetry("LEARNING_STATE", learning_state.format_line(state), level="DEBUG")
+    except Exception as exc:  # noqa: BLE001
+        out["learning_state"] = {"line": "learning state unavailable", "ok": False}
+        _logger.debug("learning state skipped: %s", exc)
+    try:
+        if os.getenv("SUTRANA_INTERIM_SCORING", "on").strip().lower() not in ("0", "false", "no", "off"):
+            import decision_outcomes
+            now = _mdr.get_ist_now()
+            now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+            spots = {d["ticker"]: d.get("current_spot") for d in (stock_decisions or [])
+                     if d.get("ticker") and not data_is_stale
+                     and _mdr.portfolio._spot_freshness(d.get("spot_updated_at"), now_str)[1] == 1}
+            snap = decision_outcomes.interim_snapshot(_mdr.portfolio, spots, as_of=now.date(),
+                                                      current_interval_id=interval_num)
+            if snap.get("ok"):
+                out["interim_directives"] = snap
+            else:
+                _logger.debug("interim scoring skipped: %s", snap.get("error"))
+    except Exception as exc:  # noqa: BLE001
+        _logger.debug("interim scoring skipped: %s", exc)
+    try:
+        import intraday_hits
+        regime = (feedback or {}).get("composite_regime") or {}
+        if regime:
+            dry = "--test" in sys.argv or "--dry-run" in sys.argv
+            acc = intraday_hits.update(
+                _mdr.STATE_DIR, _mdr.get_ist_now(), interval_num, timestamp_str, regime.get("regime"),
+                regime.get("composite_score", 0.0), nifty_spot, data_is_stale=data_is_stale, write=not dry)
+            changed = acc.pop("changed")
+            out["intraday_accuracy"] = acc
+            if changed:
+                _mdr.log_telemetry("INTRADAY_ACCURACY",
+                                   f"hits={acc['hits']}/{acc['graded']} streak={acc['streak']} ({current_date_str})")
+    except Exception as exc:  # noqa: BLE001
+        _logger.debug("intraday hit-rate skipped: %s", exc)
+    return out
+
 
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
@@ -299,6 +348,8 @@ def _run_phase_render_and_dispatch(
         "horizon_feedback_stats": horizon_feedback_stats,
         "updated_at": _mdr.get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
     }
+    interval_kpis.update(_session_learning_kpis(
+        timestamp_str, interval_num, nifty_spot, stock_decisions, feedback, current_date_str, data_is_stale))
     # Load previous interval KPIs for hero delta bar (ENH-02) and the
     # SA-06 since-previous-interval line.
     # ENH-20: embed depth 1 only. The previous snapshot carries its own prev_kpis,
@@ -627,8 +678,9 @@ def _run_phase_derivatives_and_feedback(
         except (ValueError, TypeError, KeyError) as _e:
             _logger.debug("macro VIX regime eval skipped: %s", _e)
     feedback["self_healing"] = self_healing
-    if self_healing.get("reasons"):
-        _mdr.log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(self_healing["reasons"]))
+    _sh_changes = feedback_loop.self_healing_transitions(prior_state, self_healing, current_date_str)
+    if _sh_changes:
+        _mdr.log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(_sh_changes))
     feedback_md = feedback_loop.render_markdown_section(feedback)
     feedback_loop.append_journal(feedback)
     if feedback.get("has_prior"):

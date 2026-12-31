@@ -175,6 +175,68 @@ def score_pending_outcomes(portfolio, as_of: Optional[date] = None, horizons: It
     return out
 
 
+# --------------------------------------------------------------------------- interim (intraday, derived only)
+def interim_snapshot(portfolio, live_spots: Dict[str, float], as_of: Optional[date] = None,
+                     current_interval_id: Optional[int] = None, lookback_days: int = LOOKBACK_DAYS) -> Dict[str, Any]:
+    """How recorded directives are doing against the live price. Reads only; writes nothing. Never raises.
+
+    ``live_spots`` must hold FRESH prices only. A decision's price counts only when ``spot_fresh`` = 1.
+
+    Returns {"ok", "tickers", "buckets"}:
+      tickers  tickers whose latest directive is protective (EXIT/TRIM) and was first given before today:
+               {ticker: {"directive", "since", "ret_pct"}}; "since" starts the current unbroken run of days
+      buckets  one observation per (ticker, day): {class: {"n", "mean_ret_pct"}}
+    """
+    out: Dict[str, Any] = {"ok": True, "tickers": {}, "buckets": {}}
+    try:
+        today = (as_of or now_ist().date()).strftime("%Y-%m-%d")
+        start = ((as_of or now_ist().date()) - timedelta(days=int(lookback_days))).strftime("%Y-%m-%d")
+        spots = {str(k).upper(): float(v) for k, v in (live_spots or {}).items() if v and float(v) > 0}
+        if not spots:
+            return out
+        marks = ",".join("?" * len(spots))
+        conn = portfolio._get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT UPPER(ticker), trading_date, interval_id, action_directive, spot, spot_fresh "
+                "FROM stock_decision_matrix WHERE trading_date >= ? AND trading_date <= ? "
+                f"AND UPPER(ticker) IN ({marks}) ORDER BY trading_date, id", (start, today, *spots)).fetchall()
+        finally:
+            conn.close()
+        days: Dict[str, Dict[str, List[tuple]]] = {}
+        for ticker, day, interval_id, directive, spot, fresh in rows:
+            days.setdefault(ticker, {}).setdefault(str(day)[:10], []).append(
+                (interval_id, str(directive).upper(), spot, fresh))
+        obs: Dict[str, List[float]] = {}
+        for ticker, by_day in days.items():
+            anchors: Dict[str, Tuple[str, str, Optional[float]]] = {}  # day -> (class, directive, spot)
+            for day, recs in by_day.items():
+                cls = directive_class(recs[-1][1])   # the day's standing call is its latest one
+                px = next((float(s) for i, d, s, f in recs
+                           if directive_class(d) == cls and f == 1 and s and float(s) > 0
+                           and not (day == today and i == current_interval_id)), None)
+                anchors[day] = (cls, recs[-1][1], px)
+                if px:
+                    obs.setdefault(cls, []).append((spots[ticker] / px - 1.0) * 100.0)
+            ordered = sorted(anchors, reverse=True)
+            if anchors[ordered[0]][0] != "PROTECTIVE":
+                continue
+            first = None
+            for day in ordered:
+                cls, directive, px = anchors[day]
+                if cls != "PROTECTIVE":
+                    break
+                if px and day < today:
+                    first = (day, directive, px)
+            if first:
+                out["tickers"][ticker] = {"directive": first[1], "since": first[0],
+                                          "ret_pct": round((spots[ticker] / first[2] - 1.0) * 100.0, 2)}
+        out["buckets"] = {k: {"n": len(v), "mean_ret_pct": round(sum(v) / len(v), 2)} for k, v in sorted(obs.items())}
+    except Exception as exc:  # noqa: BLE001 - diagnostic only, never fail the interval
+        out = {"ok": False, "tickers": {}, "buckets": {}, "error": f"{type(exc).__name__}: {exc}"}
+    return out
+
+
 # --------------------------------------------------------------------------- summary
 def _bucket(score: Optional[float]) -> str:
     if score is None:

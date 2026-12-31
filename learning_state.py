@@ -67,6 +67,15 @@ def summarize(portfolio) -> Dict[str, Any]:
     return out
 
 
+def format_brief_line(state: Dict[str, Any]) -> str:
+    """Plain-language version of the state for the phone brief."""
+    if not state.get("ok"):
+        return "learning state unavailable"
+    gate = "on" if state["bias_gate"] == "open" else f"off ({state['clean_errors']}/{BIAS_GATE_MIN} clean errors)"
+    return (f"{state['forecast_evals']} forecasts checked, bias correction {gate}, "
+            f"{state['outcomes_scored']} stock calls scored at 3 days")
+
+
 def format_line(state: Dict[str, Any]) -> str:
     if not state.get("ok"):
         return f"unavailable ({state.get('error', 'unknown')})"
