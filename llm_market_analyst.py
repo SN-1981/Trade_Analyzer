@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-import os, json, time, logging  # sweep: sys was unused
+import os, json, time, logging, hashlib  # sweep: sys was unused
 from typing import Any, Dict, Optional
 from state_io import atomic_write_json
 from ist_clock import now_ist
+import llm_payload
 
 _logger = logging.getLogger("sutrana.llm")
 
@@ -33,6 +34,7 @@ DEFAULT_FREE_MODELS = [
 ]
 
 USAGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_usage.json")
+CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_commentary_cache.json")
 
 def _get_disk_usage() -> dict:
     try:
@@ -219,54 +221,109 @@ class LLMMarketAnalyst:
 
     # SA-06 (15-Dec-2026): payload minimisation — the full ~35KB report (every
     # holding row, full ledger) was sent to third-party LLMs each interval.
-    # Keep only what commentary needs: headline, flash alert, market radar,
-    # combined totals, action tiers, Greeks/vol lines. Per-row tables dropped.
-    _LLM_KEEP_PREFIXES = (
-        "# ", "```", "**Trading Session", "### FLASH", "ACTION:", "NO ACTION",
-        "### MARKET RADAR", "* **Nifty", "* **Bank", "* **Defensive",
-        "**Total Portfolio", "**Aggregate", "Combined Index", "Combined Equity",
-        "Session F&O", "* **Combined Options Book:**", "### ACTION SUMMARY",
-        "| **", "Net Δ:", "#### 1. QUANTITATIVE OPTION GREEKS",
-        "#### 2. QUANTITATIVE TECHNICAL", "#### 4. REAL-TIME MACRO",
-        "India VIX", "Theta", "Gamma", "PCR", "Max Pain", "Put Wall", "Call Wall",
-    )
-
-    def _minimize_llm_payload(self, report_md: str) -> str:
-        """SA-06: extract commentary-relevant lines, cap at SUTRANA_LLM_PAYLOAD_MAX_CHARS
-        (default 6000; 0 = legacy full report). Never raises."""
-        md = str(report_md or "")
+    # Default: curated JSON from the interval KPIs (llm_payload.build_kpi_payload).
+    # SUTRANA_LLM_PAYLOAD_MODE=markdown reverts to extraction from the report.
+    @staticmethod
+    def _payload_cap() -> int:
+        """SUTRANA_LLM_PAYLOAD_MAX_CHARS (default 6000; 0 = legacy full report)."""
         try:
-            cap = int(os.getenv("SUTRANA_LLM_PAYLOAD_MAX_CHARS", "6000"))
+            return int(os.getenv("SUTRANA_LLM_PAYLOAD_MAX_CHARS", "6000"))
         except (TypeError, ValueError):
-            cap = 6000
-        if cap <= 0 or len(md) <= cap:
-            return md
-        kept = []
-        for line in md.splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            if s.startswith(self._LLM_KEEP_PREFIXES) or s.startswith("| **TOTAL") or s.startswith("| **SESSION"):
-                kept.append(line)
-            if sum(len(x) + 1 for x in kept) > cap:
-                break
-        out = "\n".join(kept)
-        if len(out) > cap:
-            out = out[:cap]
-        return out + "\n[...SA-06 payload minimised: per-row tables omitted...]"
+            return 6000
 
-    def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None):
+    def _minimize_llm_payload(self, report_md: str, kpis: Optional[Dict[str, Any]] = None) -> str:
+        """SA-06: minimised LLM payload, budgeted in estimated tokens (cap/4). Never raises."""
+        md = str(report_md or "")
+        cap = self._payload_cap()
+        if cap <= 0:
+            return md
+        budget = llm_payload.budget_tokens(cap)
+        try:
+            mode = os.getenv("SUTRANA_LLM_PAYLOAD_MODE", "kpi").strip().lower()
+            if mode != "markdown" and kpis is not None:
+                payload, cov, why = llm_payload.build_kpi_payload(kpis, budget)
+                if payload is not None:
+                    self._log_coverage("kpi", payload, md, budget, cov)
+                    return payload
+                self._log("LLM_PAYLOAD_GUARD", f"SA-06: KPI payload rejected ({why}); using report markdown.", level="WARN")
+                if why.startswith("required section"):
+                    return self._capped_report(md, budget)
+            if llm_payload.est_tokens(md) <= budget:
+                return md
+            payload, cov = llm_payload.extract_markdown(md, budget)
+            missing = llm_payload.missing_essentials(payload, md)
+            if missing:
+                self._log("LLM_PAYLOAD_GUARD", f"SA-06: minimised report lacks {', '.join(missing)}; sending capped full report.", level="WARN")
+                return self._capped_report(md, budget)
+            self._log_coverage("markdown", payload, md, budget, cov)
+            return payload
+        except Exception as _e:  # contract: commentary must never break the interval
+            self._log("LLM_PAYLOAD_GUARD", f"SA-06: minimisation failed ({type(_e).__name__}: {_e}); sending capped full report.", level="WARN")
+            return self._capped_report(md, budget)
+
+    @staticmethod
+    def _capped_report(md: str, budget: int) -> str:
+        if llm_payload.est_tokens(md) <= budget:
+            return md
+        return llm_payload.cap_lines(md, budget) + "\n" + llm_payload.trailer([], "capped full report")
+
+    def _log_coverage(self, mode, payload, md, budget, cov):
+        def fmt(d):
+            return ",".join(f"{k}:{v}" for k, v in d.items()) or "-"
+        self._log("LLM_PAYLOAD_MINIMISED",
+                  f"SA-06: LLM payload {len(md)} -> {len(payload)} chars | mode={mode} "
+                  f"tokens~{llm_payload.est_tokens(payload)}/{budget} | kept={fmt(cov['kept'])} | dropped={fmt(cov['dropped'])}",
+                  level="INFO")
+
+    # P4a: identical inputs (flat market, repeated after-hours slices) reuse the last commentary.
+    def _cache_key(self, payload: str, feedback: str) -> str:
+        material = llm_payload.stable_form(payload + "\n" + feedback)
+        material += f"|{self.provider}|{','.join(self.model_waterfall)}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _cache_get(self, key: str) -> Optional[Dict[str, Any]]:
+        if os.getenv("SUTRANA_LLM_CACHE", "1").strip().lower() in ("0", "false", "no"):
+            return None
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                entry = json.load(f)
+            if entry.get("key") == key and entry.get("date") == now_ist().strftime("%Y-%m-%d") and entry.get("content"):
+                return entry
+        except (OSError, ValueError, AttributeError) as _e:
+            _logger.debug("llm cache read skipped: %s", _e)
+        return None
+
+    def _cache_put(self, key: str, content: str, model: str, timestamp_str: str) -> None:
+        try:
+            atomic_write_json(CACHE_FILE, {"key": key, "date": now_ist().strftime("%Y-%m-%d"),
+                                           "content": content, "model": model, "timestamp": timestamp_str})
+        except (OSError, TypeError, ValueError) as _e:
+            _logger.debug("llm cache write skipped: %s", _e)
+
+    def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None,
+                            kpis: Optional[Dict[str, Any]] = None):
         start_time = time.time()
         if not self.enabled:
             self._log("LLM_STATUS", "ENABLE_LLM_COMMENTARY=false. Deterministic rule commentary active (0 tokens consumed).", level="INFO")
             return self._pure_python_fallback(timestamp_str)
 
-        _payload = self._minimize_llm_payload(report_md)
-        if len(_payload) < len(str(report_md or "")):
-            self._log("LLM_PAYLOAD_MINIMISED", f"SA-06: LLM payload {len(str(report_md or ''))} -> {len(_payload)} chars (per-row tables omitted).", level="INFO")
+        _payload = self._minimize_llm_payload(report_md, kpis)
+        _feedback = str(feedback_summary or "")
+        _cap = self._payload_cap()
+        if _cap > 0 and _feedback:
+            _feedback = llm_payload.cap_words(_feedback, llm_payload.budget_tokens(_cap))
+
+        _key = self._cache_key(_payload, _feedback)
+        _hit = self._cache_get(_key)
+        if _hit:
+            self.last_model_used = str(_hit.get("model"))
+            self._log("LLM_CACHE_HIT", f"Inputs unchanged since {_hit.get('timestamp')}; reusing commentary (0 tokens).", level="INFO")
+            return (f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{_hit['content']}\n"
+                    f"* **Model Audit:** `{self.last_model_used}` (reused from {_hit.get('timestamp')}: inputs unchanged)\n")
+
         prompt = "Review this verified " + timestamp_str + " market audit report:\n\n" + _payload + "\n\n"
-        if feedback_summary:
-            prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{feedback_summary}\n\n"
+        if _feedback:
+            prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{_feedback}\n\n"
         prompt += "Provide 4 structured bullets: 1) Technical Directional Consensus (analyzing RSI, Bollinger Bands, Heikin-Ashi, and VWAP spread), 2) Options Greeks & Risk Stance (Delta neutrality, Theta decay rate in ₹/day, and Gamma acceleration risk), 3) Heavyweight Cushion, and 4) Capital & Tax Allocation. Under 180 words."
 
         # 1. Direct Google Gemini Layer (if configured)
@@ -278,6 +335,7 @@ class LLMMarketAnalyst:
                 elapsed = round(time.time() - start_time, 2)
                 words = len(content.split())
                 self.last_model_used = f"gemini:{gemini_model}"
+                self._cache_put(_key, content, self.last_model_used, timestamp_str)
                 self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
                 return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
             else:
@@ -293,6 +351,7 @@ class LLMMarketAnalyst:
                     elapsed = round(time.time() - start_time, 2)
                     words = len(content.split())
                     self.last_model_used = f"openrouter:{model}"
+                    self._cache_put(_key, content, self.last_model_used, timestamp_str)
                     self._log("LLM_SUCCESS", f"Provider: OpenRouter | Model: {model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
                     return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
                 else:

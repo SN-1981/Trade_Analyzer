@@ -69,3 +69,10 @@ def pytest_runtest_makereport(item, call):
 def _no_same_day_rule(monkeypatch):
     """Older tests roll on the live calendar; the expiry-day rule has its own test."""
     monkeypatch.setenv("SUTRANA_NO_SAME_DAY_LEGS", "false")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_llm_cache(monkeypatch, tmp_path):
+    """SA-06: never reuse or write the daemon's commentary cache from a test."""
+    import llm_market_analyst
+    monkeypatch.setattr(llm_market_analyst, "CACHE_FILE", str(tmp_path / "llm_cache.json"))

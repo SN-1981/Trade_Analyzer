@@ -181,28 +181,6 @@ def _run_phase_render_and_dispatch(
                 realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str)
             )
 
-    analyst = _mdr.LLMMarketAnalyst(logger=_mdr.log_telemetry)
-    llm_commentary = analyst.synthesize_interval(
-        report_md,
-        timestamp_str,
-        feedback_summary=feedback.get("summary")
-    )
-    report_md = report_md + llm_commentary
-
-    daily_dir = _mdr.get_or_create_daily_output_dir()
-    time_tag = _mdr.get_24h_time_tag(timestamp_str)
-    out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
-    out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
-    out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
-
-    with open(out_md, "w", encoding="utf-8") as f:
-        f.write(report_md)
-    size_md = round(os.path.getsize(out_md) / 1024, 1)
-    _mdr.log_telemetry("FILE_WRITTEN", f"Saved Markdown Ledger: {out_md} ({size_md} KB)")
-
-    with open("current_interval.md", "w", encoding="utf-8") as f:
-        f.write(report_md)
-
     _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(options_legs)
     _, swing_sum = CanonicalReportAssembler.build_swing_stcg_table(swing_assets)
     _, heavy_sum = CanonicalReportAssembler.build_heavyweights_table(heavyweights)
@@ -321,11 +299,8 @@ def _run_phase_render_and_dispatch(
         "horizon_feedback_stats": horizon_feedback_stats,
         "updated_at": _mdr.get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    _mdr.atomic_write_json(out_json, interval_kpis)
-    size_json = round(os.path.getsize(out_json) / 1024, 1)
-    _mdr.log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
-
-    # Load previous interval KPIs for hero delta bar (ENH-02).
+    # Load previous interval KPIs for hero delta bar (ENH-02) and the
+    # SA-06 since-previous-interval line.
     # ENH-20: embed depth 1 only. The previous snapshot carries its own prev_kpis,
     # so embedding it whole nested one more generation every interval (117 deep,
     # 99% of a 27 MiB file). Every consumer reads prev_kpis[<scalar>] only.
@@ -336,6 +311,33 @@ def _run_phase_render_and_dispatch(
     except (OSError, ValueError):
         prev_kpis_raw = None
     prev_kpis = _snapshot_for_embedding(prev_kpis_raw)
+    analyst = _mdr.LLMMarketAnalyst(logger=_mdr.log_telemetry)
+    llm_commentary = analyst.synthesize_interval(
+        report_md,
+        timestamp_str,
+        feedback_summary=feedback.get("summary"),
+        kpis=dict(interval_kpis, prev_kpis=prev_kpis) if prev_kpis else interval_kpis,
+    )
+    report_md = report_md + llm_commentary
+
+    daily_dir = _mdr.get_or_create_daily_output_dir()
+    time_tag = _mdr.get_24h_time_tag(timestamp_str)
+    out_md = os.path.join(daily_dir, f"interval_{time_tag}.md")
+    out_html = os.path.join(daily_dir, f"interval_{time_tag}.html")
+    out_json = os.path.join(daily_dir, f"interval_{time_tag}.json")
+
+    with open(out_md, "w", encoding="utf-8") as f:
+        f.write(report_md)
+    size_md = round(os.path.getsize(out_md) / 1024, 1)
+    _mdr.log_telemetry("FILE_WRITTEN", f"Saved Markdown Ledger: {out_md} ({size_md} KB)")
+
+    with open("current_interval.md", "w", encoding="utf-8") as f:
+        f.write(report_md)
+
+    _mdr.atomic_write_json(out_json, interval_kpis)
+    size_json = round(os.path.getsize(out_json) / 1024, 1)
+    _mdr.log_telemetry("FILE_WRITTEN", f"Saved Structured JSON: {out_json} ({size_json} KB)")
+
     if prev_kpis:
         interval_kpis.setdefault("prev_kpis", prev_kpis)
 
