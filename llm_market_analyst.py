@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-import os, json, time, logging, hashlib  # sweep: sys was unused
+import os, json, math, time, logging, hashlib  # sweep: sys was unused
+from datetime import datetime
 from typing import Any, Dict, Optional
 from state_io import atomic_write_json
-from ist_clock import now_ist
+from ist_clock import now_ist, IST
 import llm_payload
 
 _logger = logging.getLogger("sutrana.llm")
@@ -40,7 +41,8 @@ def _get_disk_usage() -> dict:
     try:
         if os.path.exists(USAGE_FILE):
             with open(USAGE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError, ValueError) as _e:
         _logger.debug("llm_usage read skipped: %s", _e)
     return {}
@@ -50,13 +52,86 @@ def _record_disk_call(provider: str, model: str):
         today_str = now_ist().strftime("%Y-%m-%d")
         data = _get_disk_usage()
         if data.get("date") != today_str:
-            data = {"date": today_str, "calls": {}, "total_calls": 0}
+            # P4: the daily counters reset, a running 429 cooldown does not.
+            data = {"date": today_str, "calls": {}, "total_calls": 0,
+                    **({"cooldowns": data["cooldowns"]} if data.get("cooldowns") else {})}
         data["total_calls"] = data.get("total_calls", 0) + 1
         model_key = f"{provider}:{model}"
         data["calls"][model_key] = data["calls"].get(model_key, 0) + 1
         atomic_write_json(USAGE_FILE, data)
     except (OSError, TypeError, ValueError) as _e:
         _logger.debug("llm_usage write skipped: %s", _e)
+
+# P4: HTTP 429 backoff. The runner builds a new analyst every interval, so the state is
+# module-level, and mirrored into llm_usage.json so a mid-day restart honours it.
+# {"provider:model": {"at": epoch_seconds, "until": epoch_seconds}}
+_COOLDOWNS: Dict[str, Dict[str, float]] = {}
+_DEFAULT_429_COOLDOWN_SEC = 1800.0
+_MAX_429_COOLDOWN_SEC = 86400.0  # a bad Retry-After must not silence a provider for days
+
+def _cooldown_seconds(retry_after: Any) -> float:
+    """max(SUTRANA_LLM_429_COOLDOWN_SEC, Retry-After seconds), capped at one day."""
+    try:
+        floor = float(os.getenv("SUTRANA_LLM_429_COOLDOWN_SEC", "") or _DEFAULT_429_COOLDOWN_SEC)
+    except ValueError:
+        floor = _DEFAULT_429_COOLDOWN_SEC
+    if not math.isfinite(floor):
+        floor = _DEFAULT_429_COOLDOWN_SEC
+    try:
+        header = float(retry_after)
+    except (TypeError, ValueError):  # absent, or the HTTP-date form
+        header = 0.0
+    if not math.isfinite(header):
+        header = 0.0
+    return min(max(floor, header, 0.0), _MAX_429_COOLDOWN_SEC)
+
+def _disk_cooldowns() -> dict:
+    stored = _get_disk_usage().get("cooldowns")
+    return stored if isinstance(stored, dict) else {}
+
+def _active_cooldown(key: str) -> Optional[Dict[str, float]]:
+    """The cooldown still running for ``key``, else None. Never raises."""
+    try:
+        now = now_ist().timestamp()
+        live = []
+        for entry in (_COOLDOWNS.get(key), _disk_cooldowns().get(key)):
+            try:
+                if float(entry["until"]) > now:
+                    live.append({"at": float(entry["at"]), "until": float(entry["until"])})
+            except (TypeError, KeyError, ValueError):
+                continue
+        return max(live, key=lambda e: e["until"]) if live else None
+    except Exception as _e:  # fail-soft: bookkeeping must never block a provider
+        _logger.debug("llm cooldown read skipped: %s", _e)
+        return None
+
+def _set_cooldown(key: str, retry_after: Any = None) -> Optional[float]:
+    """Start a cooldown for ``key``; returns its end (epoch seconds). Never raises."""
+    try:
+        now = now_ist().timestamp()
+        entry = {"at": now, "until": now + _cooldown_seconds(retry_after)}
+        _COOLDOWNS[key] = entry
+    except Exception as _e:
+        _logger.debug("llm cooldown not recorded: %s", _e)
+        return None
+    try:
+        data = _get_disk_usage()
+        kept = {}
+        for k, v in _disk_cooldowns().items():
+            try:
+                if float(v["until"]) > now:
+                    kept[k] = v
+            except (TypeError, KeyError, ValueError):
+                continue
+        kept[key] = entry
+        data["cooldowns"] = kept
+        atomic_write_json(USAGE_FILE, data)
+    except Exception as _e:  # in-memory cooldown still applies
+        _logger.debug("llm cooldown write skipped: %s", _e)
+    return entry["until"]
+
+def _hhmm(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, IST).strftime("%H:%M")
 
 def _append_to_daily_log(line: str):
     """Append a telemetry line to logs/YYYY/MM/YYYYMMDD/telemetry_YYYYMMDD.log.
@@ -105,6 +180,18 @@ class LLMMarketAnalyst:
         _logger.info(line)
         _append_to_daily_log(line)
 
+    def _note_rate_limit(self, key: str, error: Exception) -> None:
+        """P4: on HTTP 429, start a cooldown for this provider:model. Never raises."""
+        try:
+            if getattr(error, "code", None) != 429:
+                return
+            headers = getattr(error, "headers", None)
+            until = _set_cooldown(key, headers.get("Retry-After") if headers else None)
+            if until is not None:
+                self._log("LLM_429_BACKOFF", f"{key} rate limited (HTTP 429); not retrying until {_hhmm(until)}.", level="INFO")
+        except Exception as _e:
+            _logger.debug("llm 429 bookkeeping skipped: %s", _e)
+
     def _query_openrouter_model(self, model_name, prompt):
         import urllib.request, urllib.error
         req_url = "https://openrouter.ai/api/v1/chat/completions"
@@ -138,6 +225,7 @@ class LLMMarketAnalyst:
                     return None
         except Exception as e:
             self._log("LLM_OPENROUTER_FAIL", f"Model {model_name} failed: {e}", level="WARN")
+            self._note_rate_limit(f"openrouter:{model_name}", e)
             return None
 
     def _query_gemini_model(self, model_name: str, prompt: str) -> Optional[str]:
@@ -202,6 +290,7 @@ class LLMMarketAnalyst:
                     return None
         except Exception as e:
             self._log("LLM_GEMINI_FAIL", f"Model {model_name} failed: {e}", level="WARN")
+            self._note_rate_limit(f"gemini:{model_name}", e)
             return None
 
     @staticmethod
@@ -326,26 +415,48 @@ class LLMMarketAnalyst:
             prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{_feedback}\n\n"
         prompt += "Provide 4 structured bullets: 1) Technical Directional Consensus (analyzing RSI, Bollinger Bands, Heikin-Ashi, and VWAP spread), 2) Options Greeks & Risk Stance (Delta neutrality, Theta decay rate in ₹/day, and Gamma acceleration risk), 3) Heavyweight Cushion, and 4) Capital & Tax Allocation. Under 180 words."
 
+        cooling_ends = []  # P4: providers skipped this interval
+        attempted = False
+
         # 1. Direct Google Gemini Layer (if configured)
         if self.gemini_api_key and (self.provider in ("gemini", "hybrid") or not self.openrouter_api_key):
             gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
-            self._log("LLM_QUERY", f"Querying Google AI Studio ({gemini_model}) for {timestamp_str}...", level="INFO")
-            content = self._query_gemini_model(gemini_model, prompt)
-            if content:
-                elapsed = round(time.time() - start_time, 2)
-                words = len(content.split())
-                self.last_model_used = f"gemini:{gemini_model}"
-                self._cache_put(_key, content, self.last_model_used, timestamp_str)
-                self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
-                return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
+            cooling = _active_cooldown(f"gemini:{gemini_model}")
+            if cooling:
+                cooling_ends.append(cooling["until"])
+                self._log("LLM_GEMINI_COOLDOWN", f"skipping until {_hhmm(cooling['until'])} (429 at {_hhmm(cooling['at'])})", level="INFO")
             else:
-                self._log("LLM_CASCADE", f"Google Gemini ({gemini_model}) failed or unavailable. Cascading to OpenRouter waterfall...", level="WARN")
+                self._log("LLM_QUERY", f"Querying Google AI Studio ({gemini_model}) for {timestamp_str}...", level="INFO")
+                attempted = True
+                content = self._query_gemini_model(gemini_model, prompt)
+                if content:
+                    elapsed = round(time.time() - start_time, 2)
+                    words = len(content.split())
+                    self.last_model_used = f"gemini:{gemini_model}"
+                    self._cache_put(_key, content, self.last_model_used, timestamp_str)
+                    self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
+                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
+                else:
+                    self._log("LLM_CASCADE", f"Google Gemini ({gemini_model}) failed or unavailable. Cascading to OpenRouter waterfall...", level="WARN")
 
         # 2. OpenRouter Multi-Model Waterfall
         if self.openrouter_api_key and self.provider in ("openrouter", "hybrid", "gemini"):
-            self._log("LLM_CASCADE", f"Initiating OpenRouter Waterfall across {len(self.model_waterfall)} candidate models for {timestamp_str}...", level="INFO")
-            for idx, model in enumerate(self.model_waterfall):
-                self._log("LLM_WATERFALL", f"Candidate {idx+1}/{len(self.model_waterfall)}: Trying {model}...", level="INFO")
+            candidates, skipped = [], []
+            for model in self.model_waterfall:
+                cooling = _active_cooldown(f"openrouter:{model}")
+                if cooling:
+                    skipped.append(cooling)
+                else:
+                    candidates.append(model)
+            if skipped:
+                soonest = min(skipped, key=lambda e: e["until"])
+                cooling_ends.extend(e["until"] for e in skipped)
+                self._log("LLM_OPENROUTER_COOLDOWN", f"skipping {len(skipped)}/{len(self.model_waterfall)} models; next retry {_hhmm(soonest['until'])} (429 at {_hhmm(soonest['at'])})", level="INFO")
+            if candidates:
+                self._log("LLM_CASCADE", f"Initiating OpenRouter Waterfall across {len(candidates)} candidate models for {timestamp_str}...", level="INFO")
+            for idx, model in enumerate(candidates):
+                attempted = True
+                self._log("LLM_WATERFALL", f"Candidate {idx+1}/{len(candidates)}: Trying {model}...", level="INFO")
                 content = self._query_openrouter_model(model, prompt)
                 if content:
                     elapsed = round(time.time() - start_time, 2)
@@ -359,7 +470,10 @@ class LLMMarketAnalyst:
                     time.sleep(0.5)
 
         self.last_model_used = "pure-python-fallback"
-        self._log("LLM_FALLBACK", "All external LLM candidates exhausted or unconfigured. Engaging Pure Python Zero-Token fallback (0 tokens consumed, math intact).", level="WARN")
+        if cooling_ends and not attempted:
+            self._log("LLM_FALLBACK", f"All LLM providers cooling down after HTTP 429 (next retry {_hhmm(min(cooling_ends))}). Deterministic commentary (0 tokens).", level="INFO")
+        else:
+            self._log("LLM_FALLBACK", "All external LLM candidates exhausted or unconfigured. Engaging Pure Python Zero-Token fallback (0 tokens consumed, math intact).", level="WARN")
         return self._pure_python_fallback(timestamp_str) + f"* **Model Audit:** `{self.last_model_used}`\n"
 
     def _pure_python_fallback(self, timestamp_str):

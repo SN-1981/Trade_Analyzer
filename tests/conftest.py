@@ -76,3 +76,6 @@ def _isolated_llm_cache(monkeypatch, tmp_path):
     """SA-06: never reuse or write the daemon's commentary cache from a test."""
     import llm_market_analyst
     monkeypatch.setattr(llm_market_analyst, "CACHE_FILE", str(tmp_path / "llm_cache.json"))
+    # P4: a live 429 cooldown (disk or memory) must not change what a test calls.
+    monkeypatch.setattr(llm_market_analyst, "USAGE_FILE", str(tmp_path / "llm_usage.json"))
+    monkeypatch.setattr(llm_market_analyst, "_COOLDOWNS", {})
