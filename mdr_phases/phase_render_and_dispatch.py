@@ -146,6 +146,13 @@ def _run_phase_render_and_dispatch(
             _settlement_ctx = {"underlyings": list(_seen_sm.values()), "vwap_estimates": {}}
     except (ImportError, OSError, ValueError, TypeError):
         _settlement_ctx = None
+    # P5 5.2: exit ages are needed by the push line, so learning KPIs are read before assembly.
+    import exit_aging as _exit_aging
+    learning_kpis = _session_learning_kpis(
+        timestamp_str, interval_num, nifty_spot, stock_decisions, feedback, current_date_str, data_is_stale)
+    aging = _exit_aging.update(
+        stock_decisions, learning_kpis.get("interim_directives"), str(current_date_str)[:10],
+        write=not (data_is_stale or nifty_spot <= 0 or "--test" in sys.argv or "--dry-run" in sys.argv))
     try:
         report_md, push_alert = CanonicalReportAssembler.assemble_report(
             timestamp_str=timestamp_str,
@@ -176,6 +183,7 @@ def _run_phase_render_and_dispatch(
             volatility_context=volatility_context,
             governance_scorecard=_gov_sc,
             settlement_context=_settlement_ctx,
+            exit_aging=aging,
         )
     except AssertionError as _ae:
         _mdr.log_telemetry("PUSH_SIZE_WARN", f"assemble_report AssertionError (push payload too large): {_ae}. Retrying with truncated note.", level="WARN")
@@ -202,7 +210,8 @@ def _run_phase_render_and_dispatch(
                 stock_decisions=stock_decisions,
                 forward_strikes_data=fwd_strikes_analysis,
                 forward_learning_stats=fwd_learning_stats,
-                realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str)
+                realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str),
+                exit_aging=aging
             )
         except AssertionError as _ae2:
             _mdr.log_telemetry("PUSH_SIZE_WARN", f"Second assemble_report attempt also failed: {_ae2}. Using minimal note.", level="ERROR")
@@ -227,7 +236,8 @@ def _run_phase_render_and_dispatch(
                 stock_decisions=stock_decisions,
                 forward_strikes_data=fwd_strikes_analysis,
                 forward_learning_stats=fwd_learning_stats,
-                realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str)
+                realized_swings=_mdr.portfolio.get_realized_swing_trades(current_date_str),
+                exit_aging=aging
             )
 
     _, opt_sum = CanonicalReportAssembler.build_options_matrix_table(options_legs)
@@ -348,8 +358,8 @@ def _run_phase_render_and_dispatch(
         "horizon_feedback_stats": horizon_feedback_stats,
         "updated_at": _mdr.get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    interval_kpis.update(_session_learning_kpis(
-        timestamp_str, interval_num, nifty_spot, stock_decisions, feedback, current_date_str, data_is_stale))
+    interval_kpis.update(learning_kpis)
+    interval_kpis["exit_aging"] = aging
     # Load previous interval KPIs for hero delta bar (ENH-02) and the
     # SA-06 since-previous-interval line.
     # ENH-20: embed depth 1 only. The previous snapshot carries its own prev_kpis,

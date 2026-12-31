@@ -687,6 +687,7 @@ class CanonicalReportAssembler:
             "total_realized_charges": 0.0,
             "total_realized_tax": tot_realized_tax,
             "total_realized_net": tot_realized_net,
+            "realized_trades": list(all_session_trades),
             "combined_fno_gross": combined_gross,
             "combined_fno_tax": combined_tax,
             "combined_fno_net": combined_net,
@@ -1394,6 +1395,7 @@ class CanonicalReportAssembler:
         swing_sum: Dict[str, Any],
         push_summary_note: str,
         governance_scorecard: Optional[Dict[str, Any]] = None,
+        exit_aging: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Tuple[str, str]:
         """ENH-16 WP-E: Builds Tier 1 (<=200B action-first push) and Tier 2 (one-screen action-first summary)."""
         pg_legs = (portfolio_greeks or {}).get("legs", []) if isinstance(portfolio_greeks, dict) else []
@@ -1401,6 +1403,7 @@ class CanonicalReportAssembler:
 
         action_rows = []
         urgent_actions = []
+        other_actions = []   # everything except stock EXIT/TRIM, for the once-a-day exit push
         if is_data_degraded:
             action_rows.append("| **ALL BOOKS** | `NO DATA: no actions` | Degraded/missing spot or VIX | — | — |")
         else:
@@ -1417,9 +1420,11 @@ class CanonicalReportAssembler:
                 if (ent_p > 0 and cur_p >= ent_p * 1.50) or abs_d >= 0.35:
                     act, rule = "ROLL", f"|Δ| {abs_d:.2f} / 1.50× stop"
                     urgent_actions.append(f"ROLL {lname} (|Δ| {abs_d:.2f}, {sig_s} away)")
+                    other_actions.append(urgent_actions[-1])
                 elif ent_p > 0 and cur_p <= ent_p * 0.50:
                     act, rule = "HARVEST", "Decay >= 50%"
                     urgent_actions.append(f"HARVEST {lname}")
+                    other_actions.append(urgent_actions[-1])
                 else:
                     act, rule = "HOLD", "Inside safe corridor"
                 trig = f"Spot/Δ>=0.35 ({sig_s} away)"
@@ -1434,6 +1439,8 @@ class CanonicalReportAssembler:
                 cap_stk = sd.get("capital_inr")
                 stake = f"₹{float(cap_stk) * pres['stake_fraction']:,.0f}" if cap_stk else "—"
                 urgent_actions.append(f"{pres['label']} {tkr}")
+                if pres["label"] not in ("EXIT", "TRIM"):
+                    other_actions.append(urgent_actions[-1])
                 action_rows.append(f"| **{tkr}** | `{pres['label']}` | {sd.get('reason') or sd.get('rationale') or 'Signal'} | {pres['trigger']} | {stake} |")
 
             if not action_rows:
@@ -1447,10 +1454,26 @@ class CanonicalReportAssembler:
         _tap_url = os.getenv("SUTRANA_DASHBOARD_URL", "").strip()
         _tap_suffix = f" | {_tap_url}" if _tap_url else ""
 
+        push_head = f"ACTION: {urgent_actions[0]}" if urgent_actions else ""
+        if exit_aging and not is_data_degraded:
+            # P5 5.2: an unresolved exit is named in the push at most once a day.
+            due = sorted(((t, i) for t, i in exit_aging.items() if i.get("due")),
+                         key=lambda x: (x[1]["directive"] != "EXIT", -x[1]["day"], x[0]))
+            critical = any(i.get("escalate") for _t, i in due)
+            names = [f"{i['directive']} {t}" + (f" day {i['day']}" if i["day"] > 1 else "") for t, i in due]
+            items = other_actions[:1] + names
+            if due:
+                push_head = f"{'CRITICAL' if critical else 'ACTION'}: {', '.join(names + other_actions[:1]) if critical else ', '.join(items)}"
+            elif other_actions:
+                push_head = f"ACTION: {other_actions[0]}"
+            else:
+                push_head = "PENDING: " + ", ".join(
+                    f"{i['directive']} {t} day {i['day']}" for t, i in exit_aging.items())
+
         if is_data_degraded:
             push_msg = f"NO DATA: no actions | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f}{_tap_suffix}"
-        elif urgent_actions:
-            push_msg = f"ACTION: {urgent_actions[0]} | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign}{_tap_suffix}"
+        elif push_head:
+            push_msg = f"{push_head} | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign}{_tap_suffix}"
         else:
             push_msg = f"NO ACTION | [{timestamp_str}] Nifty ₹{nifty_spot:,.2f} | Options Net {opt_sign} | Swings Net {sw_sign} | {push_summary_note}{_tap_suffix}"
 
@@ -1653,6 +1676,7 @@ class CanonicalReportAssembler:
         volatility_context: Optional[Dict[str, Any]] = None,
         governance_scorecard: Optional[Dict[str, Any]] = None,
         settlement_context: Optional[Dict[str, Any]] = None,
+        exit_aging: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Tuple[str, str]:
         """
         Assembles the complete 6-Section Markdown report and validates push alert payload size.
@@ -1770,6 +1794,7 @@ class CanonicalReportAssembler:
             swing_sum=swing_sum,
             push_summary_note=push_summary_note,
             governance_scorecard=governance_scorecard,
+            exit_aging=exit_aging,
         )
         byte_len = len(push_msg.encode("utf-8"))
 
@@ -1832,6 +1857,17 @@ class CanonicalReportAssembler:
             from mobile_desktop_runner import DAY_INTERVAL_TOTAL as _day_total
         except Exception:
             _day_total = 40
+        # P5 5.1: one options + swings "Closed today" table, last section before the commentary.
+        closed_md = ""
+        try:
+            from report_brief import closed_today_md
+            closed_md = closed_today_md({"realized_options_trades": opt_sum.get("realized_trades") or [],
+                                         "realized_swings": realized_swings or [],
+                                         "realized_fno_net": opt_sum.get("total_realized_net")})
+        except Exception as exc:  # noqa: BLE001 - never block the report
+            import logging
+            logging.getLogger("sutrana").warning("closed-today section skipped: %s", exc)
+
         report = f"""# {timestamp_str}: Interval #{interval_num} / {_day_total} Operational Audit & Telemetry
 **Trading Session Date:** {now_ist().strftime('%A, %d-%B-%Y')}  
 
@@ -1931,7 +1967,7 @@ TAX COMPLIANCE: SECTION 111A STCG (20.80%) & F&O BUSINESS INCOME (31.20% SLAB)
 
 #### 6. FORECAST ACCURACY, PREDICTION ERROR & CONTINUOUS LEARNING AUDIT
 {forecast_audit_md}
-{forward_strikes_md}
+{forward_strikes_md}{closed_md}
 
 ---
 *Report generated deterministically by FullSpectrumTradingEngine & CanonicalReportAssembler.*  

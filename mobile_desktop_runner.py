@@ -1628,6 +1628,9 @@ def evaluate_event_alerts(
             ev["subject"] = f"[{ev['severity']}] SuTrAna Alert: {ev['title']}"
             fired.append(ev)
 
+    if "exit_directives" in prev_state:   # P5: owned by exit_aging, keep it
+        new_state["exit_directives"] = prev_state["exit_directives"]
+
     try:
         atomic_write_json(st_file, new_state)
     except OSError:

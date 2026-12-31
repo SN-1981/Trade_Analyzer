@@ -220,6 +220,19 @@ def _with_learning_block(fragment: str, stamp: str) -> str:
         return fragment
 
 
+def _with_commentary(fragment: str, md_path: str) -> str:
+    """Append the collapsed desk commentary. SUTRANA_BRIEF_LLM (default on). Never raises."""
+    if not _env_flag("SUTRANA_BRIEF_LLM", default=True):
+        return fragment
+    try:
+        import report_brief
+        with open(md_path, "r", encoding="utf-8") as fh:
+            return fragment + report_brief.commentary(fh.read())
+    except Exception as exc:  # noqa: BLE001 - an extra card must never break the report
+        _logger.debug("desk commentary skipped: %s", exc)
+        return fragment
+
+
 def _wrap_complete_document(fragment: str, title: str) -> str:
     """Wrap ViewModel fragment in a complete email-safe HTML document."""
     try:
@@ -288,6 +301,7 @@ def _render_latest_one_minute_inner(daily_dir: str, sidecar: bool = True) -> dic
         return _latest_result(False, "engine produced empty fragment", inputs=len(inputs))
 
     fragment = _with_learning_block(fragment, stamp)    # ENH-27 (end-of-day only by default)
+    fragment = _with_commentary(fragment, latest)       # P5 5.4
     doc = _wrap_complete_document(fragment, title)
 
     html_path = os.path.join(daily_dir, f"interval_{stamp}_{str(kind).lower()}_one_minute.html")

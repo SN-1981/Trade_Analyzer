@@ -33,8 +33,18 @@ def _run_phase_distribute(
     """V-28 (Phase 5: Distribute): Native push, V-40 deduplicated event alerts, and milestone email."""
     import mobile_desktop_runner as _mdr
 
-    _mdr.dispatch_native_alert(push_alert)
-    _mdr.log_telemetry("PUSH_ALERT", push_alert)
+    # P5 5.2: "PENDING:" means only already-pushed exits remain, so the device stays quiet.
+    import exit_aging as _exit_aging
+    aging = (interval_kpis or {}).get("exit_aging") or {}
+    day = str(current_date_str)[:10]
+    exits_pushed = {t for t, i in aging.items() if not i.get("due")}
+    if str(push_alert).startswith("PENDING:"):
+        _mdr.log_telemetry("PUSH_SUPPRESSED", push_alert)
+    else:
+        delivered = _mdr.dispatch_native_alert(push_alert)
+        _mdr.log_telemetry("PUSH_ALERT", push_alert)
+        if delivered is not False and aging and "--test" not in sys.argv and "--dry-run" not in sys.argv:
+            exits_pushed.update(_exit_aging.mark_pushed(push_alert, aging, day))
     try:
         _ev_alerts = _mdr.evaluate_event_alerts(
             nifty_spot=nifty_spot,
@@ -51,6 +61,9 @@ def _run_phase_distribute(
         )
         for _ev in _ev_alerts:
             _mdr.log_telemetry("EVENT_ALERT", f"[{_ev['severity']}] {_ev['title']} — {_ev['detail']}", level="WARN")
+            # The stop-floor event repeats an exit already pushed today; it stays in the email.
+            if _ev.get("type") == "stop_hit" and str(_ev.get("key", "")).split(":", 1)[-1].upper() in exits_pushed:
+                continue
             _mdr.dispatch_native_alert(f"[{_ev['severity']}] {_ev['title']}", title="SUTRANA EVENT")
     except (OSError, ValueError, TypeError, KeyError) as _ev_exc:
         _mdr.log_telemetry("EVENT_ALERT", f"Event alert evaluation skipped: {_ev_exc}", level="WARN")
@@ -67,7 +80,7 @@ def _run_phase_distribute(
         # so subjects always read NO ACTION even when the push said ACTION.
         _act_headline = None
         _pa = str(push_alert or "").strip()
-        if _pa.upper().startswith("ACTION:"):
+        if _pa.upper().startswith(("ACTION:", "CRITICAL:", "PENDING:")):
             _act_headline = _pa.split("|", 1)[0].strip()
         try:
             sub = _mdr.build_email_subject(

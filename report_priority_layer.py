@@ -709,7 +709,7 @@ def _sec_options(D, hist) -> str:
                 "".join(f'<div style="margin-top:5px;">{_E(n)} [{_E(t)}]: {_E(w)} {_E(_n(a))}</div>' for n, t, w, a in D["dirs"]) + "</div>")
     elif "Options Risk Management: CLEAR" in D["T"]:
         out += f'<div style="margin:10px 0;font-size:12px;color:{_MUT};">Engine options risk check: clear, all wings intact.</div>'
-    if D["closed"]:
+    if D["closed"] and not D.get("hide_closed"):
         crow = []
         for r in D["closed"]:
             try:
@@ -802,11 +802,22 @@ def _sec_do_now(D, Q, hist) -> str:
     for pri, label, name, text, kind in Q:
         if pri > 3:
             continue
+        aged = (D.get("aging") or {}).get(str(name).upper()) if label in ("Exit", "Trim / stop") else None
+        if aged and not aged["full"]:
+            from exit_aging import age_text
+            cmd = (f'<div style="font-size:12px;color:#475569;">Once sold: python portfolio_manager.py remove --ticker {_E(name)}</div>'
+                   if label == "Exit" else "")
+            cards.append(f'<div style="border-left:4px solid {_NEG};background:#fef2f2;border-radius:6px;padding:8px 10px;margin-bottom:8px;">'
+                         f'<div style="font-size:14px;font-weight:800;">{_E(aged["directive"])} {_E(name)} — {_E(age_text(aged))}</div>{cmd}</div>')
+            continue
         verb = verbs.get(label, label)
         row = D["mat"].get(name)
         price = f" near {row[2]}" if row and len(row) > 2 else ""
         since = _first_flagged(hist, D, f"{verb}|{name}")
         age = f'<div style="font-size:11px;color:{_WARN};">Open since {_E(since)}</div>' if since else ""
+        if aged and aged["day"] > 1:
+            from exit_aging import age_text
+            age = f'<div style="font-size:11px;color:{_WARN};">{_E(age_text(aged).capitalize())}</div>'
         edge, bg = ((_NEG, "#fef2f2") if pri == 0 or kind == "x" else (_WARN, "#fffbeb"))
         cards.append(f'<div style="border-left:4px solid {edge};background:{bg};border-radius:6px;padding:8px 10px;margin-bottom:8px;">'
                      f'<div style="font-size:15px;font-weight:800;">{_E(verb.upper())} {_E(name)}{_E(price)}</div>'
@@ -897,21 +908,28 @@ def render_priority_layer(md: str, kpis: Optional[Dict[str, Any]] = None, *, tit
         import report_brief as rb  # imports helpers from this module
         advice = rb.split_advisories(D, kpis)
         Q, F = build_actions(D, P, H)
+        D["aging"] = (kpis or {}).get("exit_aging") or {}
         top: List[str] = []
         if brief:
             for fn, args in ((_sec_market, (D, kpis)), (rb.headline, (D, Q)), (_sec_timing, (D,)),
-                             (_sec_do_now, (D, Q, hist)), (_sec_money, (D, kpis)), (rb.levels, (D, kpis)),
+                             (_sec_do_now, (D, Q, hist)), (rb.pending_exits, (D,)), (_sec_money, (D, kpis)), (rb.levels, (D, kpis)),
                              (rb.watch_stocks, (D, H, kpis)), (rb.market_read, (D, kpis, advice)),
-                             (_sec_moves, (D, H)), (rb.next_entries, (D,))):
+                             (_sec_moves, (D, H)), (rb.next_entries, (D,)),
+                             (rb.closed_today, (kpis,))):
                 try:
                     top.append(fn(*args))
+                    if fn is rb.closed_today and top[-1]:
+                        D["hide_closed"] = True   # one "Closed today" table per report
                 except Exception:
                     _log.exception("priority layer section %s failed", fn.__name__)
+            # The sale command is already on the Do now card; print it once.
+            Q = [(*q[:3], q[3].split(" It stays listed")[0], q[4]) for q in Q]
         _hist_save(history_path, hist)
         banks = frozenset((kpis or {}).get("bank_tickers") or DEFAULT_BANKS)
         parts = []
         for fn, args in (*(() if brief else ((_sec_timing, (D,)),)), (_sec_hero, (D, P, Q, F, kpis)), (_sec_actions, (Q,)), (_sec_together, (D, H, banks)), (_sec_state, (D,)),
-                         (_sec_checks, (F,)), (_sec_holdings, (D, H)), (_sec_options, (D, hist))):
+                         (_sec_checks, (F,)), (_sec_holdings, (D, H)), (_sec_options, (D, hist)),
+                         *(((rb.paper_book, (kpis,)),) if brief else ())):
             try:
                 parts.append(fn(*args))
             except Exception:  # one broken card must never take down the rest

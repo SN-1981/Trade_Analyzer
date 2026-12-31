@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Tuple
 
-from report_priority_layer import (_E, _INK, _MUT, _NEG, _POS, _WARN, _c, _card, _category, _col, _inr, _n, _num)
+from report_priority_layer import (_E, _INK, _MUT, _NEG, _POS, _WARN, _c, _card, _category, _col, _inr, _n, _num, _pc)
 
 WATCH_PCT = 5.0
 
@@ -182,6 +182,107 @@ def since_last(kpis) -> str:
         if isinstance(v, (int, float)):
             bits.append(f'{label} <span style="color:{_col(v)};">{_inr(v)}</span>')
     return f'<div style="font-size:12px;margin-top:8px;">Since {_E(str(f.get("prev_timestamp", "last report")))}: {" · ".join(bits)}</div>'
+
+
+def closed_today_rows(kpis) -> Tuple[List[Dict[str, Any]], Dict[str, float]]:
+    """Today's option and swing closes, with a total that ties to the booked figures.
+
+    F&O tax is levied on the aggregate, so it is shared across the winning legs.
+    """
+    k = kpis or {}
+    opts = [t for t in (k.get("realized_options_trades") or []) if isinstance(t, dict)]
+    gross = [float(t.get("gross_pnl") or 0.0) for t in opts]
+    net_total = k.get("realized_fno_net")
+    if net_total is None:
+        taxes = [float(t.get("fno_tax") or 0.0) for t in opts]
+    else:
+        tax_total = max(0.0, round(sum(gross) - float(net_total), 2))
+        winners = sum(g for g in gross if g > 0)
+        taxes = [round(tax_total * g / winners, 2) if g > 0 and winners > 0 else 0.0 for g in gross]
+        if winners > 0:   # rounding remainder goes to the last winner
+            last = max(i for i, g in enumerate(gross) if g > 0)
+            taxes[last] = round(taxes[last] + tax_total - sum(taxes), 2)
+    rows = [dict(name=str(t.get("leg_name") or ""), book="Option", entry=float(t.get("entry_prem") or 0.0),
+                 exit=float(t.get("exit_prem") or 0.0), reason=str(t.get("close_reason") or ""),
+                 tax=tax, net=round(g - tax, 2)) for t, g, tax in zip(opts, gross, taxes)]
+    for t in (k.get("realized_swings") or []):
+        if isinstance(t, dict):
+            rows.append(dict(name=str(t.get("ticker") or ""), book="Swing", entry=float(t.get("entry_price") or 0.0),
+                             exit=float(t.get("exit_price") or 0.0), reason=str(t.get("close_reason") or ""),
+                             tax=float(t.get("stcg_tax") or 0.0), net=float(t.get("net_pnl") or 0.0)))
+    total = {key: round(sum(r[key] for r in rows), 2) for key in ("tax", "net")}
+    return rows, total
+
+
+def closed_today_md(kpis) -> str:
+    """Markdown section for the full report."""
+    rows, total = closed_today_rows(kpis)
+    head = "\n\n---\n\n### CLOSED TODAY (OPTIONS + SWINGS)\n"
+    if not rows:
+        return head + "Nothing closed today.\n"
+    lines = ["| Instrument | Book | Entry → Exit | Reason | Tax | Net (post-tax) |",
+             "| :--- | :--- | :---: | :--- | :---: | :---: |"]
+    lines += [f"| {r['name']} | {r['book']} | ₹{r['entry']:,.2f} → ₹{r['exit']:,.2f} | {r['reason']} | "
+              f"₹{r['tax']:,.2f} | {_inr(r['net'], 2)} |" for r in rows]
+    lines.append(f"| TOTAL | — | — | — | ₹{total['tax']:,.2f} | {_inr(total['net'], 2)} |")
+    return head + "\n".join(lines) + "\n"
+
+
+def closed_today(kpis) -> str:
+    """Brief card. "" only when the interval JSON does not carry the closed-trade keys."""
+    k = kpis or {}
+    if "realized_options_trades" not in k and "realized_swings" not in k:
+        return ""
+    rows, total = closed_today_rows(k)
+    if not rows:
+        return _card("Closed today", f'<div style="font-size:13px;">Nothing closed today.</div>')
+    body = [_row(f"<b>{_E(r['name'])}</b> · {r['book']}", _c(r["net"], _inr(r["net"], 2), True),
+                 f"₹{r['entry']:,.2f} → ₹{r['exit']:,.2f} · {_E(r['reason'])} · tax ₹{r['tax']:,.2f}") for r in rows]
+    body.append(_row("<b>TOTAL</b>", _c(total["net"], _inr(total["net"], 2), True), f"tax ₹{total['tax']:,.2f}"))
+    return _card("Closed today", _table(body))
+
+
+def paper_book(kpis) -> str:
+    """Paper (shadow) strangle legs. Short premium, so a falling price is a gain."""
+    legs = []
+    for p in ((kpis or {}).get("paper_horizon_book") or []):
+        entry = float(p.get("entry_prem") or 0.0)
+        if entry > 0:
+            curr = float(p["curr_prem"] if p.get("curr_prem") is not None else entry)
+            legs.append(((entry - curr) / entry * 100.0, entry, curr, p))
+    if not legs:
+        return ""
+    rows = [_row(f"<b>{_E(str(p.get('horizon_tag', '')))}</b> {_E(str(p.get('name', '')))}",
+                 _c(mtm, _pc(mtm), True),
+                 f"₹{entry:,.2f} → ₹{curr:,.2f} · {_E(str(p.get('status') or 'PAPER_OPEN').replace('_', ' '))}")
+            for mtm, entry, curr, p in legs]
+    moves = [leg[0] for leg in legs]
+    note = (f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">{len(legs)} paper leg{"s" if len(legs) != 1 else ""}: '
+            f'best {_pc(max(moves))}, worst {_pc(min(moves))}; excluded from realized P&amp;L.</div>')
+    return _card("Paper tracker", _table(rows) + note)
+
+
+def pending_exits(D) -> str:
+    """One line after the close listing exits still open."""
+    aging = D.get("aging") or {}
+    if not aging or D["mn"] < 15 * 60 + 30:
+        return ""
+    items = ", ".join(f"{t} (day {i['day']})" for t, i in sorted(aging.items(), key=lambda x: -x[1]["day"]))
+    return _card("Pending exits", f'<div style="font-size:13px;">{_E(items)}</div>')
+
+
+def commentary(md_text: str) -> str:
+    """The model's desk commentary, collapsed. "" when the report has none."""
+    parts = re.split(r"^### STRATEGIC DESK COMMENTARY[^\n]*\n", md_text or "", flags=re.M)
+    if len(parts) < 2 or not parts[-1].strip():
+        return ""
+    lines = []
+    for line in parts[-1].strip().splitlines():
+        line = re.sub(r"^\s*(?:[*-]\s+|#+\s*)", "", line).replace("**", "").replace("`", "").strip()
+        if line and line != "---":
+            lines.append(f'<div style="margin-bottom:6px;">{_E(line)}</div>')
+    return ('<details style="margin-bottom:20px;"><summary style="font-size:14px;font-weight:800;padding:10px 0;cursor:pointer;">'
+            f'Desk commentary (model)</summary><div style="font-size:13px;line-height:1.5;">{"".join(lines)}</div></details>')
 
 
 def next_entries(D) -> str:
