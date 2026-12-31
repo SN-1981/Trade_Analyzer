@@ -614,6 +614,69 @@ def _run_bridge_sections(sections, parallel: Optional[bool] = None) -> Dict[str,
     return results
 
 
+def _bridge_chain_budget_sec() -> float:
+    """Time reserved for each index option chain, independent of the other bridge sections."""
+    try:
+        return float(os.getenv("SUTRANA_BRIDGE_CHAIN_BUDGET_SEC", "") or 15)
+    except ValueError:
+        return 15.0
+
+
+def _log_bridge_section(name: str, started: float, rows: int) -> None:
+    log_telemetry("BRIDGE_SECTION", f"{name}: {rows} rows in {time.time() - started:.1f}s",
+                  level="INFO" if rows else "WARN")
+
+
+def _bridge_fetch_chains(
+    nifty: float,
+    bnifty: Optional[float],
+    existing_data: Dict[str, Any],
+    same_day_fn,
+    deadline_t0: Optional[float] = None,
+) -> tuple:
+    """NIFTY then BANKNIFTY option chain: (rows, fresh, bn_rows, fresh_bn).
+
+    A failed or empty fetch keeps the same-day cached rows (and so their older timestamp).
+    """
+    def _one(label: str, section: str, spot: Optional[float], fetch) -> tuple:
+        rows = existing_data.get(section, []) if same_day_fn(section) else []
+        fresh: list = []
+        if not spot or float(spot) <= 0:
+            return rows, fresh
+        started = time.time()
+        try:
+            if deadline_t0 is not None and _bridge_over_budget(deadline_t0):
+                raise TimeoutError(f"bridge budget exceeded before {label} chain")
+            fresh = fetch(float(spot))
+            if fresh:
+                prev_oi = {
+                    (str(r.get("expiry") or ""), float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
+                    for r in (rows or []) if isinstance(r, dict)
+                }
+                for row in fresh:
+                    key = (str(row.get("expiry") or ""), float(row["strike"]), str(row["option_type"]).upper())
+                    if prev_oi.get(key, 0) > 0:
+                        row["change_oi"] = round(float(row["oi"]) - prev_oi[key], 2)
+                rows = fresh
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+            log_telemetry("MCP_BRIDGE_REFRESH", f"{label} option chain OI fetch non-blocking note: {exc}", level="WARN")
+        _log_bridge_section(f"{label} chain", started, len(fresh))
+        return rows, fresh
+
+    def _nifty_fetch(spot: float):
+        from kite_mcp_server import fetch_nifty_option_chain_with_oi
+        return fetch_nifty_option_chain_with_oi(spot, num_strikes=8, timeout=8, budget_sec=_bridge_chain_budget_sec())
+
+    def _bn_fetch(spot: float):
+        from kite_mcp_server import fetch_index_option_chain_with_oi
+        return fetch_index_option_chain_with_oi("BANKNIFTY", spot, num_strikes=8, timeout=8,
+                                                budget_sec=_bridge_chain_budget_sec())
+
+    res = _run_bridge_sections([("nifty_chain", lambda: _one("NIFTY", "option_chain", nifty, _nifty_fetch)),
+                                ("bn_chain", lambda: _one("BANKNIFTY", "banknifty_option_chain", bnifty, _bn_fetch))])
+    return (*res["nifty_chain"], *res["bn_chain"])
+
+
 def _bridge_fetch_derivatives_and_chain(
     nifty: float,
     stock_tickers: set,
@@ -622,6 +685,7 @@ def _bridge_fetch_derivatives_and_chain(
     same_day_fn,
     bnifty: Optional[float] = None,
     deadline_t0: Optional[float] = None,
+    chains: Optional[tuple] = None,
 ) -> tuple:
     """V-28 / ENH-13: Fetches live NIFTY & BANKNIFTY option chain OI matrices, index futures, and stock F&O derivatives.
 
@@ -633,57 +697,20 @@ def _bridge_fetch_derivatives_and_chain(
     def _past_deadline() -> bool:
         return deadline_t0 is not None and _bridge_over_budget(deadline_t0)
 
-    # ENH-26: the four sections below read the same inputs and write separate results, so they do not depend on
+    # ENH-26: the sections below read the same inputs and write separate results, so they do not depend on
     # each other. _run_bridge_sections runs them one after another (default, as before) or concurrently when
     # SUTRANA_BRIDGE_PARALLEL is on.
-    def _sec_nifty_chain():
-        option_chain_rows = existing_data.get("option_chain", []) if same_day_fn("option_chain") else []
-        fresh_chain = []
-        try:
-            if _past_deadline():
-                raise TimeoutError("bridge budget exceeded before NIFTY chain")
-            from kite_mcp_server import fetch_nifty_option_chain_with_oi
-            fresh_chain = fetch_nifty_option_chain_with_oi(float(nifty), num_strikes=8, timeout=8)
-            if fresh_chain:
-                prev_oi_map = {
-                    (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                    for r in (option_chain_rows or []) if isinstance(r, dict)
-                }
-                for row in fresh_chain:
-                    key = (float(row["strike"]), str(row["option_type"]).upper())
-                    if key in prev_oi_map and prev_oi_map[key] > 0:
-                        row["change_oi"] = round(float(row["oi"]) - prev_oi_map[key], 2)
-                option_chain_rows = fresh_chain
-        except (ImportError, OSError, ValueError, TypeError, KeyError) as _oce:
-            log_telemetry("MCP_BRIDGE_REFRESH", f"Option chain OI fetch non-blocking note: {_oce}", level="WARN")
-        return option_chain_rows, fresh_chain
-
-    def _sec_bn_chain():
-        bn_chain_rows = existing_data.get("banknifty_option_chain", []) if same_day_fn("banknifty_option_chain") else []
-        fresh_bn_chain = []
-        if bnifty and float(bnifty) > 0 and not _past_deadline():
-            try:
-                from kite_mcp_server import fetch_index_option_chain_with_oi
-                fresh_bn_chain = fetch_index_option_chain_with_oi("BANKNIFTY", float(bnifty), num_strikes=8, timeout=8)
-                if fresh_bn_chain:
-                    prev_bn_oi = {
-                        (float(r.get("strike", 0)), str(r.get("option_type", "")).upper()): float(r.get("oi", 0))
-                        for r in (bn_chain_rows or []) if isinstance(r, dict)
-                    }
-                    for row in fresh_bn_chain:
-                        key = (float(row["strike"]), str(row["option_type"]).upper())
-                        if key in prev_bn_oi and prev_bn_oi[key] > 0:
-                            row["change_oi"] = round(float(row["oi"]) - prev_bn_oi[key], 2)
-                    bn_chain_rows = fresh_bn_chain
-            except (ImportError, OSError, ValueError, TypeError, KeyError) as _bnce:
-                log_telemetry("MCP_BRIDGE_REFRESH", f"Bank Nifty option chain OI fetch non-blocking note: {_bnce}", level="WARN")
-        return bn_chain_rows, fresh_bn_chain
+    # Chains first. refresh_mcp_bridge normally passes them in, already fetched ahead of everything else.
+    if chains is None:
+        chains = _bridge_fetch_chains(nifty, bnifty, existing_data, same_day_fn, deadline_t0)
 
     def _sec_index_futs():
         index_futs: Dict[str, Any] = {}
         for _fk in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi"):
             if same_day_fn("indices") and _fk in existing_data:
                 index_futs[_fk] = existing_data[_fk]
+        started = time.time()
+        fresh_futs: Dict[str, Any] = {}
         try:
             if _past_deadline():
                 raise TimeoutError("bridge budget exceeded before index futures")
@@ -693,11 +720,13 @@ def _bridge_fetch_derivatives_and_chain(
                 index_futs.update(fresh_futs)
         except (ImportError, OSError, ValueError, TypeError, KeyError) as _ife:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Index futures quote non-blocking note: {_ife}", level="WARN")
+        _log_bridge_section("index futures", started, sum(1 for k in ("nifty_fut", "banknifty_fut") if (fresh_futs or {}).get(k)))
         return index_futs
 
     def _sec_stock_deriv():
         stock_deriv_map = existing_data.get("stock_derivatives", {}) if same_day_fn("stock_derivatives") else {}
         fresh_sderiv = {}
+        started = time.time()
         try:
             if _past_deadline():
                 raise TimeoutError("bridge budget exceeded before stock derivatives")
@@ -711,12 +740,11 @@ def _bridge_fetch_derivatives_and_chain(
                 stock_deriv_map = fresh_sderiv
         except (ImportError, OSError, ValueError, TypeError, KeyError) as _sde:
             log_telemetry("MCP_BRIDGE_REFRESH", f"Stock F&O derivatives non-blocking note: {_sde}", level="WARN")
+        _log_bridge_section("stock derivatives", started, len(fresh_sderiv or {}))
         return stock_deriv_map, fresh_sderiv
 
-    _res = _run_bridge_sections([("nifty_chain", _sec_nifty_chain), ("bn_chain", _sec_bn_chain),
-                                 ("index_futs", _sec_index_futs), ("stock_deriv", _sec_stock_deriv)])
-    option_chain_rows, fresh_chain = _res["nifty_chain"]
-    bn_chain_rows, fresh_bn_chain = _res["bn_chain"]
+    _res = _run_bridge_sections([("index_futs", _sec_index_futs), ("stock_deriv", _sec_stock_deriv)])
+    option_chain_rows, fresh_chain, bn_chain_rows, fresh_bn_chain = chains
     index_futs = _res["index_futs"]
     stock_deriv_map, fresh_sderiv = _res["stock_deriv"]
 
@@ -839,6 +867,10 @@ def refresh_mcp_bridge() -> bool:
         india_vix = float(_raw_kite_vix) if _raw_kite_vix is not None and float(_raw_kite_vix) > 0 else None
         nifty_ohlc = None
         bnifty_ohlc = None
+        # Option chains go first, on their own reserved budget: the roll gate depends on them.
+        chains = None
+        if nifty and bnifty:
+            chains = _bridge_fetch_chains(float(nifty), float(bnifty), existing_data, _section_is_same_day)
         if remote_quotes and _bridge_over_budget(t0):
             log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping Kite OHLC fetch, keeping cached sections.", level="WARN")
         if remote_quotes and not _bridge_over_budget(t0):
@@ -906,18 +938,25 @@ def refresh_mcp_bridge() -> bool:
         # milestone (observed 81s end-to-end on Sat 12-Dec).
         if _bridge_over_budget(t0):
             log_telemetry("MCP_BRIDGE_REFRESH", f"Refresh budget exceeded ({round(time.time() - t0, 1)}s > {BRIDGE_REFRESH_BUDGET_SEC:.0f}s); skipping derivatives sweep, keeping same-day cached sections.", level="WARN")
-            _deriv_res = (
+            _chains = chains or (
                 existing_data.get("option_chain", []) if _section_is_same_day("option_chain") else [],
-                False,
-                existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {},
                 False,
                 existing_data.get("banknifty_option_chain", []) if _section_is_same_day("banknifty_option_chain") else [],
                 False,
+            )
+            _deriv_res = (
+                _chains[0],
+                _chains[1],
+                existing_data.get("stock_derivatives", {}) if _section_is_same_day("stock_derivatives") else {},
+                False,
+                _chains[2],
+                _chains[3],
                 {k: existing_data[k] for k in ("nifty_fut", "nifty_fut_oi", "banknifty_fut", "banknifty_fut_oi") if _section_is_same_day("indices") and k in existing_data},
             )
         else:
             _deriv_res = _bridge_fetch_derivatives_and_chain(
                 nifty, stock_tickers, stocks_ltp, existing_data, _section_is_same_day, bnifty=bnifty, deadline_t0=t0,
+                chains=chains,
             )
         option_chain_rows, fresh_chain, stock_deriv_map, fresh_sderiv = _deriv_res[:4]
         bn_chain_rows = _deriv_res[4] if len(_deriv_res) > 4 else []
@@ -990,10 +1029,19 @@ def refresh_mcp_bridge() -> bool:
 
         atomic_write_json(MCP_BRIDGE_PATH, payload)
 
+        def _chain_summary(section: str) -> str:
+            text = f"{len(payload.get(section) or [])} rows"
+            try:
+                age = (get_ist_now() - datetime.fromisoformat(section_timestamps[section])).total_seconds()
+                text += f" (age {max(0, age):.0f}s)"
+            except (TypeError, ValueError, KeyError):
+                pass
+            return text
+
         data_src = "STALE CACHE FALLBACK (prior session)" if used_stale_fallback else ("Kite Remote MCP" if remote_quotes else "NSE India HTTP / BS Greeks")
         log_telemetry(
             "MCP_BRIDGE_REFRESH",
-            f"{'WARN' if used_stale_fallback else 'SUCCESS'} ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Options: {len(payload['options_data'])} | Latency: {latency}s",
+            f"{'WARN' if used_stale_fallback else 'SUCCESS'} ({data_src}) - Nifty: ₹{nifty:,.2f} | Bank Nifty: ₹{bnifty:,.2f} | Stocks: {len(payload['stocks_ltp'])} | Nifty chain: {_chain_summary('option_chain')} | BN chain: {_chain_summary('banknifty_option_chain')} | Legs: {len(payload['options_data'])} | Latency: {latency}s",
             level="WARN" if used_stale_fallback else "SUCCESS"
         )
         try:

@@ -198,7 +198,9 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
         u_clean = u_raw
     cache_key = f"{u_clean}_{expiry or 'NEAR'}"
     now_ts = time.time()
-    if cache_key in _CHAIN_CACHE and (now_ts - _CHAIN_CACHE[cache_key]["ts"]) < 180:
+    # A reply cached for a smaller `limit` (stock derivatives ask for 5) must not narrow a later full chain.
+    if (cache_key in _CHAIN_CACHE and (now_ts - _CHAIN_CACHE[cache_key]["ts"]) < 180
+            and _CHAIN_CACHE[cache_key].get("limit", limit) >= limit):
         return _CHAIN_CACHE[cache_key]["data"]
 
     import subprocess
@@ -225,7 +227,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
             except (ValueError, TypeError, KeyError) as _pe:
                 _logger.debug("option chain parse skipped: %s", _pe)
                 _res = None
-            _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": _res}
+            _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": _res, "limit": limit}
             return _res
         except mcp_session.SessionUnavailable as _se:
             _logger.debug("persistent MCP session unavailable (%s); using one-shot call", _se)
@@ -313,7 +315,7 @@ def fetch_option_chain_mcp(underlying: str = "NIFTY", expiry: Optional[str] = No
     if t.is_alive():
         _kill_proc_box(_proc_box, "option_chain")
 
-    _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": chain_box[0]}
+    _CHAIN_CACHE[cache_key] = {"ts": now_ts, "data": chain_box[0], "limit": limit}
     return chain_box[0]
 
 def _kite_expiry_token(exp_date) -> str:
@@ -1413,7 +1415,8 @@ def fetch_index_option_chain_with_oi(
     spot_price: float,
     expiry: Optional[str] = None,
     num_strikes: int = 8,
-    timeout: int = 8
+    timeout: int = 8,
+    budget_sec: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """
     ENH-13: Generalized option-chain OI fetcher for NIFTY (step=50) and BANKNIFTY (step=100).
@@ -1424,7 +1427,11 @@ def fetch_index_option_chain_with_oi(
         return []
     u_norm = "BANKNIFTY" if "BANK" in str(underlying).upper() else "NIFTY"
     step = 100.0 if u_norm == "BANKNIFTY" else 50.0
-    chain_meta = fetch_option_chain_mcp(u_norm, expiry=expiry, limit=150, timeout=max(timeout, 12))
+    started = time.monotonic()
+    meta_timeout = max(timeout, 12)
+    if budget_sec:
+        meta_timeout = min(meta_timeout, budget_sec)
+    chain_meta = fetch_option_chain_mcp(u_norm, expiry=expiry, limit=150, timeout=meta_timeout)
     if not chain_meta or not chain_meta.get("strike_map"):
         return []
 
@@ -1446,7 +1453,12 @@ def fetch_index_option_chain_with_oi(
     if not inst_meta:
         return []
 
-    quotes = _query_kite_remote_mcp_raw("quote", [m[2] for m in inst_meta], timeout=timeout)
+    quote_timeout = timeout
+    if budget_sec:
+        quote_timeout = budget_sec - (time.monotonic() - started)
+        if quote_timeout <= 0:
+            return []
+    quotes = _query_kite_remote_mcp_raw("quote", [m[2] for m in inst_meta], timeout=quote_timeout)
     if not quotes:
         return []
 
@@ -1477,10 +1489,12 @@ def fetch_nifty_option_chain_with_oi(
     spot_price: float,
     expiry: Optional[str] = None,
     num_strikes: int = 8,
-    timeout: int = 8
+    timeout: int = 8,
+    budget_sec: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """Backwards-compatible NIFTY wrapper around fetch_index_option_chain_with_oi()."""
-    return fetch_index_option_chain_with_oi("NIFTY", spot_price, expiry=expiry, num_strikes=num_strikes, timeout=timeout)
+    return fetch_index_option_chain_with_oi("NIFTY", spot_price, expiry=expiry, num_strikes=num_strikes, timeout=timeout,
+                                            budget_sec=budget_sec)
 
 
 def fetch_index_futures_quotes(timeout: int = 8) -> Dict[str, Any]:

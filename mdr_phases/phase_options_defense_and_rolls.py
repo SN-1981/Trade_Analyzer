@@ -173,7 +173,10 @@ def _run_phase_options_defense_and_rolls(
                 )
                 _gate.record(_decision)
                 _act = _decision["action"]
-                _mdr.log_telemetry("ROLL_GATE", f"{_u_norm} {_ot} {_k:.0f}: {_act} - {_decision['reason']}", level="INFO")
+                _lvl, _starved = _gate.note_outcome(_decision)
+                _mdr.log_telemetry("ROLL_GATE", f"{_u_norm} {_ot} {_k:.0f}: {_act} - {_decision['reason']}", level=_lvl)
+                if _starved:
+                    _mdr.log_telemetry("ROLL_GATE_STARVED", _starved, level="WARN")
                 if _act != "LEGACY":
                     _set_note(directives, leg, f"{_act} {leg.get('name')}: {_decision['reason']}.")
                 if _act == "HOLD":

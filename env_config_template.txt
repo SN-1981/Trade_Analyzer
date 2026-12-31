@@ -63,3 +63,6 @@ FIREBASE_DB_URL=https://your-project-id.firebaseio.com/portfolio.json
 
 # Set true if a push/notification channel shows the rupee sign wrongly (alert body only)
 SUTRANA_ALERT_ASCII_RUPEE=false
+
+# Seconds reserved for EACH index option chain in the bridge refresh (NIFTY, BANKNIFTY)
+# SUTRANA_BRIDGE_CHAIN_BUDGET_SEC=15
