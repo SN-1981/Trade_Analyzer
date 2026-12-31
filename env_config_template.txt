@@ -60,3 +60,6 @@ FIREBASE_DB_URL=https://your-project-id.firebaseio.com/portfolio.json
 # SUTRANA_LLM_PAYLOAD_MODE=kpi          # kpi (curated JSON from interval KPIs) | markdown (extract from report)
 # SUTRANA_LLM_PAYLOAD_MAX_CHARS=6000    # budget, applied as chars/4 estimated tokens; 0 = full legacy report
 # SUTRANA_LLM_CACHE=1                   # 0 = call the LLM even when inputs are unchanged
+
+# Set true if a push/notification channel shows the rupee sign wrongly (alert body only)
+SUTRANA_ALERT_ASCII_RUPEE=false

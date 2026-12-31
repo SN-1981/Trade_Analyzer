@@ -46,8 +46,8 @@ def test_write_line_rolls_to_new_day_file_without_restart(tmp_path):
     d2 = d1 + timedelta(minutes=2)
     tf.write_line("before midnight", base_dir=str(tmp_path), now=d1)
     tf.write_line("after midnight", base_dir=str(tmp_path), now=d2)
-    assert (tmp_path / "2026/12/20261214/telemetry_20261214.log").read_text().strip() == "before midnight"
-    assert (tmp_path / "2026/12/20261215/telemetry_20261215.log").read_text().strip() == "after midnight"
+    assert (tmp_path / "2026/12/20261214/telemetry_20261214.log").read_text(encoding="utf-8-sig").strip() == "before midnight"
+    assert (tmp_path / "2026/12/20261215/telemetry_20261215.log").read_text(encoding="utf-8-sig").strip() == "after midnight"
 
 
 def test_size_rotation_keeps_one_compressed_generation(tmp_path, monkeypatch):

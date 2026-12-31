@@ -2307,12 +2307,18 @@ def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> boo
     Strictly trims to <200 bytes.
     """
     import logging as _logging
-    payload = alert_text.encode("utf-8")[:195].decode("utf-8", "ignore")
-    ext_res = _send_external_push(title, payload)
+    def _trim(text: str) -> str:
+        return text.encode("utf-8")[:195].decode("utf-8", "ignore")
+
+    payload = _trim(alert_text)  # logged as-is, ₹ intact
+    # P3: opt-in transliteration for channels that cannot render ₹ (delivered body only).
+    ascii_rupee = os.getenv("SUTRANA_ALERT_ASCII_RUPEE", "false").strip().lower() in ("true", "1", "yes")
+    body = _trim(alert_text.replace("₹", "Rs ")) if ascii_rupee else payload
+    ext_res = _send_external_push(title, body)
     try:
         if "ANDROID_ROOT" in os.environ:
             import subprocess
-            subprocess.run(["termux-notification", "--title", title, "--content", payload], check=False)
+            subprocess.run(["termux-notification", "--title", title, "--content", body], check=False)
             return True
         elif sys.platform == "darwin":
             import subprocess
@@ -2321,7 +2327,7 @@ def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> boo
                     "osascript",
                     "-e",
                     "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run",
-                    payload,
+                    body,
                     title,
                 ],
                 check=False,

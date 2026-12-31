@@ -73,6 +73,7 @@ import smtplib
 import json
 import urllib.request
 import urllib.error
+from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
@@ -1903,7 +1904,8 @@ def send_milestone_report(subject: str, md_text: str, html_body: str, attachment
     start_t = time.time()
     domain_part = sender.split("@", 1)[1] if "@" in sender else "sutrana.local"
     msg = MIMEMultipart("mixed")
-    msg["Subject"] = subject
+    # P3: non-ASCII subjects are explicitly RFC 2047 encoded; ASCII is unchanged.
+    msg["Subject"] = subject if subject.isascii() else Header(subject, "utf-8")
     msg["From"] = f"SuTrAna - Sunil's Trade Analyzer <{sender}>"
     msg["To"] = ", ".join(recipients)
     msg["Date"] = email.utils.formatdate(localtime=True)

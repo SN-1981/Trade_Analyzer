@@ -52,7 +52,9 @@ def test_evaluate_health_stale_bridge_tmp(tmp_path):
     bridge = tmp_path / "mcp_live_feed.json"
     bridge.write_text("{}", encoding="utf-8")
     in_session = datetime(2026, 12, 14, 11, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))  # Monday, intraday
-    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge), now=in_session)
+    # Hermetic: pass an explicit missing interval file. Without this the check falls
+    # back to the repo-live current_interval.json, which a running daemon keeps fresh.
+    h = hw.evaluate_health(db_path=str(db), bridge_path=str(bridge), interval_path=str(tmp_path / "missing_interval.json"), now=in_session)
     assert h["ready"] is False
     assert h["checks"]["db"] is True
     assert h["checks"]["bridge"] is False

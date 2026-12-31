@@ -67,7 +67,9 @@ def write_line(text: str, base_dir: Optional[str] = None, now: Optional[datetime
                     pass
                 except OSError:
                     pass  # e.g. OneDrive lock: skip rotation this time, still write
-            with open(path, "a", encoding="utf-8") as f:
+            # utf-8-sig writes a BOM only at the start of an empty file, so Windows
+            # PowerShell 5.1 and older editors do not read ₹ / — as cp1252.
+            with open(path, "a", encoding="utf-8-sig") as f:
                 f.write(text.rstrip("\n") + "\n")
         return True
     except OSError:

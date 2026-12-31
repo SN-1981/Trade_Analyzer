@@ -113,11 +113,12 @@ def _dead_mans_switch_alert(message: str, details: Dict) -> None:
             smtp_port = int(os.getenv("SMTP_PORT", "465"))
             if sender and password:
                 import smtplib
+                from email.header import Header
                 from email.mime.text import MIMEText
                 from email.mime.multipart import MIMEMultipart
                 
                 msg = MIMEMultipart()
-                msg["Subject"] = f"🚨 SuTrAna Dead-Man's Switch: {message}"
+                msg["Subject"] = Header(f"🚨 SuTrAna Dead-Man's Switch: {message}", "utf-8")
                 msg["From"] = sender
                 msg["To"] = email_to
                 body = f"""SuTrAna Health Watchdog Dead-Man's Switch Alert
