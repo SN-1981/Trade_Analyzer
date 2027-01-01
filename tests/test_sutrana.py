@@ -1337,6 +1337,7 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
     def test_38_swing_entry_badge_and_stage2_exit_settlement(self):
         """Verifies today's swing entries get NEW_ENTRY badge and Stage-2 stop breach settles cleanly."""
         import tempfile, os, shutil
+        from unittest.mock import patch
         from datetime import datetime
         from portfolio_manager import PortfolioManager
         from trading_automation_engine import CanonicalReportAssembler
@@ -1367,7 +1368,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 )
                 c.commit()
             pm.update_spot("DIXON", 12700.0)  # Below 12800 safe_floor -> PRE_REMOVAL_WARNING
-            settled = pm.settle_breached_swings(session_date=today_s)
+            with patch.dict(os.environ, {"SUTRANA_SETTLE_CONFIRM_INTERVALS": "1"}):  # single-interval case
+                settled = pm.settle_breached_swings(session_date=today_s)
             self.assertTrue(any(s["ticker"] == "DIXON" and s["close_reason"] == "STOP_BREACH_EXIT" for s in settled))
             remaining_tickers = [s["ticker"] for s in pm.get_swing_assets()]
             self.assertNotIn("DIXON", remaining_tickers)
@@ -1410,6 +1412,11 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 )
                 c.execute(
                     "UPDATE stocks SET status = 'ACTIVE', current_spot = 4000.0, target_price = 3764.0, safe_floor = 3100.0 WHERE ticker = 'TRENT'"
+                )
+                # Settlement only acts on freshly marked prices.
+                c.execute(
+                    "UPDATE stocks SET spot_updated_at = ? WHERE ticker IN ('HAL', 'TRENT')",
+                    (datetime.now(ist).strftime("%Y-%m-%d %H:%M:%S"),),
                 )
                 c.commit()
 

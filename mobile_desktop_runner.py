@@ -836,7 +836,7 @@ def refresh_mcp_bridge() -> bool:
         heavyweights = portfolio.get_heavyweights()
         swings = portfolio.get_swing_assets()
         stock_tickers = set()
-        for item in heavyweights + swings:
+        for item in portfolio.get_index_heavyweights() + heavyweights + swings:
             t = item.get("ticker")
             if t:
                 stock_tickers.add(str(t).upper().strip())
@@ -2451,7 +2451,8 @@ def run_interval(interval_num: int, timestamp_str: str, nifty_spot: Optional[flo
 
         # 2. Mark phase (stocks + options + expiry settlement)
         _ing["heavyweights"], _ing["swing_assets"] = _run_phase_mark_stocks(
-            _ing["heavyweights"], _ing["swing_assets"], _ing["mcp_data"], _ing["is_trading_day"]
+            _ing["heavyweights"], _ing["swing_assets"], _ing["mcp_data"], _ing["is_trading_day"],
+            data_is_stale=_ing["data_is_stale"],
         )
         _ing["options_legs"] = _run_phase_mark_options(_ing["nifty_spot"], _ing["banknifty_spot"], _ing["mcp_data"])
 

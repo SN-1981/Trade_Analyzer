@@ -76,3 +76,10 @@ SUTRANA_WP_A_SLO_ROWS=250
 #SUTRANA_LEARNING_BLOCK=eod
 # Interim (intraday) directive scoring shown in the brief. Display only. Default: on
 #SUTRANA_INTERIM_SCORING=on
+
+# Auto-exit settlement into the local holdings ledger (no broker orders are placed)
+# SUTRANA_AUTO_SETTLE_EXITS=true          # false: nothing is booked automatically
+# SUTRANA_SETTLE_CONFIRM_INTERVALS=2      # breach intervals needed before booking
+# SUTRANA_SETTLE_CONFIRM_MIN_GAP_SEC=300  # minimum seconds between counted intervals
+# SUTRANA_SETTLE_MAX_PER_DAY=3            # circuit breaker
+# SUTRANA_SETTLE_SPOT_MAX_AGE_SEC=900     # never book on an older price

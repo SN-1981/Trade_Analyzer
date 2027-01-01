@@ -950,6 +950,13 @@ class PortfolioManager:
             _st_cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)").fetchall()}
             if "spot_updated_at" not in _st_cols:
                 c.execute("ALTER TABLE stocks ADD COLUMN spot_updated_at TEXT")
+            for _col, _ddl in (("breach_count", "INTEGER DEFAULT 0"), ("breach_seen_at", "TEXT")):
+                if _col not in _st_cols:
+                    c.execute(f"ALTER TABLE stocks ADD COLUMN {_col} {_ddl}")
+            _srt_cols = {r[1] for r in c.execute("PRAGMA table_info(swing_realized_trades)").fetchall()}
+            for _col in ("asset_type", "exit_source", "directive_date"):
+                if _srt_cols and _col not in _srt_cols:
+                    c.execute(f"ALTER TABLE swing_realized_trades ADD COLUMN {_col} TEXT")
             _sdm_cols2 = {r[1] for r in c.execute("PRAGMA table_info(stock_decision_matrix)").fetchall()}
             for _col, _ddl in (("spot_age_min", "REAL"), ("spot_fresh", "INTEGER")):
                 if _col not in _sdm_cols2:
@@ -2693,6 +2700,46 @@ class PortfolioManager:
             "safety_multiplier": mult,
         }
 
+    def _book_exit(
+        self, c: sqlite3.Connection, row: Dict[str, Any], exit_p: float, close_reason: str,
+        exit_source: str, action: str, note: str, now_str: str, today_str: str,
+        probation_notes: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Close one holding and book it once. Returns None if it was already closed.
+
+        The status change is claimed first, so a repeat or concurrent call cannot book twice.
+        The caller owns the transaction.
+        """
+        from cost_and_tax_model import default_tax_profile
+        import exit_aging
+
+        ticker = row["ticker"]
+        cur = c.execute(
+            "UPDATE stocks SET status = 'CLOSED', action = ?, probation_notes = COALESCE(?, probation_notes), "
+            "updated_at = ? WHERE ticker = ? AND status != 'CLOSED'",
+            (action, probation_notes, now_str, ticker))
+        if cur.rowcount != 1:
+            return None
+        entry_p = float(row.get("entry_price") or 0.0)
+        cap = float(row.get("capital_inr") or 100000.0)
+        shares = int(cap // entry_p) if entry_p > 0 else 0
+        gross = round((exit_p - entry_p) * shares, 2)
+        tax = round(max(0.0, gross * default_tax_profile.stcg_effective_rate), 2)
+        trade = {
+            "ticker": ticker, "shares_qty": shares, "entry_price": entry_p, "exit_price": exit_p,
+            "gross_pnl": gross, "stcg_tax": tax, "net_pnl": round(gross - tax, 2),
+            "close_reason": close_reason, "closed_at": now_str, "session_date": today_str,
+            "asset_type": str(row.get("asset_type") or "SWING"), "exit_source": exit_source,
+            "directive_date": exit_aging.first_seen(ticker),
+        }
+        c.execute(
+            f"INSERT INTO swing_realized_trades ({', '.join(trade)}) VALUES ({', '.join('?' * len(trade))})",
+            tuple(trade.values()))
+        c.execute(
+            "INSERT INTO trade_history (ticker, event_type, price, timestamp, notes) VALUES (?, 'REMOVED_EXIT', ?, ?, ?)",
+            (ticker, exit_p, now_str, note.format(net=trade["net_pnl"])))
+        return trade
+
     def _settle_swing_rows(
         self,
         c: sqlite3.Connection,
@@ -2701,77 +2748,99 @@ class PortfolioManager:
         note_prefix: str,
         now_str: str,
         today_str: str,
+        exit_source: str = "AUTO_STOP",
+        max_per_day: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """Shared helper to close SWING rows into swing_realized_trades and trade_history."""
-        if not rows:
-            return []
+        """Engine-initiated closes (pillars and swings), capped per day."""
+        import exit_aging
 
         settled: List[Dict[str, Any]] = []
+        cap = max_per_day
+        if cap is not None:
+            done = c.execute(
+                "SELECT COUNT(*) FROM swing_realized_trades WHERE session_date = ? "
+                "AND exit_source IN ('AUTO_STOP', 'AUTO_TARGET')", (today_str,)).fetchone()[0]
+            cap = max(0, cap - done)
         for r in rows:
-            ticker = r["ticker"]
-            entry_p = float(r.get("entry_price") or 0.0)
+            if cap is not None and len(settled) >= cap:
+                _logger.warning("[SETTLE_CIRCUIT] Daily auto-settle limit reached; %s left open.", r["ticker"])
+                continue
             exit_p = float(r.get("current_spot") or 0.0)
-            cap = float(r.get("capital_inr") or 100000.0)
-            shares = int(cap // entry_p) if entry_p > 0 else 0
-            from cost_and_tax_model import default_tax_profile
-            gross_pnl = round((exit_p - entry_p) * shares, 2)
-            stcg_tax = round(max(0.0, gross_pnl * default_tax_profile.stcg_effective_rate), 2)
-            net_pnl = round(gross_pnl - stcg_tax, 2)
-
-            c.execute("""
-            INSERT INTO swing_realized_trades (
-                ticker, shares_qty, entry_price, exit_price, gross_pnl, stcg_tax, net_pnl,
-                close_reason, closed_at, session_date
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (ticker, shares, entry_p, exit_p, gross_pnl, stcg_tax, net_pnl, close_reason, now_str, today_str))
-
-            c.execute("""
-            INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
-            VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
-            """, (ticker, exit_p, now_str, f"{note_prefix} at ₹{exit_p:.2f} (Net ₹{net_pnl:+,.2f})"))
-
-            c.execute("""
-            UPDATE stocks
-            SET status = 'CLOSED', action = ?, updated_at = ?
-            WHERE ticker = ?
-            """, (close_reason, now_str, ticker))
-
-            settled.append({
-                "ticker": ticker,
-                "shares_qty": shares,
-                "entry_price": entry_p,
-                "exit_price": exit_p,
-                "gross_pnl": gross_pnl,
-                "stcg_tax": stcg_tax,
-                "net_pnl": net_pnl,
-                "close_reason": close_reason,
-                "closed_at": now_str,
-                "session_date": today_str,
-            })
+            trade = self._book_exit(
+                c, r, exit_p, close_reason, exit_source, close_reason,
+                f"{note_prefix} at ₹{exit_p:.2f} (Net ₹{{net:+,.2f}})", now_str, today_str)
+            if trade:
+                settled.append(trade)
         c.commit()
+        for trade in settled:
+            exit_aging.clear_ticker(trade["ticker"])
         return settled
+
+    def _settle_candidates(
+        self, rows: List[Dict[str, Any]], only_tickers: Optional[set], now_dt: datetime
+    ) -> List[Dict[str, Any]]:
+        """Fail-safe filter: fetched fresh, and a price that is not obviously a bad tick."""
+        from exit_settlement import env_int
+
+        max_age = env_int("SUTRANA_SETTLE_SPOT_MAX_AGE_SEC", 900)
+        out = []
+        for r in rows:
+            spot = float(r.get("current_spot") or 0.0)
+            floor = float(r.get("safe_floor") or 0.0)
+            if only_tickers is not None and str(r["ticker"]).upper() not in only_tickers:
+                continue
+            try:
+                seen = datetime.strptime(str(r.get("spot_updated_at"))[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+            if (now_dt.replace(tzinfo=None) - seen).total_seconds() > max_age:
+                continue
+            if spot <= 0 or spot < 0.5 * floor:
+                _logger.warning("[SETTLE_PRICE] Implausible price %.2f for %s; not booked.", spot, r["ticker"])
+                continue
+            out.append(r)
+        return out
 
     def settle_breached_swings(
         self,
         session_date: Optional[str] = None,
-        conn: Optional[sqlite3.Connection] = None
+        conn: Optional[sqlite3.Connection] = None,
+        only_tickers: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Stage-2 Graceful Exit: closes SWING stocks in PRE_REMOVAL_WARNING (spot < safe_floor),
-        records realized P&L + STCG into swing_realized_trades and REMOVED_EXIT in trade_history,
-        so exited stocks appear in today's Realized Swing Exits ledger and drop out of tomorrow's active table.
+        Books pillars and swings that stay below safe_floor for the required number of intervals.
+        Callers must apply exit_settlement.gate() first (hours, stale data, test/dry run, kill switch).
         """
+        from exit_settlement import env_int
+
         _now_ist = now_ist()
         now_str = _now_ist.strftime("%Y-%m-%d %H:%M:%S")
         today_str = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
+        need = max(1, env_int("SUTRANA_SETTLE_CONFIRM_INTERVALS", 2))
+        gap = env_int("SUTRANA_SETTLE_CONFIRM_MIN_GAP_SEC", 300)
 
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             c.row_factory = sqlite3.Row
             rows = [dict(r) for r in c.execute(
-                "SELECT * FROM stocks WHERE asset_type = 'SWING' AND status = 'PRE_REMOVAL_WARNING' AND current_spot < safe_floor"
+                "SELECT * FROM stocks WHERE status = 'PRE_REMOVAL_WARNING' AND current_spot < safe_floor"
             ).fetchall()]
+            confirmed = []
+            for r in self._settle_candidates(rows, only_tickers, _now_ist):
+                count, seen = int(r.get("breach_count") or 0), str(r.get("breach_seen_at") or "")
+                if not seen.startswith(now_str[:10]):
+                    count, seen = 0, ""
+                if not seen or (
+                    datetime.strptime(now_str, "%Y-%m-%d %H:%M:%S")
+                    - datetime.strptime(seen, "%Y-%m-%d %H:%M:%S")
+                ).total_seconds() >= gap:
+                    count += 1
+                    c.execute("UPDATE stocks SET breach_count = ?, breach_seen_at = ? WHERE ticker = ?",
+                              (count, now_str, r["ticker"]))
+                if count >= need:
+                    confirmed.append(r)
             return self._settle_swing_rows(
-                c, rows, "STOP_BREACH_EXIT", "Stage-2 Stop Breach Exit", now_str, today_str
+                c, confirmed, "STOP_BREACH_EXIT", "Stage-2 Stop Breach Exit", now_str, today_str,
+                exit_source="AUTO_STOP", max_per_day=env_int("SUTRANA_SETTLE_MAX_PER_DAY", 3),
             )
 
         if conn is not None:
@@ -2783,7 +2852,8 @@ class PortfolioManager:
         self,
         decisions_by_ticker: Dict[str, str],
         session_date: Optional[str] = None,
-        conn: Optional[sqlite3.Connection] = None
+        conn: Optional[sqlite3.Connection] = None,
+        only_tickers: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         """
         Target-Achieved Exit & Runner Promotion:
@@ -2797,11 +2867,14 @@ class PortfolioManager:
         now_str = _now_ist.strftime("%Y-%m-%d %H:%M:%S")
         today_str = (session_date or _now_ist.strftime("%Y-%m-%d"))[:10]
 
+        from exit_settlement import env_int
+
         def _run(c: sqlite3.Connection) -> List[Dict[str, Any]]:
             c.row_factory = sqlite3.Row
             rows = [dict(r) for r in c.execute(
-                "SELECT * FROM stocks WHERE asset_type = 'SWING' AND status IN ('ACTIVE', 'TARGET_ACHIEVED') AND current_spot >= target_price"
+                "SELECT * FROM stocks WHERE status NOT IN ('CLOSED', 'PRE_REMOVAL_WARNING') AND current_spot >= target_price"
             ).fetchall()]
+            rows = self._settle_candidates(rows, only_tickers, _now_ist)
             if not rows:
                 return []
 
@@ -2823,7 +2896,8 @@ class PortfolioManager:
                 c.commit()
                 return []
             return self._settle_swing_rows(
-                c, to_close, "TARGET_ACHIEVED_EXIT", "Target Achieved Exit", now_str, today_str
+                c, to_close, "TARGET_ACHIEVED_EXIT", "Target Achieved Exit", now_str, today_str,
+                exit_source="AUTO_TARGET", max_per_day=env_int("SUTRANA_SETTLE_MAX_PER_DAY", 3),
             )
 
         if conn is not None:
@@ -2840,6 +2914,15 @@ class PortfolioManager:
                 "SELECT * FROM swing_realized_trades WHERE session_date = ? ORDER BY id ASC",
                 (target_d,)
             ).fetchall()]
+
+    def get_index_heavyweights(self) -> List[Dict[str, Any]]:
+        """All pillar rows, held or not: the index signal must not change because a holding was exited."""
+        with self._get_connection() as conn:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM stocks WHERE asset_type = 'HEAVYWEIGHT' ORDER BY weight_pct DESC").fetchall()]
+        for d in rows:
+            d["callout_price"] = d["entry_price"]
+        return rows
 
     def get_heavyweights(self) -> List[Dict[str, Any]]:
         """Returns active index heavyweight anchors with dynamically calculated days_active in IST trading days."""
@@ -2983,32 +3066,33 @@ class PortfolioManager:
         self._maybe_sync_firebase()
 
     def remove_stock(self, ticker: str, exit_price: Optional[float] = None, reason: str = "Exit / Rollover"):
-        """Gracefully removes or closes a stock position with audit logging."""
+        """User-initiated close: books realized P&L once, in the same transaction as the removal."""
+        import exit_aging
+
         ticker = ticker.upper().strip()
-        now_str = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+        _now = now_ist()
+        now_str = _now.strftime("%Y-%m-%d %H:%M:%S")
 
         with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM stocks WHERE ticker = ?", (ticker,))
-            stock = cursor.fetchone()
+            stock = conn.execute("SELECT * FROM stocks WHERE ticker = ?", (ticker,)).fetchone()
             if not stock:
                 _logger.warning("[PORTFOLIO DB] Error: Ticker '%s' not found in active portfolio.", ticker)
                 return False
-
-            px = exit_price or stock["current_spot"]
-            cursor.execute("""
-            UPDATE stocks 
-            SET status = 'CLOSED', action = 'CLOSED_REMOVED', probation_notes = ?, updated_at = ?
-            WHERE ticker = ?
-            """, (f"Removed: {reason}", now_str, ticker))
-
-            cursor.execute("""
-            INSERT INTO trade_history (ticker, event_type, price, timestamp, notes)
-            VALUES (?, 'REMOVED_EXIT', ?, ?, ?)
-            """, (ticker, px, now_str, f"Status: CLOSED. Reason: {reason}"))
+            px = float(stock["current_spot"] if exit_price is None else exit_price)
+            if px <= 0:
+                _logger.warning("[PORTFOLIO DB] Exit price must be above zero; '%s' not removed.", ticker)
+                return False
+            trade = self._book_exit(
+                conn, dict(stock), px, "MANUAL_EXIT", "MANUAL_REMOVE", "CLOSED_REMOVED",
+                "Status: CLOSED. Reason: " + reason.replace("{", "{{").replace("}", "}}") + " (Net ₹{net:+,.2f})",
+                now_str, now_str[:10], probation_notes=f"Removed: {reason}")
+            if trade is None:
+                _logger.warning("[PORTFOLIO DB] '%s' is already closed; nothing booked.", ticker)
+                return False
             conn.commit()
 
-        _logger.info("[PORTFOLIO DB] Successfully removed '%s' from active tracking. Reason: %s", ticker, reason)
+        exit_aging.clear_ticker(ticker)
+        _logger.info("[PORTFOLIO DB] Removed '%s' at ₹%.2f, net ₹%+.2f. Reason: %s", ticker, px, trade["net_pnl"], reason)
         self._maybe_sync_firebase()
         return True
 
@@ -3023,6 +3107,15 @@ class PortfolioManager:
             row = cursor.fetchone()
             if not row:
                 return
+
+            if row["status"] == "CLOSED":
+                # Keep the close reason and notes; only the price moves (index signal for pillars).
+                cursor.execute("UPDATE stocks SET current_spot = ?, spot_updated_at = ? WHERE ticker = ?",
+                               (current_spot, now_str, ticker))
+                conn.commit()
+                return
+            if current_spot >= row["safe_floor"]:
+                cursor.execute("UPDATE stocks SET breach_count = 0, breach_seen_at = NULL WHERE ticker = ?", (ticker,))
 
             new_status = row["status"]
             notes = ""
@@ -4262,6 +4355,7 @@ if __name__ == "__main__":
     parser_rm = subparsers.add_parser("remove", help="Remove or close an active stock position")
     parser_rm.add_argument("--ticker", required=True, help="Stock symbol to remove")
     parser_rm.add_argument("--reason", default="Target Hit / Manual Rollover", help="Reason for removal")
+    parser_rm.add_argument("--price", type=float, default=None, help="Your actual exit price (default: last marked spot)")
 
     # Export
     parser_exp = subparsers.add_parser("export-firebase", help="Display Firebase JSON structure")
@@ -4298,7 +4392,7 @@ if __name__ == "__main__":
 
     elif args.command == "remove":
         pm = PortfolioManager()
-        pm.remove_stock(ticker=args.ticker, reason=args.reason)
+        pm.remove_stock(ticker=args.ticker, exit_price=args.price, reason=args.reason)
 
     elif args.command == "export-firebase":
         pm = PortfolioManager()

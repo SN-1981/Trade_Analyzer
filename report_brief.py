@@ -204,10 +204,13 @@ def closed_today_rows(kpis) -> Tuple[List[Dict[str, Any]], Dict[str, float]]:
             taxes[last] = round(taxes[last] + tax_total - sum(taxes), 2)
     rows = [dict(name=str(t.get("leg_name") or ""), book="Option", entry=float(t.get("entry_prem") or 0.0),
                  exit=float(t.get("exit_prem") or 0.0), reason=str(t.get("close_reason") or ""),
-                 tax=tax, net=round(g - tax, 2)) for t, g, tax in zip(opts, gross, taxes)]
+                 source="", dates=str(t.get("closed_at") or "")[11:16], tax=tax, net=round(g - tax, 2)) for t, g, tax in zip(opts, gross, taxes)]
     for t in (k.get("realized_swings") or []):
         if isinstance(t, dict):
-            rows.append(dict(name=str(t.get("ticker") or ""), book="Swing", entry=float(t.get("entry_price") or 0.0),
+            since, at = str(t.get("directive_date") or ""), str(t.get("closed_at") or "")[11:16]
+            rows.append(dict(name=str(t.get("ticker") or ""),
+                             book="Pillar" if t.get("asset_type") == "HEAVYWEIGHT" else "Swing",
+                             source=str(t.get("exit_source") or ""), dates=f"{since} → {at}" if since else at, entry=float(t.get("entry_price") or 0.0),
                              exit=float(t.get("exit_price") or 0.0), reason=str(t.get("close_reason") or ""),
                              tax=float(t.get("stcg_tax") or 0.0), net=float(t.get("net_pnl") or 0.0)))
     total = {key: round(sum(r[key] for r in rows), 2) for key in ("tax", "net")}
@@ -217,15 +220,20 @@ def closed_today_rows(kpis) -> Tuple[List[Dict[str, Any]], Dict[str, float]]:
 def closed_today_md(kpis) -> str:
     """Markdown section for the full report."""
     rows, total = closed_today_rows(kpis)
-    head = "\n\n---\n\n### CLOSED TODAY (OPTIONS + SWINGS)\n"
+    head = "\n\n---\n\n### CLOSED TODAY (OPTIONS + PILLARS + SWINGS)\n"
+    pending = "".join(
+        f"\nPending exit (still open in the local ledger): **{t}** (day {i.get('day', 1)}). "
+        f"After you sell: `python portfolio_manager.py remove --ticker {t} --price <fill>`\n"
+        for t, i in sorted(((kpis or {}).get("exit_aging") or {}).items())
+        if i.get("directive") == "EXIT" and t not in {r["name"] for r in rows})
     if not rows:
-        return head + "Nothing closed today.\n"
-    lines = ["| Instrument | Book | Entry → Exit | Reason | Tax | Net (post-tax) |",
-             "| :--- | :--- | :---: | :--- | :---: | :---: |"]
-    lines += [f"| {r['name']} | {r['book']} | ₹{r['entry']:,.2f} → ₹{r['exit']:,.2f} | {r['reason']} | "
+        return head + "Nothing closed today.\n" + pending
+    lines = ["| Instrument | Book | Entry → Exit | Exit Source | Reason | Directive → Closed (IST) | Tax (est.) | Net (post-tax) |",
+             "| :--- | :--- | :---: | :--- | :--- | :---: | :---: | :---: |"]
+    lines += [f"| {r['name']} | {r['book']} | ₹{r['entry']:,.2f} → ₹{r['exit']:,.2f} | {r['source'] or '—'} | {r['reason']} | {r['dates'] or '—'} | "
               f"₹{r['tax']:,.2f} | {_inr(r['net'], 2)} |" for r in rows]
-    lines.append(f"| TOTAL | — | — | — | ₹{total['tax']:,.2f} | {_inr(total['net'], 2)} |")
-    return head + "\n".join(lines) + "\n"
+    lines.append(f"| TOTAL | — | — | — | — | — | ₹{total['tax']:,.2f} | {_inr(total['net'], 2)} |")
+    return head + "\n".join(lines) + "\n" + pending
 
 
 def closed_today(kpis) -> str:

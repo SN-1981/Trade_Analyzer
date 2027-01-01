@@ -897,7 +897,7 @@ class CanonicalReportAssembler:
         table_md += "\n".join(radar_parts) + "\n"
 
         if realized_swings:
-            table_md += "\n#### REALIZED SWING EXITS & STOP-BREACH SETTLEMENT LEDGER\n"
+            table_md += "\n#### REALIZED EQUITY EXITS (PILLARS + SWINGS)\n"
             table_md += "| Ticker | Shares | Entry (₹) | Exit (₹) | Gross P&L (₹) | STCG Tax (20.8%) | Post-Tax Realized (₹) | Reason | Closed At |\n"
             table_md += "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n"
             r_gross_tot = 0.0
@@ -920,7 +920,7 @@ class CanonicalReportAssembler:
                 )
             rg_tot_s = f"+₹{r_gross_tot:,.2f}" if r_gross_tot >= 0 else f"-₹{abs(r_gross_tot):,.2f}"
             rn_tot_s = f"+₹{r_net_tot:,.2f}" if r_net_tot >= 0 else f"-₹{abs(r_net_tot):,.2f}"
-            table_md += f"\n* **Session Realized Swing Exits ({len(realized_swings)} Closed):** Gross: **{rg_tot_s}** | STCG Tax: **-₹{r_tax_tot:,.2f}** | **Net Realized: {rn_tot_s}**\n"
+            table_md += f"\n* **Session Realized Equity Exits ({len(realized_swings)} Closed):** Gross: **{rg_tot_s}** | STCG Tax: **-₹{r_tax_tot:,.2f}** | **Net Realized: {rn_tot_s}**\n"
 
         summary = {
             "total_capital": total_capital,
@@ -1863,6 +1863,7 @@ class CanonicalReportAssembler:
             from report_brief import closed_today_md
             closed_md = closed_today_md({"realized_options_trades": opt_sum.get("realized_trades") or [],
                                          "realized_swings": realized_swings or [],
+                                         "exit_aging": exit_aging or {},
                                          "realized_fno_net": opt_sum.get("total_realized_net")})
         except Exception as exc:  # noqa: BLE001 - never block the report
             import logging

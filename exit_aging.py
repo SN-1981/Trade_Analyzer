@@ -36,6 +36,24 @@ def _save(path: str, state: Dict[str, Any]) -> None:
     atomic_write_json(path, state)
 
 
+def first_seen(ticker: str, state_path: Optional[str] = None) -> Optional[str]:
+    """Date the standing directive first fired, or None."""
+    entry = (_load(_path(state_path)).get(STATE_KEY) or {}).get(str(ticker).upper())
+    return entry.get("first_seen") if isinstance(entry, dict) else None
+
+
+def clear_ticker(ticker: str, state_path: Optional[str] = None) -> None:
+    """Forget a closed ticker at once. Fails soft."""
+    try:
+        path = _path(state_path)
+        state = _load(path)
+        entries = state.get(STATE_KEY)
+        if isinstance(entries, dict) and entries.pop(str(ticker).upper(), None) is not None:
+            _save(path, state)
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("exit aging not cleared for %s: %s", ticker, exc)
+
+
 def short_date(iso: str) -> str:
     return date.fromisoformat(iso).strftime("%d-%b")
 

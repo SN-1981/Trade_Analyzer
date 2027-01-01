@@ -115,6 +115,7 @@ def _run_phase_execute_and_render(
         adaptive_threshold_engine=adaptive_threshold_engine,
         stock_action_engine=stock_action_engine,
         forecast_engine=forecast_engine,
+        data_is_stale=data_is_stale,
     )
 
     (

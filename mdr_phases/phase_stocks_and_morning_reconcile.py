@@ -3,6 +3,8 @@ from datetime import datetime
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+import exit_settlement
+
 
 def _run_phase_stocks_and_morning_reconcile(
     current_date_str: str,
@@ -22,6 +24,7 @@ def _run_phase_stocks_and_morning_reconcile(
     adaptive_threshold_engine: Any,
     stock_action_engine: Any,
     forecast_engine: Any,
+    data_is_stale: bool = False,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """V-28: Calibrate VIX thresholds, evaluate 20-asset stock matrix, settle target-achieved swings, and run morning forecast reconciliation."""
     # 2. Calibrate Adaptive Session Thresholds from live VIX (V-16: fail loudly if VIX missing, store vix_source)
@@ -79,10 +82,9 @@ def _run_phase_stocks_and_morning_reconcile(
     except Exception as _sde:
         _mdr.log_telemetry("STOCK_DECISIONS_WARN", f"record_stock_decisions notice: {_sde}", level="WARN")
 
-    # Target-Achieved Swing Settlement (>= 09:15 AM on trading days, never --test)
+    # Target-achieved settlement (pillars and swings)
     _ist_swing_dt = _mdr.get_ist_now()
-    _now_hhmm = _ist_swing_dt.hour * 60 + _ist_swing_dt.minute
-    if "--test" not in sys.argv and is_trading_day and _now_hhmm >= (9 * 60 + 15):
+    if exit_settlement.gate(sys.argv, is_trading_day, data_is_stale, _ist_swing_dt):
         try:
             _dec_map = {
                 d.get("ticker", ""): (d.get("action_directive") or d.get("action") or "")
@@ -93,15 +95,15 @@ def _run_phase_stocks_and_morning_reconcile(
                 session_date=current_date_str,
             )
             if _settled_tgt:
-                swing_assets = _mdr.portfolio.get_swing_assets()
-                for _sw in _settled_tgt:
-                    _mdr.log_telemetry(
-                        "SWING_TARGET_SETTLED",
-                        f"Exited {_sw['ticker']} ({_sw['close_reason']}) | Entry ₹{_sw['entry_price']:,.2f} → Exit ₹{_sw['exit_price']:,.2f} | Net ₹{_sw['net_pnl']:+,.2f}",
-                        level="INFO",
-                    )
-        except Exception as _swe:
-            _mdr.log_telemetry("SWING_TARGET_SETTLED", f"Target settlement notice: {_swe}", level="WARN")
+                # Drop booked names now, so this interval's report and push do not still say EXIT.
+                _gone = {t["ticker"] for t in _settled_tgt}
+                stock_decisions[:] = [d for d in stock_decisions if d.get("ticker") not in _gone]
+                heavyweights[:] = [a for a in heavyweights if a.get("ticker") not in _gone]
+                swing_assets = [a for a in swing_assets if a.get("ticker") not in _gone]
+                for _trade in _settled_tgt:
+                    exit_settlement.announce(_mdr, _trade)
+        except Exception as _swe:  # noqa: BLE001
+            _mdr.log_telemetry("EXIT_SETTLED", f"Target settlement notice: {_swe}", level="WARN")
 
     # 4. Morning Reconciliation & 09:10 AM Locked Pre-Open Convergence
     latest_eval = None

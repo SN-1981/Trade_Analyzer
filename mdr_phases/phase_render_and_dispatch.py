@@ -594,7 +594,7 @@ def _run_phase_derivatives_and_feedback(
     )
     chain_data = mcp_data.get("option_chain", [])
     strike_oi_analysis = derivatives_engine.analyze_strike_oi_matrix(chain_data, nifty_spot, step=50.0, num_strikes=5)
-    heavyweights_confluence = derivatives_engine.evaluate_heavyweights_confluence(heavyweights)
+    heavyweights_confluence = derivatives_engine.evaluate_heavyweights_confluence(_mdr.portfolio.get_index_heavyweights())
 
     deriv_bundle = {
         "strike_oi_matrix": strike_oi_analysis,

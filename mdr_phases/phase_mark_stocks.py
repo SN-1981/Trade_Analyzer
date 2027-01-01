@@ -2,11 +2,14 @@
 import sys
 from typing import Any, Dict, List
 
+import exit_settlement
+
 def _run_phase_mark_stocks(
     heavyweights: List[Dict[str, Any]],
     swing_assets: List[Dict[str, Any]],
     mcp_data: Dict[str, Any],
     is_trading_day: bool,
+    data_is_stale: bool = False,
 ) -> tuple:
     """V-28 (Phase 2A: Mark Stocks): Updates stock spots and settles breached swings."""
     import mobile_desktop_runner as _mdr
@@ -16,6 +19,9 @@ def _run_phase_mark_stocks(
         ticker = asset.get("ticker") or asset.get("symbol") or asset.get("name")
         if ticker:
             _all_tickers.add(str(ticker).upper())
+
+    # Exited pillars still feed the index signal, so keep their price current.
+    _all_tickers |= {str(a["ticker"]).upper() for a in _mdr.portfolio.get_index_heavyweights()}
 
     mcp_stocks = mcp_data.get("stocks_ltp", {})
     _fresh_prices: Dict[str, float] = {}   # ENH-24: only prices fetched THIS interval (never a stale stored spot)
@@ -35,19 +41,13 @@ def _run_phase_mark_stocks(
 
     _ist_mtm = _mdr.get_ist_now()
     _capture_post_close_prices(_mdr, _ist_mtm, is_trading_day, _fresh_prices, _price_sources)
-    if "--test" not in sys.argv and is_trading_day and (_ist_mtm.hour * 60 + _ist_mtm.minute) >= (9 * 60 + 15):
+    if exit_settlement.gate(sys.argv, is_trading_day, data_is_stale, _ist_mtm):
         try:
-            _settled_sw = _mdr.portfolio.settle_breached_swings(session_date=_ist_mtm.strftime("%Y-%m-%d"))
-            if _settled_sw:
-                swing_assets = _mdr.portfolio.get_swing_assets()
-            for _sw in _settled_sw:
-                _mdr.log_telemetry(
-                    "SWING_EXIT_SETTLED",
-                    f"Closed {_sw['ticker']} ({_sw['close_reason']}) | Entry ₹{_sw['entry_price']:,.2f} → Exit ₹{_sw['exit_price']:,.2f} | Net ₹{_sw['net_pnl']:+,.2f}",
-                    level="WARN",
-                )
-        except (OSError, ValueError, RuntimeError, KeyError) as _swe:
-            _mdr.log_telemetry("SWING_EXIT_SETTLED", f"Swing exit settlement notice: {_swe}", level="WARN")
+            for _trade in _mdr.portfolio.settle_breached_swings(
+                    session_date=_ist_mtm.strftime("%Y-%m-%d"), only_tickers=set(_fresh_prices)):
+                exit_settlement.announce(_mdr, _trade)
+        except Exception as _swe:  # noqa: BLE001 - settlement must never fail an interval
+            _mdr.log_telemetry("EXIT_SETTLED", f"Stop-breach settlement notice: {_swe}", level="WARN")
 
     return _mdr.portfolio.get_heavyweights(), _mdr.portfolio.get_swing_assets()
 
