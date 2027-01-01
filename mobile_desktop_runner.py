@@ -20,6 +20,8 @@ import os
 import re
 import sys
 from state_io import atomic_write_json
+import alert_registry
+import missed_intervals
 import logging
 from ist_clock import now_ist
 
@@ -1461,6 +1463,7 @@ def evaluate_event_alerts(
     state_path: Optional[str] = None,
     volatility_context: Optional[Dict[str, Any]] = None,
     macro_vix_regime: Optional[Dict[str, Any]] = None,
+    now_hhmm: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     V-40: Evaluates immediate event alerts (strike proximity, delta breach, expiry day, stop hit,
@@ -1620,16 +1623,32 @@ def evaluate_event_alerts(
 
     fired: List[Dict[str, Any]] = []
     new_state: Dict[str, Any] = {}
+    # P6 A5: once per key per day, so a condition that drops out for an interval cannot re-alert.
+    # Outage and failed-run alerts keep transition dedup: a recurrence must be heard.
+    registry = alert_registry.for_day(prev_state.get(alert_registry.STATE_KEY), today_s)
+    clock = now_hhmm or get_ist_now().strftime("%H:%M")
     for ev in candidates:
         k = ev["key"]
         fp = f"{ev['severity']}:{ev['fingerprint']}"
         new_state[k] = fp
-        if prev_state.get(k) != fp:
+        if ev["type"] in ("data_outage", "failed_run"):
+            fire = prev_state.get(k) != fp
+        else:
+            detail = k.split(":", 1)[-1]
+            if ev["type"] == "expiry_day":
+                verdict = alert_registry.check(registry, f"expiry:{detail}", clock, alert_registry.rearm_deadline())
+            else:
+                verdict = alert_registry.check(registry, f"{ev['type']}:{detail}:{fp}", clock)
+            fire = verdict is not None
+            if verdict == "rearm":
+                ev["title"] += " - still open at deadline"
+        if fire:
             ev["subject"] = f"[{ev['severity']}] SuTrAna Alert: {ev['title']}"
             fired.append(ev)
 
     if "exit_directives" in prev_state:   # P5: owned by exit_aging, keep it
         new_state["exit_directives"] = prev_state["exit_directives"]
+    new_state[alert_registry.STATE_KEY] = registry
 
     try:
         atomic_write_json(st_file, new_state)
@@ -2752,6 +2771,33 @@ def _stale_noncritical_slices_to_skip(now_ist, executed_today, grace_minutes=_ST
     return skipped
 
 
+WP_A_ENDPOINT_CAP = 246  # approx. daily bars the history endpoint returns (~12 months)
+_wp_a_status_logged = False
+
+
+def _wp_a_slo_rows() -> int:
+    """SUTRANA_WP_A_SLO_ROWS (default 250)."""
+    try:
+        return max(1, int(os.getenv("SUTRANA_WP_A_SLO_ROWS", "250")))
+    except ValueError:
+        return 250
+
+
+def _log_wp_a_status(rows: int) -> None:
+    """P6 A6: state the backfill position once per process at INFO, repeats at DEBUG."""
+    global _wp_a_status_logged
+    if rows >= min(WP_A_ENDPOINT_CAP, _wp_a_slo_rows()):
+        message = f"backfilled to endpoint cap: {rows} rows (cap ~{WP_A_ENDPOINT_CAP})"
+    else:
+        message = (f"Backfill already attempted: {rows} rows (SLO {_wp_a_slo_rows()}, cap ~{WP_A_ENDPOINT_CAP}); "
+                   "daily capture grows the store. Set FORCE_WP_A_BACKFILL=true to retry.")
+    if _wp_a_status_logged:
+        _logger.debug("[WP_A_BACKFILL_SKIP] %s", message)
+        return
+    _wp_a_status_logged = True
+    log_telemetry("WP_A_BACKFILL_SKIP", message)
+
+
 def run_scheduler_loop():
     """
     Continuous scheduler loop.
@@ -2790,6 +2836,7 @@ def run_scheduler_loop():
                 if is_initial_start:
                     # Load persisted executed milestones from state file
                     executed_today = load_executed_milestones(today_str)
+                    recorded_before_start = set(executed_today)
 
                     # Seed with milestones that have already elapsed today (more than 2 min ago)
                     # so mid-day launches don't burst-replay the entire morning's intervals.
@@ -2848,6 +2895,22 @@ def run_scheduler_loop():
                                         # Mark as attempted to avoid infinite retry
                                         executed_today.add(tag)
                                         save_executed_milestones(today_str, executed_today)
+
+                        # P6 A7: name the slots that elapsed while the daemon was down.
+                        # Critical tags are excluded: CATCHUP RUN/SKIPPED already reports them.
+                        schedule = [
+                            (hm, tag) for hm, _i, tag in MASTER_TIMETABLE
+                            if is_runnable_milestone(tag) and tag not in CRITICAL_TAGS
+                        ]
+                        missed = missed_intervals.compute_missed(schedule, recorded_before_start, now_minutes)
+                        executed_today.update(missed)  # one line here instead of a later RESUME_SKIP too
+                        fresh = missed_intervals.record(today_str, missed, STATE_DIR)
+                        if fresh:
+                            log_telemetry(
+                                "MISSED_INTERVALS",
+                                f"n={len(fresh)} ({missed_intervals.format_ranges(schedule, fresh)}) - not backfilled",
+                                level="WARN",
+                            )
                 else:
                     executed_today.clear()
 
@@ -2906,7 +2969,6 @@ def run_scheduler_loop():
                             save_executed_milestones(today_str, executed_today)
                             consecutive_failures = 0
                             last_alert_level = "SUCCESS"
-                            log_telemetry(f"INTERVAL OK", f"{tag} completed successfully")
                         except Exception as exc:
                             consecutive_failures += 1
                             last_alert_level = "WARN" if consecutive_failures >= 2 else "INFO"
@@ -3174,11 +3236,10 @@ def main():
     force_dry_run = "--test" in sys.argv or "--dry-run" in sys.argv or "--force-now" in sys.argv
 
     # ENH-16 WP-A (B1 wiring, 2026-12-10): one-time historical backfill when the
-    # daily snapshot store is below the 750-row SLO. Never blocks startup;
+    # daily snapshot store is below SUTRANA_WP_A_SLO_ROWS. Never blocks startup;
     # skipped entirely in --test/--dry-run so tests never hit the network.
     # Attempt-once (2026-12-10): the Bhavcopy MCP caps get_index_history at ~12
-    # months (~246 bars) regardless of `months`, so 750 is unreachable via this
-    # endpoint — a success marker prevents a futile re-fetch at every restart.
+    # months (~246 bars) regardless of `months`, so a success marker prevents a futile re-fetch at every restart.
     # Feed failures write NO marker (retry next restart). Force with
     # FORCE_WP_A_BACKFILL=true. Daily live capture grows the store from here.
     if not force_dry_run:
@@ -3187,8 +3248,8 @@ def main():
             _bf_marker = os.path.join(STATE_DIR, "wp_a_backfill.json")
             _bf_done = os.path.exists(_bf_marker)
             _bf_force = os.getenv("FORCE_WP_A_BACKFILL", "").strip().lower() in ("true", "1", "yes")
-            if _snap_cnt < 750 and (_bf_force or not _bf_done):
-                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (<750 SLO); fetching history…")
+            if _bf_force or (_snap_cnt < _wp_a_slo_rows() and not _bf_done):
+                log_telemetry("WP_A_BACKFILL", f"daily_market_snapshot has {_snap_cnt} valid rows (SLO {_wp_a_slo_rows()}); fetching history…")
                 from kite_mcp_server import fetch_multi_year_market_bars as _fetch_multi_bars
                 _bars = _fetch_multi_bars(years=3, timeout=20) or []
                 if _bars:
@@ -3210,12 +3271,8 @@ def main():
                         log_telemetry("WP_A_BACKFILL_SKIP", f"backfill marker write skipped: {_mk_exc}", level="WARN")
                 else:
                     log_telemetry("WP_A_BACKFILL", "No bars returned (feed unavailable); will retry next restart.", level="WARN")
-            elif _snap_cnt < 750 and _bf_done:
-                log_telemetry(
-                    "WP_A_BACKFILL_SKIP",
-                    f"Backfill already attempted ({_snap_cnt} valid rows <750 SLO; endpoint cap ~246). "
-                    "Set FORCE_WP_A_BACKFILL=true to retry.",
-                )
+            else:
+                _log_wp_a_status(_snap_cnt)
         except Exception as _bf_exc:
             log_telemetry("WP_A_BACKFILL_SKIP", f"startup backfill skipped: {_bf_exc}", level="WARN")
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))

@@ -3,6 +3,8 @@ from datetime import datetime
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+import alert_registry
+
 _logger = logging.getLogger("sutrana.runner")
 
 
@@ -76,7 +78,15 @@ def _run_phase_oi_and_snapshot(
                 f"Regime: {strike_oi_analysis.get('regime', 'N/A')}"
             )
             if strike_oi_analysis.get("call_unwinding"):
-                _mdr.log_telemetry("OI_SQUEEZE_ALERT", "Call Unwinding detected in ATM±5 strikes — short-squeeze upside pressure active on CE wings.", level="WARN")
+                # P6 A5: once per leg per day; again only if the CE unwind grows by more than 20%.
+                _unwound = max(0.0, -float(strike_oi_analysis.get("tot_ce_change_oi") or 0.0))
+                _verdict = alert_registry.claim(
+                    "oi_squeeze:NIFTY CE", str(current_date_str)[:10],
+                    _mdr.get_ist_now().strftime("%H:%M"), magnitude=_unwound or None,
+                )
+                if _verdict:
+                    _escalated = " (escalated >20%)" if _verdict == "escalate" else ""
+                    _mdr.log_telemetry("OI_SQUEEZE_ALERT", f"Call Unwinding detected in ATM±5 strikes — short-squeeze upside pressure active on CE wings{_escalated}. CE OI change: -{_unwound:,.0f}", level="WARN")
         except (ValueError, KeyError, TypeError, ZeroDivisionError) as _oic_err:
             _mdr.log_telemetry("OI_CHAIN_LIVE", f"Option chain summary calc notice: {_oic_err}", level="WARN")
 

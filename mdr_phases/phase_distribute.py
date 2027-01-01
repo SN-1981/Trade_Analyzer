@@ -42,7 +42,6 @@ def _run_phase_distribute(
         _mdr.log_telemetry("PUSH_SUPPRESSED", push_alert)
     else:
         delivered = _mdr.dispatch_native_alert(push_alert)
-        _mdr.log_telemetry("PUSH_ALERT", push_alert)
         if delivered is not False and aging and "--test" not in sys.argv and "--dry-run" not in sys.argv:
             exits_pushed.update(_exit_aging.mark_pushed(push_alert, aging, day))
     try:

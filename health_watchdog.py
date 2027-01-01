@@ -249,7 +249,17 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
     # Overall readiness: DB + bridge + fresh feed + fresh interval
     ready = bool(checks.get("db") and checks.get("bridge") and checks.get("feed_fresh") and checks.get("interval_fresh"))
     
+    # P6 A7: informational only; a restart gap does not make the process unready.
+    missed_count = 0
+    try:
+        import missed_intervals
+        today = (now or datetime.now(_IST)).strftime("%Y-%m-%d")
+        missed_count = len(missed_intervals.load(today))
+    except Exception:  # noqa: BLE001 - the probe must never fail on this
+        logger.debug("HEALTH_WATCHDOG", "missed-interval count skipped")
+
     return {
+        "missed_intervals": missed_count,
         "ready": ready,
         "checks": checks,
         "circuits": circuits,

@@ -64,6 +64,10 @@ FIREBASE_DB_URL=https://your-project-id.firebaseio.com/portfolio.json
 
 # Set true if a push/notification channel shows the rupee sign wrongly (alert body only)
 SUTRANA_ALERT_ASCII_RUPEE=false
+# P6: expiry alerts re-arm once at this IST time (off to disable)
+SUTRANA_ALERT_REARM_HHMM=15:15
+# P6: daily-snapshot row SLO for the history backfill
+SUTRANA_WP_A_SLO_ROWS=250
 
 # Seconds reserved for EACH index option chain in the bridge refresh (NIFTY, BANKNIFTY)
 # SUTRANA_BRIDGE_CHAIN_BUDGET_SEC=15

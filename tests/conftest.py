@@ -66,6 +66,13 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_alert_state(monkeypatch, tmp_path):
+    """P6: a test must never mark an alert or a gap as already reported for the real daemon."""
+    monkeypatch.setenv("SUTRANA_ALERT_STATE_PATH", str(tmp_path / "alert_state.json"))
+    monkeypatch.setenv("SUTRANA_MISSED_STATE_DIR", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
 def _no_same_day_rule(monkeypatch):
     """Older tests roll on the live calendar; the expiry-day rule has its own test."""
     monkeypatch.setenv("SUTRANA_NO_SAME_DAY_LEGS", "false")

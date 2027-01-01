@@ -2336,6 +2336,23 @@ def _send_external_push(title: str, payload: str) -> Optional[bool]:
     return None
 
 
+def _log_push_alert(title: str, payload: str) -> None:
+    """P6 A4: the single PUSH_ALERT line per dispatched alert, on console and in daily telemetry."""
+    import logging as _logging
+    from ist_clock import now_ist
+    from telemetry_files import write_line
+
+    message = payload if title == "TRADING ENGINE" else f"{title}: {payload}"
+    now = now_ist()
+    line = f"[{now.strftime('%Y-%m-%d %I:%M:%S %p IST')}] [INFO] [PUSH_ALERT] {message}"
+    _logging.getLogger("sutrana").info("[PUSH_ALERT] %s", message, extra={"sutrana_direct": True})
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+    write_line(line, base_dir=os.getenv("LOGS_BASE_DIR") or "logs", now=now)
+
+
 def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> bool:
     """
     V-41: Dispatches a notification across external push (if configured), Mobile (Termux), and Desktop.
@@ -2351,6 +2368,7 @@ def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> boo
     ascii_rupee = os.getenv("SUTRANA_ALERT_ASCII_RUPEE", "false").strip().lower() in ("true", "1", "yes")
     body = _trim(alert_text.replace("₹", "Rs ")) if ascii_rupee else payload
     ext_res = _send_external_push(title, body)
+    _log_push_alert(title, payload)
     try:
         if "ANDROID_ROOT" in os.environ:
             import subprocess
@@ -2369,11 +2387,7 @@ def dispatch_native_alert(alert_text: str, title: str = "TRADING ENGINE") -> boo
                 check=False,
             )
             return True
-        elif sys.platform == "win32":
-            _logging.getLogger("sutrana").info("[PUSH_ALERT] %s: %s", title, payload)
-            return ext_res if ext_res is not None else True
         else:
-            _logging.getLogger("sutrana").info("[NATIVE ALERT] %s: %s", title, payload)
             return ext_res if ext_res is not None else True
     except (OSError, ValueError) as e:
         _logging.getLogger("sutrana").warning("[ALERT FALLBACK] %s (dispatch error: %s)", payload, e)
