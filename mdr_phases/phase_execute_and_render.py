@@ -207,6 +207,11 @@ def _post_close_housekeeping(timestamp_str: str) -> None:
         return
     import holiday_calendar
     holiday_calendar.refresh_if_enabled()  # P10: opt-in, no-op by default, never raises
+    try:  # P13: monthly sectoral-family scan; opt-in, advisory only
+        import sector_family
+        sector_family.family_if_due(_mdr.portfolio, log=_mdr.log_telemetry)
+    except Exception as exc:  # noqa: BLE001
+        _mdr.log_telemetry("SECTOR_FAMILY", f"skipped: {type(exc).__name__}", level="WARN")
     try:
         if os.getenv("SUTRANA_DECISION_PRUNE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
             keep = int(os.getenv("SUTRANA_DECISION_RETENTION_SESSIONS", "5") or 5)

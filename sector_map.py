@@ -134,6 +134,8 @@ def fetch_all(timeout: float = 8.0, log: Optional[Callable] = None):
             streak = 0
             if rows:
                 got[slug] = rows
+            else:
+                transient.add(slug)  # a 200 block/error page must not drop a sector already held
         except urllib.error.HTTPError as exc:
             status, streak = f"HTTP {exc.code}", 0
             if exc.code != 404:

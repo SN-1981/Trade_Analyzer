@@ -92,6 +92,9 @@ SUTRANA_WP_A_SLO_ROWS=250
 # P9: sector breadth (display and watchlist proxy only; never feeds forecasts)
 # SUTRANA_SECTOR_BREADTH=1               # 0 = no fetches, no tables written, no report lines
 # SUTRANA_SECTOR_MAP_REFRESH_DAYS=7      # constituent CSV refresh cadence
+# SUTRANA_SECTOR_FAMILY_AUTOREFRESH=0    # 1 = monthly scan for new/removed NSE sectoral indices (warns only);
+#                                        #     first run: python scripts/probe_sector_family.py
+# SUTRANA_SECTOR_FAMILY_REFRESH_DAYS=30  # family scan cadence
 # SUTRANA_SECTOR_FACTOR=0                # 1 = sector peers move the stock macro factor (changes scores)
 # SUTRANA_BHAVCOPY_STOCK_FALLBACK=same_day  # any_day = also use an older close for a stock with no price
 

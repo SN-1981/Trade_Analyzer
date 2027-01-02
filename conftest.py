@@ -50,11 +50,13 @@ def _isolated_runtime_files(monkeypatch, tmp_path_factory):
     """The bridge feed, scheduler state and leg history the running daemon reads."""
     import kite_mcp_server
     import mobile_desktop_runner as mdr
+    import sector_family
 
     live = tmp_path_factory.mktemp("runtime")
     # kite_mcp_server looks for the feed next to its own __file__
     monkeypatch.setattr(kite_mcp_server, "__file__", str(live / "kite_mcp_server.py"))
     monkeypatch.setattr(mdr, "MCP_BRIDGE_PATH", str(live / "mcp_live_feed.json"))
     monkeypatch.setattr(mdr, "STATE_DIR", str(live))
+    monkeypatch.setattr(sector_family, "STATE_FILE", str(live / "sector_family.json"))
     monkeypatch.setenv("SUTRANA_LEG_HISTORY_PATH", str(live / "leg_history.json"))
     monkeypatch.setenv("SUTRANA_ROLL_GATE_LOG_DIR", str(live))

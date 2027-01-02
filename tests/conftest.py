@@ -99,3 +99,5 @@ def _no_sector_network(monkeypatch):
     monkeypatch.setattr(sector_map, "_http_get", _blocked)
     import holiday_calendar
     monkeypatch.setattr(holiday_calendar, "_http_get", _blocked)
+    import sector_family
+    monkeypatch.setattr(sector_family, "_http_get", _blocked)

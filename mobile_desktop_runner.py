@@ -3237,6 +3237,12 @@ def main():
         sector_map.refresh_if_due(portfolio, log=log_telemetry)
     except Exception as _sm_exc:  # noqa: BLE001
         _logger.debug("sector map startup refresh skipped: %s", _sm_exc)
+    # P13: opt-in monthly sectoral-family scan (no-op when off, under --test/--dry-run or not yet due)
+    try:
+        import sector_family
+        sector_family.family_if_due(portfolio, log=log_telemetry)
+    except Exception as _sf_exc:  # noqa: BLE001
+        _logger.debug("sector family startup scan skipped: %s", _sf_exc)
     # P10: opt-in holiday refresh, then load this year's calendar so a missing file is reported at startup
     holiday_calendar.refresh_if_enabled()
     get_holiday_calendar()
