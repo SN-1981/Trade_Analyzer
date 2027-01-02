@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 from state_io import atomic_write_json
 from ist_clock import now_ist, IST
 import llm_payload
+import llm_self_scoring
 
 _logger = logging.getLogger("sutrana.llm")
 
@@ -365,8 +366,10 @@ class LLMMarketAnalyst:
                   level="INFO")
 
     # P4a: identical inputs (flat market, repeated after-hours slices) reuse the last commentary.
-    def _cache_key(self, payload: str, feedback: str) -> str:
+    def _cache_key(self, payload: str, feedback: str, preamble: str = "") -> str:
         material = llm_payload.stable_form(payload + "\n" + feedback)
+        if preamble:  # P8: a new grade must miss the cache. Outside stable_form, which strips clock times.
+            material += "\n" + preamble
         material += f"|{self.provider}|{','.join(self.model_waterfall)}"
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
@@ -390,8 +393,12 @@ class LLMMarketAnalyst:
             _logger.debug("llm cache write skipped: %s", _e)
 
     def synthesize_interval(self, report_md, timestamp_str, feedback_summary: Optional[str] = None,
-                            kpis: Optional[Dict[str, Any]] = None):
+                            kpis: Optional[Dict[str, Any]] = None, track_record: Optional[str] = None):
         start_time = time.time()
+        # P8: set only when a provider answers this interval (not on a cache hit or the fallback).
+        self.last_call_content: Optional[str] = None
+        self.last_calibration_rules: list = []
+        self.last_calibration_warning = ""
         if not self.enabled:
             self._log("LLM_STATUS", "ENABLE_LLM_COMMENTARY=false. Deterministic rule commentary active (0 tokens consumed).", level="INFO")
             return self._pure_python_fallback(timestamp_str)
@@ -402,18 +409,24 @@ class LLMMarketAnalyst:
         if _cap > 0 and _feedback:
             _feedback = llm_payload.cap_words(_feedback, llm_payload.budget_tokens(_cap))
 
-        _key = self._cache_key(_payload, _feedback)
+        _preamble, _rules = self._calibration_preamble(track_record, kpis)
+        _key = self._cache_key(_payload, _feedback, _preamble)
+        _warning = llm_self_scoring.calibration_warning(track_record)
+        _banner = f"**⚠️ {_warning}**\n" if _warning else ""
         _hit = self._cache_get(_key)
         if _hit:
             self.last_model_used = str(_hit.get("model"))
             self._log("LLM_CACHE_HIT", f"Inputs unchanged since {_hit.get('timestamp')}; reusing commentary (0 tokens).", level="INFO")
-            return (f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{_hit['content']}\n"
+            self.last_calibration_warning = _warning
+            return (f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{_banner}{_hit['content']}\n"
                     f"* **Model Audit:** `{self.last_model_used}` (reused from {_hit.get('timestamp')}: inputs unchanged)\n")
 
-        prompt = "Review this verified " + timestamp_str + " market audit report:\n\n" + _payload + "\n\n"
+        prompt = _preamble + "Review this verified " + timestamp_str + " market audit report:\n\n" + _payload + "\n\n"
         if _feedback:
             prompt += f"[INTER-INTERVAL ADAPTIVE RETROSPECTIVE & LEARNING FEEDBACK]:\n{_feedback}\n\n"
         prompt += "Provide 4 structured bullets: 1) Technical Directional Consensus (analyzing RSI, Bollinger Bands, Heikin-Ashi, and VWAP spread), 2) Options Greeks & Risk Stance (Delta neutrality, Theta decay rate in ₹/day, and Gamma acceleration risk), 3) Heavyweight Cushion, and 4) Capital & Tax Allocation. Under 180 words."
+        if llm_self_scoring.enabled():  # asked from the first call, or there is never anything to grade
+            prompt += llm_self_scoring.ASK_DIRECTION + (llm_self_scoring.ASK_CALIBRATION if _preamble else "")
 
         cooling_ends = []  # P4: providers skipped this interval
         attempted = False
@@ -433,9 +446,11 @@ class LLMMarketAnalyst:
                     elapsed = round(time.time() - start_time, 2)
                     words = len(content.split())
                     self.last_model_used = f"gemini:{gemini_model}"
+                    self.last_call_content, self.last_calibration_rules = content, _rules
+                    self.last_calibration_warning = _warning
                     self._cache_put(_key, content, self.last_model_used, timestamp_str)
                     self._log("LLM_SUCCESS", f"Provider: Google Gemini Direct | Model: {gemini_model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
-                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
+                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{_banner}{content}\n* **Model Audit:** `{self.last_model_used}`\n"
                 else:
                     self._log("LLM_CASCADE", f"Google Gemini ({gemini_model}) failed or unavailable. Cascading to OpenRouter waterfall...", level="WARN")
 
@@ -462,9 +477,11 @@ class LLMMarketAnalyst:
                     elapsed = round(time.time() - start_time, 2)
                     words = len(content.split())
                     self.last_model_used = f"openrouter:{model}"
+                    self.last_call_content, self.last_calibration_rules = content, _rules
+                    self.last_calibration_warning = _warning
                     self._cache_put(_key, content, self.last_model_used, timestamp_str)
                     self._log("LLM_SUCCESS", f"Provider: OpenRouter | Model: {model} | Latency: {elapsed}s | Output: {words} words | 3-bullet commentary attached.", level="SUCCESS")
-                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{content}\n* **Model Audit:** `{self.last_model_used}`\n"
+                    return f"\n\n### STRATEGIC DESK COMMENTARY ({timestamp_str})\n{_banner}{content}\n* **Model Audit:** `{self.last_model_used}`\n"
                 else:
                     self._log("LLM_WATERFALL", f"Candidate {model} failed. Cascading to next candidate in waterfall...", level="WARN")
                     time.sleep(0.5)
@@ -475,6 +492,24 @@ class LLMMarketAnalyst:
         else:
             self._log("LLM_FALLBACK", "All external LLM candidates exhausted or unconfigured. Engaging Pure Python Zero-Token fallback (0 tokens consumed, math intact).", level="WARN")
         return self._pure_python_fallback(timestamp_str) + f"* **Model Audit:** `{self.last_model_used}`\n"
+
+    def _calibration_preamble(self, record: Optional[str], kpis: Optional[Dict[str, Any]]):
+        """P8: (preamble, fired rules). ("", []) on no record, kill switch or any error."""
+        if not record or not llm_self_scoring.enabled():
+            return "", []
+        try:
+            k = kpis or {}
+            line = str((k.get("learning_state") or {}).get("line") or "")
+            healing = (k.get("inter_interval_feedback") or {}).get("self_healing") or {}
+            escalated = [str(x) for x in healing.get("escalated_legs") or []]
+            preamble = llm_self_scoring.build_preamble(record, line, escalated)
+            if not preamble:
+                self._log("LLM_PREAMBLE_SKIPPED", "SUTRANA_LLM_PREAMBLE_BUDGET too small for the calibration rules.", level="DEBUG")
+                return "", []
+            return preamble, llm_self_scoring.fired_rules(record, line, escalated)
+        except Exception as _e:  # the interval keeps today's prompt
+            _logger.debug("llm preamble skipped: %s", _e)
+            return "", []
 
     def _pure_python_fallback(self, timestamp_str):
         self.last_model_used = "pure-python-fallback"

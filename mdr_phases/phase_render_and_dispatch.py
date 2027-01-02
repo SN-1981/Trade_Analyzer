@@ -72,6 +72,45 @@ def _session_learning_kpis(timestamp_str: str, interval_num: int, nifty_spot: fl
     return out
 
 
+def _llm_track_record(nifty_spot: float, data_is_stale: bool) -> Optional[str]:
+    """P8: grade the previous desk call against this reading, then return the scored record. Fail-soft."""
+    import mobile_desktop_runner as _mdr
+    try:
+        import llm_self_scoring
+        now = _mdr.get_ist_now()
+        dry = "--test" in sys.argv or "--dry-run" in sys.argv
+        outcome = llm_self_scoring.grade_pending(_mdr.STATE_DIR, now, nifty_spot, data_is_stale, write=not dry)
+        if outcome:
+            today = llm_self_scoring.today_summary(_mdr.STATE_DIR, now) or {}
+            _mdr.log_telemetry("LLM_TRACK_RECORD", f"last={outcome} hits={today.get('hits')}/{today.get('graded')}")
+        return llm_self_scoring.track_record(_mdr.STATE_DIR, now)
+    except Exception as exc:  # noqa: BLE001
+        _logger.debug("llm grading skipped: %s", exc)
+        return None
+
+
+def _llm_journal(analyst: Any, timestamp_str: str, interval_num: int, nifty_spot: float,
+                 data_is_stale: bool) -> Optional[Dict[str, Any]]:
+    """P8: journal this interval's real LLM call; returns today's record for the brief. Fail-soft."""
+    import mobile_desktop_runner as _mdr
+    try:
+        import llm_self_scoring
+        now = _mdr.get_ist_now()
+        dry = "--test" in sys.argv or "--dry-run" in sys.argv
+        content = getattr(analyst, "last_call_content", None)
+        recorded = llm_self_scoring.record_call(
+            _mdr.STATE_DIR, now, timestamp_str, interval_num, getattr(analyst, "last_model_used", None),
+            content, nifty_spot, data_is_stale, write=not dry,
+            rules=getattr(analyst, "last_calibration_rules", []) or [])
+        rules = list(getattr(analyst, "last_calibration_rules", []) or [])
+        if recorded and llm_self_scoring.rules_changed(_mdr.STATE_DIR, now, rules):
+            _mdr.log_telemetry("LLM_CALIBRATION", f"rules in force: {', '.join(rules) or 'none'}")
+        return llm_self_scoring.today_summary(_mdr.STATE_DIR, now)
+    except Exception as exc:  # noqa: BLE001
+        _logger.debug("llm journal skipped: %s", exc)
+        return None
+
+
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
     interval_num: int,
@@ -373,12 +412,19 @@ def _run_phase_render_and_dispatch(
         prev_kpis_raw = None
     prev_kpis = _snapshot_for_embedding(prev_kpis_raw)
     analyst = _mdr.LLMMarketAnalyst(logger=_mdr.log_telemetry)
+    _record = _llm_track_record(nifty_spot, data_is_stale)
     llm_commentary = analyst.synthesize_interval(
         report_md,
         timestamp_str,
         feedback_summary=feedback.get("summary"),
         kpis=dict(interval_kpis, prev_kpis=prev_kpis) if prev_kpis else interval_kpis,
+        **({"track_record": _record} if _record else {}),
     )
+    _desk_record = _llm_journal(analyst, timestamp_str, interval_num, nifty_spot, data_is_stale)
+    if _desk_record:
+        interval_kpis["llm_track_record"] = _desk_record
+    if getattr(analyst, "last_calibration_warning", ""):
+        interval_kpis["llm_calibration_warning"] = analyst.last_calibration_warning
     report_md = report_md + llm_commentary
 
     daily_dir = _mdr.get_or_create_daily_output_dir()

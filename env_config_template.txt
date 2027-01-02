@@ -83,3 +83,8 @@ SUTRANA_WP_A_SLO_ROWS=250
 # SUTRANA_SETTLE_CONFIRM_MIN_GAP_SEC=300  # minimum seconds between counted intervals
 # SUTRANA_SETTLE_MAX_PER_DAY=3            # circuit breaker
 # SUTRANA_SETTLE_SPOT_MAX_AGE_SEC=900     # never book on an older price
+
+# P8: score the LLM desk commentary against the next Nifty reading
+# SUTRANA_LLM_SELF_SCORING=1          # 0 = no journal, no preamble, no brief line; prompt unchanged
+# SUTRANA_LLM_TRACK_RECORD_N=5        # graded calls listed in the prompt
+# SUTRANA_LLM_PREAMBLE_BUDGET=150     # estimated tokens for the track-record preamble

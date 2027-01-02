@@ -279,7 +279,28 @@ def pending_exits(D) -> str:
     return _card("Pending exits", f'<div style="font-size:13px;">{_E(items)}</div>')
 
 
-def commentary(md_text: str) -> str:
+def desk_record(kpis) -> str:
+    """P8: "Desk call record: 3/5 hits today (last: HIT)". "" until a call is graded."""
+    try:
+        r = (kpis or {}).get("llm_track_record") or {}
+        if int(r.get("graded") or 0) <= 0:
+            return ""
+        pull = "0" if (kpis or {}).get("llm_calibration_warning") else "-12px"
+        return (f'<div style="font-size:12px;margin:{pull} 0 20px;">Desk call record: '
+                f'{int(r["hits"])}/{int(r["graded"])} hits today (last: {_E(str(r.get("last")))})</div>')
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return ""
+
+
+def calibration_banner(kpis) -> str:
+    """P8: shown outside the collapsed card, so it is seen without opening the commentary."""
+    text = (kpis or {}).get("llm_calibration_warning")
+    if not text:
+        return ""
+    return f'<div style="font-size:13px;font-weight:800;margin:-12px 0 20px;">⚠️ {_E(str(text))}</div>'
+
+
+def commentary(md_text: str, kpis=None) -> str:
     """The model's desk commentary, collapsed. "" when the report has none."""
     parts = re.split(r"^### STRATEGIC DESK COMMENTARY[^\n]*\n", md_text or "", flags=re.M)
     if len(parts) < 2 or not parts[-1].strip():
@@ -290,7 +311,8 @@ def commentary(md_text: str) -> str:
         if line and line != "---":
             lines.append(f'<div style="margin-bottom:6px;">{_E(line)}</div>')
     return ('<details style="margin-bottom:20px;"><summary style="font-size:14px;font-weight:800;padding:10px 0;cursor:pointer;">'
-            f'Desk commentary (model)</summary><div style="font-size:13px;line-height:1.5;">{"".join(lines)}</div></details>')
+            f'Desk commentary (model)</summary><div style="font-size:13px;line-height:1.5;">{"".join(lines)}</div></details>'
+            + calibration_banner(kpis) + desk_record(kpis))
 
 
 def next_entries(D) -> str:
