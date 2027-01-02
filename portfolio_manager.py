@@ -15,8 +15,8 @@ Features:
 import os
 import json  # sweep: sys was unused
 from state_io import atomic_write_json
-import shutil
 import sqlite3
+import db_backup
 import argparse
 import logging
 from datetime import datetime, date, timezone, timedelta
@@ -86,11 +86,17 @@ class PortfolioManager:
         """
         Returns a SQLite connection with a 30s busy_timeout.
         timeout=30 for connect; PRAGMA busy_timeout=30000 (30s) for lock contention.
+        P12: ``with self._get_connection() as conn:`` commits/rolls back AND closes.
+        A caller that does not use ``with`` must call ``close()`` itself.
         """
-        conn = sqlite3.connect(self.db_path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        # Wait up to 30s for locks to clear (V-64)
-        conn.execute("PRAGMA busy_timeout=30000")
+        conn = db_backup.connect(self.db_path, timeout=30)
+        try:
+            conn.row_factory = sqlite3.Row
+            # Wait up to 30s for locks to clear (V-64)
+            conn.execute("PRAGMA busy_timeout=30000")
+        except sqlite3.Error:
+            conn.close()
+            raise
         return conn
 
     @contextmanager
@@ -128,22 +134,20 @@ class PortfolioManager:
         """
         try:
             with self._get_connection() as conn:
-                cur = conn.cursor()
-                cur.execute("PRAGMA quick_check")
-                rows = cur.fetchall()
-                for r in rows:
-                    if r[0] != "ok":
-                        _logger.error(f"V-66: database quick_check reported: {r[0]}")
-                        # Try restore from newest backup
-                        backup_path = self._find_newest_backup()
-                        if backup_path:
-                            _logger.warning(f"V-66: restoring database from {backup_path}")
-                            self._restore_db(backup_path)
-                            _logger.info("V-66: database restored from backup")
-                        else:
-                            _logger.error("V-66: database corrupted and no backup found; continuing may fail")
-                        return False
-            return True
+                rows = conn.execute("PRAGMA quick_check").fetchall()
+            problem = next((r[0] for r in rows if r[0] != "ok"), None)
+            if problem is None:
+                return True
+            # P12: restore only after our own handle is closed
+            _logger.error(f"V-66: database quick_check reported: {problem}")
+            backup_path = self._find_newest_backup()
+            if backup_path:
+                _logger.warning(f"V-66: restoring database from {backup_path}")
+                if self._restore_db(backup_path):
+                    _logger.info("V-66: database restored from backup")
+            else:
+                _logger.error("V-66: database corrupted and no backup found; continuing may fail")
+            return False
         except Exception as exc:
             _logger.error(f"V-66: database integrity check raised: {exc}")
             return False
@@ -161,10 +165,8 @@ class PortfolioManager:
         return os.path.join(bdir, candidates[-1])
 
     def _restore_db(self, backup_path: str) -> bool:
-        """Copy backup over the live db (best effort)."""
-        import shutil as _shutil
-        _shutil.copy2(backup_path, self.db_path)
-        return True
+        """Restore a backup over the live db (best effort, WAL-safe)."""
+        return db_backup.restore_database(backup_path, self.db_path)
 
     def _init_db(self):
         """Initializes database schema and seeds initial portfolio if empty."""
@@ -727,12 +729,12 @@ class PortfolioManager:
                     ts_backup = now_ist().strftime("%Y%m%d_%H%M%S")
                     backup_path = f"{os.path.splitext(self.db_path)[0]}_backup_{ts_backup}.db"
                     try:
-                        shutil.copy2(self.db_path, backup_path)
+                        db_backup.backup_database(self.db_path, backup_path)
                         # ENH-21: INFO once per database file per process, DEBUG after (test suites create many)
                         _lvl = logging.DEBUG if self.db_path in _BACKUP_NOTICE_SEEN else logging.INFO
                         _BACKUP_NOTICE_SEEN.add(self.db_path)
                         _logger.log(_lvl, "[PORTFOLIO DB] Pre-migration automated snapshot created at '%s'.", backup_path)
-                    except (OSError, shutil.Error) as e:
+                    except (OSError, sqlite3.Error) as e:
                         _logger.warning("[PORTFOLIO DB WARNING] Backup creation note: %s", e)
 
             # Enable WAL mode and normal synchronous for non-blocking concurrent performance

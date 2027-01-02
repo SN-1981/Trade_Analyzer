@@ -22,6 +22,7 @@ import sys
 from state_io import atomic_write_json
 import alert_registry
 import missed_intervals
+import db_backup
 import logging
 from ist_clock import now_ist
 
@@ -2135,8 +2136,7 @@ def start_local_dashboard():
                 # Check critical dependencies
                 try:
                     # Check DB accessibility
-                    import sqlite3
-                    with sqlite3.connect(DB_PATH, timeout=5) as conn:
+                    with db_backup.connect(DB_PATH, timeout=5) as conn:
                         conn.execute("SELECT 1")
                     # Check MCP bridge file
                     bridge_ok = os.path.exists(MCP_BRIDGE_PATH)

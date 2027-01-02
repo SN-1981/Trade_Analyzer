@@ -185,9 +185,9 @@ def evaluate_health(db_path: Optional[str] = None, bridge_path: Optional[str] = 
     
     # DB check
     try:
-        import sqlite3
+        import db_backup
         path = db_path or os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "portfolio.db"))
-        with sqlite3.connect(path, timeout=5) as conn:
+        with db_backup.connect(path, timeout=5) as conn:
             conn.execute("SELECT 1")
         checks["db"] = True
     except Exception:

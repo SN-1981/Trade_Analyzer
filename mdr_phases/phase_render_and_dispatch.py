@@ -736,9 +736,10 @@ def _run_phase_derivatives_and_feedback(
         _snap_rows = _mdr.portfolio.get_daily_market_snapshots(limit=252)
         _vix_hist = [float(r["india_vix"]) for r in _snap_rows if r.get("india_vix") is not None and float(r["india_vix"]) > 0]
         _iv_snaps = _mdr.portfolio.get_iv_snapshots("NIFTY", limit=10)
-        _rv_rows = _mdr.portfolio._get_connection().execute(
-            "SELECT * FROM realized_vol_daily WHERE underlying='NIFTY' ORDER BY trading_date DESC LIMIT 1"
-        ).fetchone()
+        with _mdr.portfolio._get_connection() as _rv_conn:
+            _rv_rows = _rv_conn.execute(
+                "SELECT * FROM realized_vol_daily WHERE underlying='NIFTY' ORDER BY trading_date DESC LIMIT 1"
+            ).fetchone()
         volatility_context = derivatives_engine.compute_volatility_context(
             india_vix=live_vix_val,
             vix_history=_vix_hist,

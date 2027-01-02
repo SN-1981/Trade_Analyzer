@@ -15,6 +15,7 @@ def _run_phase_mark_options(
     _now_hhmm = _ist_now.hour * 60 + _ist_now.minute
     mcp_options = mcp_data.get("options_data", {})
     import sqlite3 as _sqlite3
+    import db_backup
     _db_path = getattr(_mdr.portfolio, "db_path", None) or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "_mdr.portfolio.db"
     )
@@ -31,7 +32,7 @@ def _run_phase_mark_options(
         )
     else:
         try:
-            with _sqlite3.connect(_db_path) as _conn:
+            with db_backup.connect(_db_path) as _conn:
                 _conn.row_factory = _sqlite3.Row
                 _now_str = _ist_now.strftime("%Y-%m-%d %H:%M:%S")
                 active_rows = [dict(r) for r in _conn.execute("SELECT * FROM options_legs WHERE status = 'ACTIVE'").fetchall()]

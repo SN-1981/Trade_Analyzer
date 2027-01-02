@@ -233,3 +233,13 @@ def _post_close_housekeeping(timestamp_str: str) -> None:
         _mdr.log_telemetry("LEARNING_STATE", learning_state.format_line(learning_state.summarize(_mdr.portfolio)))
     except Exception as exc:  # noqa: BLE001
         _mdr.log_telemetry("LEARNING_STATE", f"unavailable ({exc})", level="WARN")
+    try:  # P12: last, so the day's housekeeping writes are included
+        import db_backup
+        from ist_clock import now_ist
+        res = db_backup.checkpoint_once_daily(_mdr.portfolio.db_path, now_ist().strftime("%Y-%m-%d"))
+        if res and res[0]:
+            _mdr.log_telemetry("WAL_CHECKPOINT", res[1])
+        elif res:
+            _mdr.log_telemetry("WAL_CHECKPOINT_BUSY", res[1], level="WARN")
+    except Exception as exc:  # noqa: BLE001
+        _mdr.log_telemetry("WAL_CHECKPOINT_BUSY", f"checkpoint skipped: {exc}", level="WARN")
