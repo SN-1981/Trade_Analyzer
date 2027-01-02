@@ -326,7 +326,9 @@ def _kite_expiry_token(exp_date) -> str:
     holiday-rolled); anything else is a weekly token."""
     try:
         from exchange_specs import monthly_expiry
-        if exp_date == monthly_expiry(exp_date.year, exp_date.month):
+        import holiday_calendar
+        holidays = holiday_calendar.holidays_around(exp_date)
+        if exp_date == monthly_expiry(exp_date.year, exp_date.month, holidays):
             return exp_date.strftime("%y%b").upper()
     except Exception as _tok_e:
         _logger.debug("_kite_expiry_token monthly check skipped (%s); treating %s as weekly", _tok_e, exp_date)

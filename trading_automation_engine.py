@@ -22,6 +22,7 @@ import logging
 import re
 from datetime import datetime, date
 from ist_clock import now_ist
+import holiday_calendar
 
 _logger = logging.getLogger("sutrana.trading_engine")
 from enum import Enum
@@ -87,22 +88,6 @@ class WebSearchMarketDataProvider(BaseMarketDataProvider):
       2. Automated Web Search Query formulation for closing bell data.
       3. Structured parser for news, bhavcopy summaries, and cash settlement records.
     """
-    def __init__(self):
-        # H2: Load holiday calendar from single shared source-of-truth JSON (holidays_2026.json).
-        # This eliminates the dual-calendar divergence flaw.
-        _cal_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "holidays_2026.json")
-        try:
-            with open(_cal_path, "r", encoding="utf-8") as _f:
-                _cal = json.load(_f)
-            self.known_holidays_2026 = _cal.get("holidays", {})
-            self.special_sessions_2026 = _cal.get("special_sessions", {})
-        except Exception as _e:
-            print(f"[CALENDAR] WARNING: Could not load holidays_2026.json ({_e}). Using empty calendar.", file=sys.stderr)
-            self.known_holidays_2026 = {}
-            self.special_sessions_2026 = {}
-        # NOTE: This provider returns SETTLEMENT BASELINE data only — not live prices.
-        # It is kept for holiday calendar logic and query formulation helpers only.
-
     def check_market_status(self, target_date: date) -> Tuple[MarketStatus, str]:
         """
         Validates if today is a regular trading session, weekend, or exchange holiday.
@@ -114,9 +99,10 @@ class WebSearchMarketDataProvider(BaseMarketDataProvider):
         if target_date.weekday() in [5, 6]:  # Saturday, Sunday
             return MarketStatus.CLOSED_WEEKEND, f"Market closed for weekend ({target_date.strftime('%A')})."
 
-        # Official Holiday Check
-        if date_str in self.known_holidays_2026:
-            holiday_name = self.known_holidays_2026[date_str]
+        # Official Holiday Check (calendar of the target year)
+        holidays = holiday_calendar.get_holiday_calendar(target_date)[0]
+        if date_str in holidays:
+            holiday_name = holidays[date_str]
             if "Muhurat" in holiday_name:
                 return MarketStatus.SPECIAL_SESSION, f"Special Session: {holiday_name}"
             return MarketStatus.CLOSED_HOLIDAY, f"Official Trading Holiday: {holiday_name}"
@@ -1119,7 +1105,7 @@ class CanonicalReportAssembler:
                 und = str(leg.get("underlying") or ("BANKNIFTY" if "Bank" in str(leg.get("name", "")) else "NIFTY")).upper()
                 exp = str(leg.get("expiry_date") or "")[:10]
                 l_name = leg.get("name", und)
-                if exp and not is_valid_expiry(und, exp):
+                if exp and not is_valid_expiry(und, exp, holiday_calendar.holidays_around(exp)):
                     contract_warnings.append(f"{l_name}: invalid {und} expiry {exp}")
                 if exp:
                     try:

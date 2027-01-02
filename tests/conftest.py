@@ -97,3 +97,5 @@ def _no_sector_network(monkeypatch):
         raise OSError("network disabled in tests")
 
     monkeypatch.setattr(sector_map, "_http_get", _blocked)
+    import holiday_calendar
+    monkeypatch.setattr(holiday_calendar, "_http_get", _blocked)

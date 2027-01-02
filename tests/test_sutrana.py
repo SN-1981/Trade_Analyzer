@@ -32,6 +32,7 @@ _V25_TEST_TMP_DIR = tempfile.mkdtemp(prefix="sutrana_v25_suite_")
 atexit.register(shutil.rmtree, _V25_TEST_TMP_DIR, True)
 os.environ["PORTFOLIO_DB_PATH"] = os.path.join(_V25_TEST_TMP_DIR, "fixture_portfolio.db")
 
+import holiday_calendar
 from mobile_desktop_runner import evaluate_market_calendar, NSE_HOLIDAYS_2026
 from portfolio_manager import count_trading_days, portfolio
 from kite_mcp_server import calculate_options_decay_impl, NSE_LOT_SIZES
@@ -2173,8 +2174,8 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
                 legs = pm.rebalance_or_roll_strangle(25600.0, 63400.0, underlying="BANKNIFTY", option_types=["CE"], require_live_quote=False)
             bn_ce = [l for l in legs if l["underlying"] == "BANKNIFTY" and l["option_type"] == "CE"][0]
             bn_exp = str(bn_ce["expiry_date"])[:10]
-            self.assertTrue(is_valid_expiry("BANKNIFTY", bn_exp))
-            self.assertEqual(bn_exp, next_expiry("BANKNIFTY", datetime.now().date(), kind="monthly").strftime("%Y-%m-%d"))
+            self.assertTrue(is_valid_expiry("BANKNIFTY", bn_exp, holiday_calendar.holidays_around(bn_exp)))
+            self.assertEqual(bn_exp, next_expiry("BANKNIFTY", datetime.now().date(), kind="monthly", holidays=holiday_calendar.holidays_around(datetime.now())).strftime("%Y-%m-%d"))
 
             # Empty adaptive_thresholds fallback returns vix_source='UNKNOWN' and vix_level=0.0
             with pm._get_connection() as c:

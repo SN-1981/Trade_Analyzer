@@ -1172,64 +1172,15 @@ def prune_older_reports(base_dir: str = None, retention_days: int = None) -> int
 
 # -----------------------------------------------------------------------------
 # 1. OFFICIAL NSE TRADING CALENDAR & HOLIDAY GUARD (DYNAMIC MONTHLY REFRESH)
-# H2: Single source of truth — loaded from holidays_YYYY.json with monthly refresh.
+# P10: holiday_calendar.py is the single loader for holidays_YYYY.json.
 # -----------------------------------------------------------------------------
-_HOLIDAY_CACHE = {
-    "year": None,
-    "month": None,
-    "mtime": 0,
-    "holidays": {},
-    "special_sessions": {}
-}
+import holiday_calendar
+from holiday_calendar import get_holiday_calendar
 
-def get_holiday_calendar(target_dt: Optional[datetime] = None, force_refresh: bool = False) -> tuple[dict, dict]:
-    """
-    Dynamically loads and refreshes the official NSE holiday calendar:
-    1. Evaluates target year (supporting holidays_YYYY.json).
-    2. Automatically refreshes on the first run of every new month or if file is modified.
-    3. Falls back gracefully to holidays_2026.json if year-specific file not yet created.
-    """
-    global _HOLIDAY_CACHE
-    dt = target_dt or get_ist_now()
-    year = dt.year
-    month = dt.month
-    
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    cal_path = os.path.join(script_dir, f"holidays_{year}.json")
-    if not os.path.exists(cal_path):
-        cal_path = os.path.join(script_dir, "holidays_2026.json")
-    
-    file_mtime = os.path.getmtime(cal_path) if os.path.exists(cal_path) else 0
-    
-    month_changed = (_HOLIDAY_CACHE["month"] != month) or (_HOLIDAY_CACHE["year"] != year)
-    file_changed = (file_mtime > _HOLIDAY_CACHE["mtime"])
-    
-    if force_refresh or month_changed or file_changed or not _HOLIDAY_CACHE["holidays"]:
-        try:
-            with open(cal_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            holidays = data.get("holidays", {})
-            special = data.get("special_sessions", {})
-            was_initialized = _HOLIDAY_CACHE["month"] is not None
-            _HOLIDAY_CACHE = {
-                "year": year,
-                "month": month,
-                "mtime": file_mtime,
-                "holidays": holidays,
-                "special_sessions": special
-            }
-            if month_changed and was_initialized:
-                log_telemetry(
-                    "CALENDAR_REFRESH",
-                    f"Monthly holiday calendar refresh executed for {dt.strftime('%B %Y')} (Source: {os.path.basename(cal_path)} | {len(holidays)} holidays).",
-                    level="INFO"
-                )
-        except Exception as e:
-            log_telemetry("CALENDAR_REFRESH", f"Calendar load error for {cal_path}: {e}", level="WARN")
-            
-    return _HOLIDAY_CACHE["holidays"], _HOLIDAY_CACHE["special_sessions"]
+holiday_calendar.set_telemetry(lambda c, m, level="INFO": log_telemetry(c, m, level=level))
 
-NSE_HOLIDAYS_2026, SPECIAL_SESSIONS_2026 = get_holiday_calendar()
+# Pinned to 2026, as the names say; live lookups go through evaluate_market_calendar.
+NSE_HOLIDAYS_2026, SPECIAL_SESSIONS_2026 = get_holiday_calendar(datetime(2026, 1, 1))
 
 def evaluate_market_calendar(target_dt: datetime = None) -> tuple[bool, str]:
     """
@@ -3286,6 +3237,9 @@ def main():
         sector_map.refresh_if_due(portfolio, log=log_telemetry)
     except Exception as _sm_exc:  # noqa: BLE001
         _logger.debug("sector map startup refresh skipped: %s", _sm_exc)
+    # P10: opt-in holiday refresh, then load this year's calendar so a missing file is reported at startup
+    holiday_calendar.refresh_if_enabled()
+    get_holiday_calendar()
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
 

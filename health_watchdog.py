@@ -21,6 +21,7 @@ import json
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Optional
 from structured_logging import _logger as logger
+import holiday_calendar
 def _env_true(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("true", "1", "yes", "on")
 
@@ -155,20 +156,8 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _is_trading_day_ist(day) -> bool:
-    """Weekday + holidays_YYYY.json check without importing the runner (which may be __main__)."""
-    if day.weekday() >= 5:
-        return False
-    here = os.path.dirname(os.path.abspath(__file__))
-    for name in (f"holidays_{day.year}.json", "holidays_2026.json"):
-        path = os.path.join(here, name)
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    holidays = (json.load(f) or {}).get("holidays", {})
-                return day.strftime("%Y-%m-%d") not in holidays
-            except (OSError, ValueError):
-                break
-    return True
+    """Weekday + NSE holiday check without importing the runner (which may be __main__)."""
+    return holiday_calendar.is_trading_day(day)
 
 
 def _enforcement(now: Optional[datetime] = None) -> Dict[str, bool]:

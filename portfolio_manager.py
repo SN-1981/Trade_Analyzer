@@ -23,6 +23,7 @@ from datetime import datetime, date, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Iterator
 from contextlib import contextmanager
 from ist_clock import now_ist
+import holiday_calendar
 
 _logger = logging.getLogger("sutrana.portfolio")
 _BACKUP_NOTICE_SEEN: set = set()   # ENH-21: db paths whose pre-migration notice was already logged at INFO
@@ -40,18 +41,8 @@ DB_PATH = os.getenv("PORTFOLIO_DB_PATH", os.path.join(os.path.dirname(__file__),
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 
 def _get_holidays_set(year: Optional[int] = None) -> set:
-    """Loads NSE holidays set dynamically from holidays_YYYY.json (falling back to holidays_2026.json)."""
-    target_year = year or now_ist().year
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    cal_path = os.path.join(script_dir, f"holidays_{target_year}.json")
-    if not os.path.exists(cal_path):
-        cal_path = os.path.join(script_dir, "holidays_2026.json")
-    try:
-        with open(cal_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return set(data.get("holidays", {}).keys())
-    except Exception:
-        return set()
+    """NSE holidays for `year` (default: this year), from the shared calendar."""
+    return holiday_calendar.get_holidays_set(year or now_ist().year)
 
 def count_trading_days(start_dt: date, end_dt: Optional[date] = None) -> int:
     """Calculates active trading days between start_dt and end_dt in IST, excluding weekends and NSE holidays."""
@@ -59,7 +50,8 @@ def count_trading_days(start_dt: date, end_dt: Optional[date] = None) -> int:
         end_dt = now_ist().date()
     if start_dt > end_dt:
         return 0
-    holidays = _get_holidays_set()
+    # every year in the range: a December position must still skip 25-Dec in January
+    holidays = holiday_calendar.get_holidays_span(start_dt.year, end_dt.year)
     trading_days = 0
     curr = start_dt
     while curr <= end_dt:
@@ -81,7 +73,7 @@ def get_dynamic_expiry_date(as_of: Optional[date] = None, weekday_target: Option
     cur = as_of or now_ist().date()
     und = normalize_underlying(underlying)
     kind = "weekly" if und == "NIFTY" else "monthly"
-    return next_expiry(und, cur, kind, _get_holidays_set(cur.year)).strftime("%Y-%m-%d")
+    return next_expiry(und, cur, kind, holiday_calendar.holidays_around(cur)).strftime("%Y-%m-%d")
 
 class PortfolioManager:
     def __init__(self, db_path: str = DB_PATH):
@@ -3504,7 +3496,7 @@ class PortfolioManager:
         except ValueError:
             base_d = now_ist().date()
         probe = base_d + timedelta(days=2)
-        return next_expiry(und, probe, kind, _get_holidays_set(probe.year)).strftime("%Y-%m-%d")
+        return next_expiry(und, probe, kind, holiday_calendar.holidays_around(probe)).strftime("%Y-%m-%d")
 
     def promote_paper_horizon_to_active(
         self,

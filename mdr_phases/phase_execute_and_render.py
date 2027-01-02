@@ -205,6 +205,8 @@ def _post_close_housekeeping(timestamp_str: str) -> None:
     import mobile_desktop_runner as _mdr
     if "08:45" not in str(timestamp_str) or "--test" in sys.argv:
         return
+    import holiday_calendar
+    holiday_calendar.refresh_if_enabled()  # P10: opt-in, no-op by default, never raises
     try:
         if os.getenv("SUTRANA_DECISION_PRUNE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
             keep = int(os.getenv("SUTRANA_DECISION_RETENTION_SESSIONS", "5") or 5)
