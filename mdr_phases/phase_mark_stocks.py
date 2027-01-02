@@ -41,6 +41,7 @@ def _run_phase_mark_stocks(
 
     _ist_mtm = _mdr.get_ist_now()
     _capture_post_close_prices(_mdr, _ist_mtm, is_trading_day, _fresh_prices, _price_sources)
+    _sector_breadth_step(_mdr, _ist_mtm, is_trading_day, data_is_stale, _fresh_prices)
     if exit_settlement.gate(sys.argv, is_trading_day, data_is_stale, _ist_mtm):
         try:
             for _trade in _mdr.portfolio.settle_breached_swings(
@@ -55,6 +56,19 @@ def _run_phase_mark_stocks(
 # ENH-24: from 16:00 IST the cash market (including the closing session) is over, so a fresh quote is the day's
 # closing price. The 04:00 PM, 04:30 PM and 08:45 PM intervals each overwrite the day's row (last one wins).
 CLOSE_CAPTURE_FROM_MINUTE = 16 * 60
+
+
+def _sector_breadth_step(_mdr, now, is_trading_day: bool, data_is_stale: bool, prices: Dict[str, float]) -> None:
+    """P9: remember this interval's quotes; after the close (only) refresh the map and store constituent closes."""
+    try:
+        import sector_breadth
+        import sector_map
+        sector_breadth.set_interval_prices(prices if is_trading_day and not data_is_stale else {})
+        if is_trading_day and (now.hour * 60 + now.minute) >= CLOSE_CAPTURE_FROM_MINUTE:
+            sector_map.refresh_if_due(_mdr.portfolio, log=_mdr.log_telemetry, now=now)
+            sector_breadth.capture_closes(_mdr.portfolio, log=_mdr.log_telemetry, now=now)
+    except Exception as exc:  # noqa: BLE001 - breadth must never fail an interval
+        _mdr.log_telemetry("SECTOR_BREADTH", f"skipped: {type(exc).__name__}", level="WARN")
 
 
 def _capture_post_close_prices(_mdr, now, is_trading_day: bool, prices: Dict[str, float], sources: Dict[str, str]) -> int:

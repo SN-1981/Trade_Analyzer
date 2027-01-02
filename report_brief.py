@@ -165,6 +165,9 @@ def market_read(D, kpis, advice) -> str:
     learned = (k.get("learning_state") or {}).get("line")
     if learned:
         note += f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">Engine learning: {_E(str(learned))}.</div>'
+    sector = (k.get("sector_breadth") or {}).get("line")
+    if sector:
+        note += f'<div style="font-size:12px;color:{_MUT};margin-top:8px;">Sectors: {_E(str(sector))}.</div>'
     if advice:
         items = "".join(f"<div>{_E(_n(text))}</div>" for _leg, text in advice)
         note += (f'<div style="font-size:12px;margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:6px;">'

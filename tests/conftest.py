@@ -86,3 +86,14 @@ def _isolated_llm_cache(monkeypatch, tmp_path):
     # P4: a live 429 cooldown (disk or memory) must not change what a test calls.
     monkeypatch.setattr(llm_market_analyst, "USAGE_FILE", str(tmp_path / "llm_usage.json"))
     monkeypatch.setattr(llm_market_analyst, "_COOLDOWNS", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_sector_network(monkeypatch):
+    """P9: no test reaches niftyindices.com. Tests that exercise fetching replace this stub."""
+    import sector_map
+
+    def _blocked(url, timeout):
+        raise OSError("network disabled in tests")
+
+    monkeypatch.setattr(sector_map, "_http_get", _blocked)

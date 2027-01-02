@@ -160,7 +160,8 @@ class StockActionEngine:
         market_coc: float = 0.0,
         market_direction: str = "NEUTRAL",
         vwap_pts: float = 0.0,
-        stock_deriv: Optional[Dict[str, Any]] = None
+        stock_deriv: Optional[Dict[str, Any]] = None,
+        sector_ret_pct: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Computes composite score and discrete action for a single asset.
@@ -209,6 +210,8 @@ class StockActionEngine:
             macro_score += 20.0
         elif "BULLISH" in market_direction:
             macro_score += 10.0
+        if sector_ret_pct is not None:  # P9 (opt-in): +/-2% peer move = +/-20 factor points
+            macro_score += max(-20.0, min(20.0, float(sector_ret_pct) * 10.0))
         macro_score = max(-50.0, min(50.0, macro_score))
 
         # Multi-factor weighted composite score
@@ -266,7 +269,8 @@ class StockActionEngine:
         market_coc: float = 0.0,
         market_direction: str = "NEUTRAL",
         vwap_pts: float = 0.0,
-        stock_derivatives: Optional[Dict[str, Dict[str, Any]]] = None
+        stock_derivatives: Optional[Dict[str, Dict[str, Any]]] = None,
+        sector_returns: Optional[Dict[str, float]] = None
     ) -> List[Dict[str, Any]]:
         """Evaluates a batch of assets and returns structured decision records."""
         s_deriv_map = stock_derivatives or {}
@@ -278,7 +282,8 @@ class StockActionEngine:
                 market_coc=market_coc,
                 market_direction=market_direction,
                 vwap_pts=vwap_pts,
-                stock_deriv=s_deriv_map.get(a.get("ticker", ""))
+                stock_deriv=s_deriv_map.get(a.get("ticker", "")),
+                sector_ret_pct=(sector_returns or {}).get(str(a.get("ticker", "")).upper())
             )
             for a in assets
         ]

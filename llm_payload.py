@@ -234,6 +234,12 @@ def _cushion(k: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _sectors(k: Dict[str, Any]) -> Optional[str]:
+    line = _d(k.get("sector_breadth")).get("line")
+    diverged = _d(k.get("inter_interval_feedback")).get("sector_breadth_divergence")
+    return f"{line}{' | sectors do not confirm the composite score' if diverged else ''}" if line else None
+
+
 def _signed(v: float, unit: str = "") -> str:
     return f"{'+' if v >= 0 else '-'}{unit}{abs(v):,.0f}" if abs(v) >= 100 else f"{'+' if v >= 0 else '-'}{unit}{abs(v):,.2f}"
 
@@ -319,6 +325,7 @@ def build_kpi_payload(kpis: Any, budget: int) -> Tuple[Optional[str], Coverage, 
         ("technicals", lambda: _technicals(kpis)), ("market", lambda: _market(kpis, vm)),
         ("cushion", lambda: _cushion(kpis)), ("since_prev", lambda: _since_prev(kpis)),
         ("exemplars", lambda: _exemplars(kpis)),
+        ("sectors", lambda: _sectors(kpis)),  # last: first to be dropped under budget pressure
     )
     doc: Dict[str, Any] = {}
 

@@ -55,6 +55,15 @@ def _run_phase_stocks_and_morning_reconcile(
     all_assets = heavyweights + swing_assets
     market_dir = nifty_tech.get("direction", "NEUTRAL") if nifty_tech else "NEUTRAL"
     n_vwap_spread = float(nifty_tech.get("vwap_spread_pct", 0.0)) if nifty_tech else 0.0
+    _sector_kw: Dict[str, Any] = {}
+    try:
+        import sector_breadth
+        if sector_breadth.factor_enabled() and not data_is_stale:
+            _sector_kw["sector_returns"] = sector_breadth.peer_returns(
+                _mdr.portfolio, now=_mdr.get_ist_now(),
+                is_trading_day=lambda d: bool(_mdr.evaluate_market_calendar(d)[0]))
+    except Exception as _sbe:  # noqa: BLE001 - factor stays neutral
+        _mdr.log_telemetry("SECTOR_BREADTH", f"factor skipped: {type(_sbe).__name__}", level="WARN")
     stock_decisions = stock_action_engine.evaluate_portfolio(
         assets=all_assets,
         thresholds=active_thresholds,
@@ -62,7 +71,8 @@ def _run_phase_stocks_and_morning_reconcile(
         market_coc=n_coc,
         market_direction=market_dir,
         vwap_pts=n_vwap_spread,
-        stock_derivatives=mcp_data.get("stock_derivatives", {})
+        stock_derivatives=mcp_data.get("stock_derivatives", {}),
+        **_sector_kw
     )
 
     # Attach risk bucket to every decision so downstream dashboards can filter/sort

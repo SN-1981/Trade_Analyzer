@@ -1193,34 +1193,67 @@ def probe_nse_archive_source(timeout: int = 10) -> Dict[str, Any]:
     }
 
 
-def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, float]:
+BHAVCOPY_BULK_MAX = 50  # server-side cap of get_bulk_quote
+
+
+def _quote_date(value: Any) -> Optional[str]:
+    """ISO date from the spellings NSE uses, else None."""
+    text = str(value or "").strip()
+    for fmt, width in (("%Y-%m-%d", 10), ("%d-%b-%Y", 11), ("%d-%m-%Y", 10)):
+        try:
+            return datetime.strptime(text[:width], fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def query_nse_bhavcopy_quotes(symbols: List[str], timeout: int = 8, budget_sec: float = 30.0) -> Dict[str, Dict[str, Any]]:
     """
-    Queries the official NSE Bhavcopy MCP server (https://mcp.nseindia.in/bhavcopy/cm/mcp)
-    using `get_bulk_quote` to fetch latest EOD closing prices for equity symbols.
-    Returns {} if unreachable or timed out.
+    Latest EOD quotes from the official NSE Bhavcopy MCP server, in batches of BHAVCOPY_BULK_MAX.
+    Returns {symbol: {close, prev_close, date, fields}}. ``date`` is the quote's own trading date, or None when
+    the response does not state one: callers must not assume it is today's. {} if unreachable.
     """
-    if not symbols:
-        return {}
-    
-    _nse_rate_limiter.acquire("nse_bhavcopy_bulk", timeout=5.0)
-    
-    payload = _call_remote_mcp_tool(
-        "https://mcp.nseindia.in/bhavcopy/cm/mcp",
-        "get_bulk_quote",
-        {"symbols": [str(s).upper().strip() for s in symbols]},
-        client_name="sutrana-nse-bhavcopy",
-        timeout=timeout
-    )
-    if not isinstance(payload, dict):
-        return {}
-    prices: Dict[str, float] = {}
-    for q in payload.get("quotes", []):
-        if isinstance(q, dict) and q.get("symbol") and q.get("close") is not None:
+    wanted = list(dict.fromkeys(str(s).upper().strip() for s in (symbols or []) if str(s).strip()))
+    out: Dict[str, Dict[str, Any]] = {}
+    started = time.time()
+    date_keys = ("date", "tradeDate", "trade_date", "TradDt")  # not as_of/timestamp: those may be retrieval time
+    for i in range(0, len(wanted), BHAVCOPY_BULK_MAX):
+        if i and time.time() - started > budget_sec:
+            break
+        _nse_rate_limiter.acquire("nse_bhavcopy_bulk", timeout=5.0)
+        payload = _call_remote_mcp_tool(
+            "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+            "get_bulk_quote",
+            {"symbols": wanted[i:i + BHAVCOPY_BULK_MAX]},
+            client_name="sutrana-nse-bhavcopy",
+            timeout=timeout
+        )
+        if not isinstance(payload, dict):
+            continue
+        common = next((d for d in (_quote_date(payload.get(k)) for k in date_keys) if d), None)
+        for q in payload.get("quotes", []):
+            if not (isinstance(q, dict) and q.get("symbol") and q.get("close") is not None):
+                continue
             try:
-                prices[str(q["symbol"]).upper().strip()] = float(q["close"])
+                close = float(q["close"])
             except (TypeError, ValueError):
-                pass
-    return prices
+                continue
+            prev = next((q[k] for k in ("prevClose", "previousClose", "prev_close") if q.get(k) is not None), None)
+            try:
+                prev = float(prev) if prev is not None else None
+            except (TypeError, ValueError):
+                prev = None
+            out[str(q["symbol"]).upper().strip()] = {
+                "close": close, "prev_close": prev,
+                "date": next((d for d in (_quote_date(q.get(k)) for k in date_keys) if d), common),
+                "fields": ",".join(sorted(str(k) for k in q)),
+            }
+    return out
+
+
+def query_nse_bhavcopy_mcp(symbols: List[str], timeout: int = 8) -> Dict[str, float]:
+    """Latest EOD closing prices ({symbol: close}); see query_nse_bhavcopy_quotes. {} if unreachable."""
+    return {s: q["close"] for s, q in query_nse_bhavcopy_quotes(symbols, timeout=timeout).items()}
 
 
 def _query_kite_remote_mcp_raw(mode: str, instruments: List[str], timeout: int = 10) -> Dict[str, Any]:

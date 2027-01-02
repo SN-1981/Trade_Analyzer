@@ -111,6 +111,33 @@ def _llm_journal(analyst: Any, timestamp_str: str, interval_num: int, nifty_spot
         return None
 
 
+def _is_trading_day(day) -> bool:
+    import mobile_desktop_runner as _mdr
+    return bool(_mdr.evaluate_market_calendar(day)[0])
+
+
+def _attach_sector_breadth(feedback: Dict[str, Any]) -> None:
+    """P9: display-only sector breadth beside the composite regime. Adds nothing when switched off."""
+    import mobile_desktop_runner as _mdr
+    try:
+        import sector_breadth
+        import sector_map
+        if not sector_map.enabled():
+            return
+        breadth = sector_breadth.snapshot(_mdr.portfolio, now=_mdr.get_ist_now(), is_trading_day=_is_trading_day)
+        score = (feedback.get("composite_regime") or {}).get("composite_score")
+        # Never set an old close against today's score.
+        diverged = bool(breadth.get("current")) and sector_breadth.divergence(score, breadth)
+        breadth.pop("returns", None)
+        feedback["sector_breadth"] = breadth
+        feedback["sector_breadth_divergence"] = diverged
+        dry = "--test" in sys.argv or "--dry-run" in sys.argv
+        sector_breadth.log_on_change(_mdr.portfolio, breadth, diverged, _mdr.log_telemetry, write=not dry)
+    except Exception as exc:  # noqa: BLE001
+        feedback["sector_breadth"] = {"ok": False}
+        _logger.debug("sector breadth skipped: %s", exc)
+
+
 def _run_phase_render_and_dispatch(
     timestamp_str: str,
     interval_num: int,
@@ -398,6 +425,8 @@ def _run_phase_render_and_dispatch(
         "updated_at": _mdr.get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
     }
     interval_kpis.update(learning_kpis)
+    if "sector_breadth" in (feedback or {}):
+        interval_kpis["sector_breadth"] = feedback["sector_breadth"]
     interval_kpis["exit_aging"] = aging
     # Load previous interval KPIs for hero delta bar (ENH-02) and the
     # SA-06 since-previous-interval line.
@@ -737,6 +766,7 @@ def _run_phase_derivatives_and_feedback(
     _sh_changes = feedback_loop.self_healing_transitions(prior_state, self_healing, current_date_str)
     if _sh_changes:
         _mdr.log_telemetry("SELF_HEALING_FEEDBACK", " | ".join(_sh_changes))
+    _attach_sector_breadth(feedback)
     feedback_md = feedback_loop.render_markdown_section(feedback)
     feedback_loop.append_journal(feedback)
     if feedback.get("has_prior"):

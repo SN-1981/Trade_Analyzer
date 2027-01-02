@@ -526,6 +526,12 @@ class InterIntervalFeedbackLoop:
     @staticmethod
     def render_markdown_section(feedback: Dict[str, Any]) -> str:
         """Renders standardized markdown module for inclusion in reports."""
+        sector_md = ""
+        sector_line = (feedback.get("sector_breadth") or {}).get("line")
+        if sector_line:
+            sector_md = f"\n* **Sector Breadth:** {sector_line}"
+            if feedback.get("sector_breadth_divergence"):
+                sector_md += " | **Narrow move:** sectors do not confirm the composite score"
         if not feedback.get("has_prior"):
             base_md = (
                 "### ADAPTIVE DESK FEEDBACK & INTER-INTERVAL LEARNING\n"
@@ -548,6 +554,8 @@ class InterIntervalFeedbackLoop:
                     f"  * **Composite Directional Score:** **{c_score:+.1f} / 100** | Regime: `{c_reg}` | Guidance: `{c_act}`\n"
                     f"  * **Flow Confluence Breakdown:** Strike OI Matrix: `{s_oi:+.1f}` | Futures Buildup: `{f_quad}` ({s_fut:+.1f}) | Heavyweights Flow: `{h_reg}` ({s_hvy:+.1f}) | Technical Bias: `{s_tech:+.1f}`\n"
                 )
+            if sector_md:
+                base_md = base_md.rstrip("\n") + sector_md + "\n"
             return base_md
 
         prev_t = feedback.get("prev_timestamp", "Previous")
@@ -632,7 +640,7 @@ class InterIntervalFeedbackLoop:
 * **Benchmark Momentum Drift:** Nifty: **{d_nifty:+.2f} pts** ({d_nifty_pct:+.2f}%) | Bank Nifty: **{d_bn:+.2f} pts** ({d_bn_pct:+.2f}%)
 * **Theta Velocity Audit:** Interval Decay: **{decay_val:+.2f}%** (Target Band: 4.0% – 5.0%) | Verdict: `{decay_verdict}`
 * **P&L Momentum Delta:** Options Net: **{opt_sign}** | Swings Net: **{sw_sign}**
-{directives_md}{tech_md}{greeks_md}{deriv_md}{pring_md}{sh_md}
+{directives_md}{tech_md}{greeks_md}{deriv_md}{sector_md}{pring_md}{sh_md}
 * **Desk Learning & Calibration:** {summary}
 """
 

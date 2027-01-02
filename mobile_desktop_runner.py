@@ -459,11 +459,15 @@ def _bridge_fetch_secondary_indices_and_stocks(
     missing_stocks = [t for t in sorted(stock_tickers) if t not in stocks_ltp or f"NSE:{t}" not in remote_quotes]
     if missing_stocks:
         try:
-            from kite_mcp_server import query_nse_bhavcopy_mcp
-            bhav_quotes = query_nse_bhavcopy_mcp(missing_stocks, timeout=8)
-            for sym, close_px in bhav_quotes.items():
-                if sym not in remote_quotes and close_px > 0:
-                    stocks_ltp[sym] = close_px
+            from kite_mcp_server import query_nse_bhavcopy_quotes
+            # Only for tickers with no price at all, and only a close dated today: an older close must never
+            # replace a quote or reach settlement and close capture as a fresh price.
+            unpriced = [t for t in missing_stocks if t not in stocks_ltp]
+            any_day = os.getenv("SUTRANA_BHAVCOPY_STOCK_FALLBACK", "same_day").strip().lower() == "any_day"
+            today = get_ist_now().strftime("%Y-%m-%d")
+            for sym, quote in (query_nse_bhavcopy_quotes(unpriced, timeout=8) if unpriced else {}).items():
+                if sym not in stocks_ltp and quote["close"] > 0 and (any_day or quote["date"] == today):
+                    stocks_ltp[sym] = quote["close"]
                     stocks_ltp_fresh = True
         except (ImportError, OSError, ValueError, TypeError):
             pass
@@ -3276,6 +3280,12 @@ def main():
                 _log_wp_a_status(_snap_cnt)
         except Exception as _bf_exc:
             log_telemetry("WP_A_BACKFILL_SKIP", f"startup backfill skipped: {_bf_exc}", level="WARN")
+    # P9: weekly sector-constituent refresh (cold path; no-op when off, under --test/--dry-run or not yet due)
+    try:
+        import sector_map
+        sector_map.refresh_if_due(portfolio, log=log_telemetry)
+    except Exception as _sm_exc:  # noqa: BLE001
+        _logger.debug("sector map startup refresh skipped: %s", _sm_exc)
     clean_logs_requested = any(arg in sys.argv for arg in ("--clean-logs", "--prune-logs"))
     pid = os.getpid()
 
