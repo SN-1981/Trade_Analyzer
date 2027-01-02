@@ -16,9 +16,9 @@ Validates all core operational guarantees:
 import os
 import sys
 import json
-import atexit
 import shutil
 import tempfile
+import sqlite3
 import unittest
 from datetime import datetime, date
 
@@ -27,14 +27,14 @@ WORKSPACE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if WORKSPACE_DIR not in sys.path:
     sys.path.insert(0, WORKSPACE_DIR)
 
-# V-25: Isolate test DB & backups in a temporary directory so tests never require or mutate repo files
-_V25_TEST_TMP_DIR = tempfile.mkdtemp(prefix="sutrana_v25_suite_")
-atexit.register(shutil.rmtree, _V25_TEST_TMP_DIR, True)
-os.environ["PORTFOLIO_DB_PATH"] = os.path.join(_V25_TEST_TMP_DIR, "fixture_portfolio.db")
+# V-25 / P11: same binding as the root conftest, so `python tests/test_sutrana.py` is isolated too.
+sys.path.insert(0, os.path.join(WORKSPACE_DIR, "tests"))
+import db_isolation_support
+db_isolation_support.bind_test_db()
 
 import holiday_calendar
 from mobile_desktop_runner import evaluate_market_calendar, NSE_HOLIDAYS_2026
-from portfolio_manager import count_trading_days, portfolio
+from portfolio_manager import PortfolioManager, count_trading_days, portfolio
 from kite_mcp_server import calculate_options_decay_impl, NSE_LOT_SIZES
 from trading_automation_engine import FullSpectrumTradingEngine, CanonicalReportAssembler
 
@@ -288,25 +288,16 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         # But 08:45 PM (20:45 = 1245 min) must NOT be executed yet
         self.assertNotIn("08:45 PM", sim_executed)
 
-        # Verify bridge reader returns valid closing tape
-        bridge = read_mcp_bridge_data()
-        if bridge is None:
-            # Refresh live bridge feed if running during active market hours
-            try:
-                from mobile_desktop_runner import refresh_mcp_bridge
-                refresh_mcp_bridge()
-                bridge = read_mcp_bridge_data()
-            except Exception:
-                pass
-            if bridge is None:
-                bridge = read_mcp_bridge_data(max_age_sec=86400)
-            if bridge is None and os.path.exists("mcp_live_feed.json"):
-                # Existing tape may be >24h old (e.g. post-holiday offline test)
-                bridge = read_mcp_bridge_data(max_age_sec=None)
-            if bridge is None and not os.path.exists("mcp_live_feed.json"):
-                with open("mcp_live_feed.json", "w", encoding="utf-8") as f:
-                    json.dump({"nifty_50": 25514.30, "bank_nifty": 63063.00, "timestamp": datetime.now().isoformat(), "source": "MCP_BRIDGE"}, f)
-                bridge = read_mcp_bridge_data(max_age_sec=86400)
+        # Verify bridge reader returns valid closing tape: a synthetic one in a temp directory,
+        # never the daemon's feed and never the network (P11)
+        import kite_mcp_server as kms
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as feed_dir, \
+             patch.object(kms, "__file__", os.path.join(feed_dir, "kite_mcp_server.py")):
+            with open(os.path.join(feed_dir, "mcp_live_feed.json"), "w", encoding="utf-8") as f:
+                json.dump({"nifty_50": 25514.30, "bank_nifty": 63063.00,
+                           "timestamp": datetime.now().isoformat(), "source": "MCP_BRIDGE"}, f)
+            bridge = read_mcp_bridge_data()
         self.assertIsNotNone(bridge)
         self.assertIn("nifty_50", bridge)
         self.assertIn("bank_nifty", bridge)
@@ -338,7 +329,17 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         from interval_feedback_loop import InterIntervalFeedbackLoop
 
         # 1. Verify Index Pillars capital & tax calculation
-        heavy = portfolio.get_heavyweights()
+        # P11: this test owns its state. Copy the DB and put every pillar above its floor,
+        # because "Index Pillars" is only printed on the all-clear path.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            db_copy = os.path.join(tmp_dir, "pillars.db")
+            shutil.copy2(portfolio.db_path, db_copy)
+            conn = sqlite3.connect(db_copy)
+            conn.execute("UPDATE stocks SET current_spot = safe_floor * 1.10, status = 'INTACT', "
+                         "breach_count = 0 WHERE asset_type = 'HEAVYWEIGHT'")
+            conn.commit()
+            conn.close()
+            heavy = PortfolioManager(db_path=db_copy).get_heavyweights()
         table_md, sum_dict = CanonicalReportAssembler.build_heavyweights_table(heavy)
         self.assertEqual(sum_dict["total_capital"], 1000000.0)
         self.assertIn("STCG Tax", table_md)
@@ -4522,6 +4523,14 @@ class TestSuTrAnaOperationalGuarantees(unittest.TestCase):
         in_live = (9 * 60 + 15) <= (now_ist.hour * 60 + now_ist.minute) < (15 * 60 + 45)
         
         import time
+        # P11: the feed file must exist for its age to be read (all three cases below). Own one
+        # instead of relying on the daemon's, or an earlier test's, file in the repo root.
+        feed_dir = tempfile.mkdtemp(prefix="sutrana_feed_")
+        self.addCleanup(shutil.rmtree, feed_dir, True)
+        open(os.path.join(feed_dir, "mcp_live_feed.json"), "w").close()
+        feed_patch = patch.object(kms, "__file__", os.path.join(feed_dir, "kite_mcp_server.py"))
+        feed_patch.start()
+        self.addCleanup(feed_patch.stop)
         with patch.object(kms, "read_mcp_bridge_data", return_value=fresh_bridge), \
              patch("os.path.getmtime", return_value=time.time()), \
              patch("mobile_desktop_runner.evaluate_market_calendar", return_value=(True, "Regular Trading Session")):

@@ -18,7 +18,8 @@ def test_banner_renders_with_no_data_technicals(module):
 
 def _clear(monkeypatch):
     for key in config_validator.ConfigValidator.REQUIRED_VARS:
-        monkeypatch.delenv(key, raising=False)
+        if key != "LOGS_BASE_DIR":  # P11: optional, and clearing it sends telemetry to the live logs/
+            monkeypatch.delenv(key, raising=False)
 
 
 def test_missing_settings_raise_a_named_error(monkeypatch):
